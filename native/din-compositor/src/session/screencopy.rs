@@ -307,6 +307,7 @@ impl State {
         let mut scene = Scene {
             space: &self.space,
             pip: self.pip.as_ref(),
+            pip_wobble: self.pip_wobble.as_ref().and_then(|w| w.scale(self.clock.now().into()).map(|scale| (w.anchor, scale))),
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,

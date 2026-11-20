@@ -43,7 +43,7 @@ const BOUNCE_KEYS_MS = 300;
 
 async function tellShell(raw: unknown): Promise<void> {
   const s = (raw ?? {}) as Record<string, unknown>;
-  for (const key of ['zoomKeys', 'stickyKeys', 'slowKeys', 'bounceKeys']) {
+  for (const key of ['zoomKeys', 'stickyKeys', 'slowKeys', 'bounceKeys', 'wobblyPip']) {
     if (typeof s[key] !== 'boolean') throw new Error(`${key} is not a boolean`);
   }
   if (typeof s.colorFilter !== 'string' || !COLOR_FILTERS.includes(s.colorFilter)) throw new Error('Unknown colour filter');
@@ -56,6 +56,7 @@ async function tellShell(raw: unknown): Promise<void> {
     `sticky-keys=${s.stickyKeys ? 1 : 0}`,
     `slow-keys=${s.slowKeys ? SLOW_KEYS_MS : 0}`,
     `bounce-keys=${s.bounceKeys ? BOUNCE_KEYS_MS : 0}`,
+    `wobbly-pip=${s.wobblyPip ? 1 : 0}`,
   ].join('\n');
   // Renamed into place, so din-shell never reads half of it.
   await fs.writeFile(temp, `${text}\n`);

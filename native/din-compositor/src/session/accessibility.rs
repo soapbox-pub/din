@@ -100,6 +100,7 @@ fn daltonize(simulated: &[f64; 9], shift: &[f64; 9]) -> [f64; 9] {
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Settings {
+    pub wobbly_pip: bool,
     pub zoom_keys: bool,
     pub filter: Filter,
     pub sticky_keys: bool,
@@ -114,6 +115,7 @@ impl Settings {
         let mut settings = Settings::default();
         for line in text.lines() {
             match line.split_once('=') {
+                Some(("wobbly-pip", value)) => settings.wobbly_pip = value == "1",
                 Some(("zoom-keys", value)) => settings.zoom_keys = value == "1",
                 Some(("filter", value)) => settings.filter = Filter::parse(value),
                 Some(("sticky-keys", value)) => settings.sticky_keys = value == "1",
@@ -187,6 +189,9 @@ impl State {
         info!("accessibility: {settings:?}");
         let filter_changed = settings.filter != self.accessibility.settings.filter;
         self.accessibility.settings = settings;
+        if !settings.wobbly_pip && self.pip_wobble.take().is_some() {
+            self.queue_redraw_all();
+        }
         // Modifiers sticky keys was holding go back up as it goes off.
         let released = self.accessibility.keys.configure(settings.sticky_keys, settings.slow_keys, settings.bounce_keys);
         let now = std::time::Duration::from(self.clock.now()).as_millis() as u32;

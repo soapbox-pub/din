@@ -105,7 +105,7 @@ impl Dispatch<ZwlrVirtualPointerV1, VirtualPointer> for State {
                 };
                 let serial = SERIAL_COUNTER.next_serial();
                 if button_state == ButtonState::Released {
-                    state.finish_pip_move(button);
+                    state.finish_pip_grab(button);
                 }
                 state.shake.button(button, button_state == ButtonState::Pressed);
                 pointer.button(state, &ButtonEvent { serial, time, button, state: button_state });

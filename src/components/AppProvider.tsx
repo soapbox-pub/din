@@ -10,6 +10,7 @@ import { getDisplayBridge } from '@/lib/display';
 import { getMonitorsBridge } from '@/lib/monitors';
 import { applyAccessibility, getAccessibilityBridge } from '@/lib/accessibility';
 import { setConfiguredTheme } from '@/lib/rootScheme';
+import { useReducedMotion } from '@/shared/reducedMotion';
 
 interface AppProviderProps {
   children: ReactNode;
@@ -200,9 +201,11 @@ function useAutoZoom(enabled: boolean): number | null {
 function useApplyAccessibility(config: AppConfig) {
   const { reduceMotion, reduceTransparency, increaseContrast, textSize, glass } = config;
   const { screenZoomKeys: zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys } = config;
+  const reduced = useReducedMotion();
+  const wobblyPip = config.wobblyWindows && !reduceMotion && !reduced;
   useEffect(() => {
-    void getAccessibilityBridge()?.setScreen({ zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys }).catch(() => {});
-  }, [zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys]);
+    void getAccessibilityBridge()?.setScreen({ zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys, wobblyPip }).catch(() => {});
+  }, [zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys, wobblyPip]);
   useEffect(() => {
     applyAccessibility({ reduceMotion, reduceTransparency, increaseContrast, textSize, glass });
   }, [reduceMotion, reduceTransparency, increaseContrast, textSize, glass]);

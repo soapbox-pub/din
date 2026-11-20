@@ -121,7 +121,9 @@ pub struct State {
     /// Din's desktop, the video overlay, and the displays in layout coordinates.
     pub space: Space<Window>,
     pub pip: Option<Window>,
-    pub pip_move: Option<shell::PipMove>,
+    pub pip_grab: Option<shell::PipGrab>,
+    pub pip_resize_anchor: Option<shell::PipResizeAnchor>,
+    pub pip_wobble: Option<shell::PipWobble>,
     pub popups: PopupManager,
     /// Toplevels not shown yet, and what Din asked for.
     pub pending: shell::Pending,
@@ -231,7 +233,9 @@ impl State {
             seat,
             space: Space::default(),
             pip: None,
-            pip_move: None,
+            pip_grab: None,
+            pip_resize_anchor: None,
+            pip_wobble: None,
             popups: PopupManager::default(),
             pending: shell::Pending::default(),
             cursor_status: CursorImageStatus::default_named(),

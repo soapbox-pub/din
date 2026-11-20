@@ -930,11 +930,14 @@ impl State {
                 }
             }
         }
-        // A pointer growing or shrinking on this display wants the next frame too.
-        let growing = self.shake.step(self.clock.now().into()) && pointer.is_some_and(|p| area.to_f64().contains(p));
+        // A changing pointer or PiP spring needs another frame.
+        let now: Duration = self.clock.now().into();
+        let pip_wobble = self.pip_wobble.as_ref().and_then(|w| w.scale(now).map(|scale| (w.anchor, scale)));
+        let growing = (self.shake.step(now) && pointer.is_some_and(|p| area.to_f64().contains(p))) || pip_wobble.is_some();
         let mut scene = Scene {
             space: &self.space,
             pip: self.pip.as_ref(),
+            pip_wobble,
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,
@@ -944,7 +947,6 @@ impl State {
             direct: self.direct.element(),
         };
         let elements = render::elements(&mut scene, renderer, area, scale, true);
-        let now: Duration = self.clock.now().into();
         let (damaged, states) = match &mut screen.target {
             Target::Drm(surface) => {
                 let (damaged, states) = match surface.render_frame(renderer, &elements, BACKDROP, FrameFlags::DEFAULT) {
@@ -1010,6 +1012,9 @@ impl State {
         }
         self.direct_rendered(area);
         self.after_render(id, damaged);
+        if pip_wobble.is_some() && is_virtual(&output) {
+            self.queue_redraw(id);
+        }
     }
 
     fn on_estimated_vblank(&mut self, id: u64) {

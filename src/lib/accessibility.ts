@@ -51,6 +51,7 @@ export interface AccessibilityBridge {
 /** What din-shell does for Settings → Accessibility (native/din-compositor/src/session/accessibility.rs). */
 export interface ScreenAccessibility {
   zoomKeys: boolean;
+  wobblyPip: boolean;
   colorFilter: ColorFilter;
   stickyKeys: boolean;
   slowKeys: boolean;
