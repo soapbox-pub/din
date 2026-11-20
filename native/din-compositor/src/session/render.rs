@@ -21,7 +21,7 @@ use smithay::{
     wayland::compositor::with_states,
 };
 
-use super::{cursor::Cursors, state::DndIcon};
+use super::{cursor::Cursors, pip_wobble::{PipDeformation, PipShader, WobblySurface}, state::DndIcon};
 
 /// The boot screen's background, under everything, so the screen goes from
 /// the boot screen to Din without a black frame between.
@@ -30,7 +30,7 @@ pub const BACKDROP: [f32; 4] = [0.043, 0.059, 0.078, 1.0];
 render_elements! {
     pub SceneElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
-    Wobbly=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    Wobbly=WobblySurface,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Texture=TextureRenderElement<GlesTexture>,
 }
@@ -45,7 +45,7 @@ render_elements! {
 pub struct Scene<'a> {
     pub space: &'a Space<Window>,
     pub pip: Option<&'a Window>,
-    pub pip_wobble: Option<(Point<f64, Logical>, (f64, f64))>,
+    pub pip_wobble: Option<(PipDeformation, PipShader)>,
     /// Where the pointer is, if it's drawn at all.
     pub pointer: Option<Point<f64, Logical>>,
     pub cursor_status: &'a CursorImageStatus,
@@ -165,10 +165,10 @@ pub fn elements(
         AsRenderElements::<GlesRenderer>::render_elements::<SceneElement>(window, renderer, location, scale_xy, 1.0)
     };
     if let Some(pip) = scene.pip {
-        if let Some(((anchor, scale), location)) = scene.pip_wobble.zip(scene.space.element_location(pip)) {
-            let about = (location.to_f64() + anchor - origin.to_f64()).to_physical(scale_xy).to_i32_round();
+        if let (Some((deformation, shader)), Some(location)) = (&scene.pip_wobble, scene.space.element_location(pip)) {
+            let bounds = Rectangle::new(location - origin, pip.geometry().size).to_physical_precise_round(scale_xy);
             elements.extend(window_elements(pip, renderer).into_iter().map(|element| match element {
-                SceneElement::Surface(surface) => SceneElement::Wobbly(RescaleRenderElement::from_element(surface, about, scale)),
+                SceneElement::Surface(surface) => SceneElement::Wobbly(WobblySurface::new(surface, scale_xy, bounds, *deformation, shader)),
                 element => element,
             }));
         } else {

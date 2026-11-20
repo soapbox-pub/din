@@ -910,6 +910,7 @@ impl State {
         let pointer =
             self.pointer_visible().then(|| self.seat.get_pointer().map(|p| p.current_location())).flatten();
         let Some(index) = self.backend.heads.iter().position(|h| h.id == id) else { return };
+        let pip_wobble = self.pip_wobble_frame();
         let Backend { heads, renderer, .. } = &mut self.backend;
         let head = &mut heads[index];
         let Some(screen) = head.screen.as_mut() else { return };
@@ -932,8 +933,8 @@ impl State {
         }
         // A changing pointer or PiP spring needs another frame.
         let now: Duration = self.clock.now().into();
-        let pip_wobble = self.pip_wobble.as_ref().and_then(|w| w.scale(now).map(|scale| (w.anchor, scale)));
         let growing = (self.shake.step(now) && pointer.is_some_and(|p| area.to_f64().contains(p))) || pip_wobble.is_some();
+        let virtual_wobble = pip_wobble.is_some() && is_virtual(&output);
         let mut scene = Scene {
             space: &self.space,
             pip: self.pip.as_ref(),
@@ -1012,7 +1013,7 @@ impl State {
         }
         self.direct_rendered(area);
         self.after_render(id, damaged);
-        if pip_wobble.is_some() && is_virtual(&output) {
+        if virtual_wobble {
             self.queue_redraw(id);
         }
     }

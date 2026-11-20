@@ -38,7 +38,8 @@ any other source. The runtime reads the session (`src/sdk/standards.ts`):
 
 Right-click a video and choose **Picture-in-Picture**, or use the player's own
 Picture-in-Picture button. On DinOS, the video floats above the desktop and stays
-visible when you switch workspaces. Drag an edge or corner to resize it.
+visible when you switch workspaces. Drag an edge or corner to resize it
+without changing its aspect ratio.
 When Wobbly Windows is on, the video window wobbles as you drag it, unless
 Reduce Motion is on. Closing the source tab ends Picture-in-Picture.
 

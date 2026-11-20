@@ -46,6 +46,7 @@ mod layouts;
 mod magic_mouse;
 mod mouse;
 mod output_management;
+mod pip_wobble;
 mod render;
 mod screencopy;
 mod shake;

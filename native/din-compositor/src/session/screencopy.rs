@@ -303,11 +303,12 @@ impl State {
         };
         let pointer =
             self.pointer_visible().then(|| self.seat.get_pointer().map(|p| p.current_location())).flatten();
+        let pip_wobble = self.pip_wobble_frame();
         let renderer = &mut self.backend.renderer;
         let mut scene = Scene {
             space: &self.space,
             pip: self.pip.as_ref(),
-            pip_wobble: self.pip_wobble.as_ref().and_then(|w| w.scale(self.clock.now().into()).map(|scale| (w.anchor, scale))),
+            pip_wobble,
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,

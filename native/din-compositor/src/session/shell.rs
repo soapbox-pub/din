@@ -9,8 +9,6 @@
 //! they're composited, the way a hidpi screen beside a low-dpi one works on
 //! a Mac.
 
-use std::time::Duration;
-
 use smithay::{
     delegate_compositor, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
@@ -47,7 +45,7 @@ use smithay::{
 };
 use tracing::info;
 
-use super::state::{ClientState, State};
+use super::{pip_wobble::PipWobble, state::{ClientState, State}};
 
 /// What a toplevel has been told so far.
 #[derive(Default)]
@@ -72,41 +70,18 @@ enum PipAction {
 
 pub struct PipResizeAnchor {
     start: Rectangle<i32, Logical>,
-    left: bool,
-    top: bool,
+    x: i32,
+    y: i32,
     finished: Option<Serial>,
 }
 
-pub struct PipWobble {
-    pub anchor: Point<f64, Logical>,
-    at: Duration,
-    offset: (f64, f64),
-    velocity: (f64, f64),
-}
-
-impl PipWobble {
-    // Underdamped spring around the point grabbed. Sample from wall time so
-    // the recoil is the same at different pointer and display refresh rates.
-    fn sample(&self, now: Duration) -> ((f64, f64), (f64, f64)) {
-        let t = now.saturating_sub(self.at).as_secs_f64();
-        let (s, c) = (26.0 * t).sin_cos();
-        let decay = (-12.0 * t).exp();
-        let axis = |x: f64, v: f64| {
-            let b = (v + 12.0 * x) / 26.0;
-            let p = x * c + b * s;
-            (p * decay, (26.0 * (b * c - x * s) - 12.0 * p) * decay)
-        };
-        let (x, vx) = axis(self.offset.0, self.velocity.0);
-        let (y, vy) = axis(self.offset.1, self.velocity.1);
-        ((x, y), (vx, vy))
-    }
-
-    pub fn scale(&self, now: Duration) -> Option<(f64, f64)> {
-        if now.saturating_sub(self.at) >= Duration::from_millis(520) {
-            return None;
+impl PipResizeAnchor {
+    fn offset(change: i32, direction: i32) -> i32 {
+        match direction {
+            -1 => change,
+            0 => change / 2,
+            _ => 0,
         }
-        let ((x, y), _) = self.sample(now);
-        Some((1.0 + x.clamp(-0.10, 0.10), 1.0 + y.clamp(-0.10, 0.10)))
     }
 }
 
@@ -234,22 +209,10 @@ impl State {
         match grab.action {
             PipAction::Move => {
                 let before = self.space.element_location(&window).unwrap_or(grab.start.loc);
-                let size = grab.start.size;
-                let anchor = grab.pointer_start - grab.start.loc.to_f64();
                 self.place_pip(Some(grab.start.loc + delta));
                 let motion = self.space.element_location(&window).unwrap_or(before) - before;
-                if self.accessibility.settings.wobbly_pip && motion != Point::from((0, 0)) {
-                    let at = self.clock.now().into();
-                    let ((x, y), velocity) = self.pip_wobble.as_ref().map(|w| w.sample(at)).unwrap_or_default();
-                    self.pip_wobble = Some(PipWobble {
-                        anchor,
-                        at,
-                        offset: (
-                            (x - f64::from(motion.x) / f64::from(size.w.max(1)) * 0.35).clamp(-0.10, 0.10),
-                            (y - f64::from(motion.y) / f64::from(size.h.max(1)) * 0.35).clamp(-0.10, 0.10),
-                        ),
-                        velocity,
-                    });
+                if let Some(wobble) = &mut self.pip_wobble {
+                    wobble.moved(motion.to_f64(), self.clock.now().into());
                 }
             }
             PipAction::Resize { x, y } => {
@@ -258,10 +221,10 @@ impl State {
                 let center = (start.loc + start.size.downscale(2)).to_f64();
                 let area = self.space.output_under(center).next()
                     .and_then(|output| self.space.output_geometry(output)).unwrap_or_else(|| self.layout_box());
-                let cap = |direction, origin, size, low, high| match direction {
+                let cap = |direction, origin: i32, size: i32, low: i32, high: i32| match direction {
                     -1 => origin + size - low,
                     1 => high - origin,
-                    _ => size,
+                    _ => size + 2 * (origin - low).min(high - origin - size),
                 };
                 let limit = (
                     cap(x, start.loc.x, start.size.w, area.loc.x, area.loc.x + area.size.w),
@@ -272,15 +235,16 @@ impl State {
                     let state = cached.current();
                     (state.min_size, state.max_size)
                 });
-                let dimension = |wanted: i32, min: i32, max: i32, limit: i32| {
-                    let min = min.max(1);
-                    let max = if max > 0 { max.min(limit) } else { limit };
-                    wanted.clamp(min, max.max(min))
-                };
-                let size = (
-                    dimension(start.size.w + x * delta.x, min.w, max.w, limit.0),
-                    dimension(start.size.h + y * delta.y, min.h, max.h, limit.1),
-                );
+                let h = f64::from(start.size.h);
+                let ratio = self.pip_ratio.unwrap_or(f64::from(start.size.w) / h);
+                // Project pointer movement onto the allowed resize direction.
+                let (dx, dy) = (f64::from(x) * ratio, f64::from(y));
+                let change = (dx * f64::from(delta.x) + dy * f64::from(delta.y)) / (dx * dx + dy * dy);
+                let bound = |max: i32, limit: i32| f64::from(if max > 0 { limit.min(max) } else { limit });
+                let low = f64::from(min.h.max(1)).max(f64::from(min.w.max(1)) / ratio);
+                let high = bound(max.h, limit.1).min(bound(max.w, limit.0) / ratio);
+                let height = (h + change).clamp(low, high.max(low));
+                let size = ((height * ratio).round() as i32, height.round() as i32);
                 surface.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Resizing);
                     state.size = Some(size.into());
@@ -293,6 +257,10 @@ impl State {
     pub fn finish_pip_grab(&mut self, button: u32) {
         if self.pip_grab.as_ref().is_some_and(|grab| grab.button == button) {
             let grab = self.pip_grab.take().unwrap();
+            if let Some(wobble) = &mut self.pip_wobble {
+                wobble.release(self.clock.now().into());
+                self.queue_redraw_all();
+            }
             if matches!(grab.action, PipAction::Resize { .. }) {
                 if let Some(surface) = self.pip.as_ref().and_then(Window::toplevel) {
                     surface.with_pending_state(|state| state.states.unset(xdg_toplevel::State::Resizing));
@@ -315,12 +283,19 @@ impl State {
         if grab.focus.as_ref().is_none_or(|(focus, _)| focus != surface.wl_surface()) { return; }
         let Some(loc) = self.space.element_location(window) else { return };
         let start = Rectangle::new(loc, window.geometry().size);
+        if start.is_empty() { return; }
+        let had_wobble = self.pip_wobble.is_some();
+        self.pip_wobble = (matches!(action, PipAction::Move) && self.accessibility.settings.wobbly_pip)
+            .then(|| PipWobble::new(start.size, grab.location - loc.to_f64(), self.clock.now().into()));
         self.pip_grab = Some(PipGrab { button: grab.button, pointer_start: grab.location, start, action });
         self.pip_resize_anchor = match action {
-            PipAction::Resize { x, y } => Some(PipResizeAnchor { start, left: x < 0, top: y < 0, finished: None }),
+            PipAction::Resize { x, y } => {
+                self.pip_ratio.get_or_insert(f64::from(start.size.w) / f64::from(start.size.h));
+                Some(PipResizeAnchor { start, x, y, finished: None })
+            }
             PipAction::Move => None,
         };
-        if self.pip_wobble.take().is_some() {
+        if had_wobble {
             self.queue_redraw_all();
         }
     }
@@ -453,6 +428,7 @@ impl CompositorHandler for State {
                 root = parent;
             }
             self.tell_scale(&root);
+            let previous_size = self.pip.as_ref().map(|w| w.geometry().size);
             if let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root)) {
                 window.on_commit();
             } else if let Some(index) = self
@@ -477,8 +453,15 @@ impl CompositorHandler for State {
             if let Some(window) = self.pip.as_ref().filter(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root)) {
                 let position = self.pip_resize_anchor.as_ref().map(|anchor| {
                     let change = anchor.start.size - window.geometry().size;
-                    anchor.start.loc + Point::from((if anchor.left { change.w } else { 0 }, if anchor.top { change.h } else { 0 }))
+                    anchor.start.loc + Point::from((
+                        PipResizeAnchor::offset(change.w, anchor.x),
+                        PipResizeAnchor::offset(change.h, anchor.y),
+                    ))
                 });
+                if position.is_none() && previous_size != Some(window.geometry().size) {
+                    self.pip_ratio = None;
+                    self.pip_wobble = None;
+                }
                 // Chromium may commit the last requested size after release.
                 // Keep the opposite edge fixed through that commit.
                 let finished = self.pip_resize_anchor.as_ref().and_then(|a| a.finished);
@@ -531,6 +514,7 @@ impl XdgShellHandler for State {
             self.pip_grab = None;
             self.pip_resize_anchor = None;
             self.pip_wobble = None;
+            self.pip_ratio = None;
             self.queue_redraw_all();
         }
     }
