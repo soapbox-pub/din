@@ -306,6 +306,7 @@ impl State {
         let renderer = &mut self.backend.renderer;
         let mut scene = Scene {
             space: &self.space,
+            pip: self.pip.as_ref(),
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,

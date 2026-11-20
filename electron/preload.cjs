@@ -3287,6 +3287,9 @@ expose('browser', {
    */
   isVideoPage: (url) => ipcRenderer.invoke('browser:isVideoPage', url),
 
+  /** @param {number} wcId @param {boolean} exit */
+  setPictureInPicture: (wcId, exit) => ipcRenderer.invoke('browser:setPictureInPicture', wcId, exit),
+
   /**
    * What a site (`origin`) has been allowed or blocked, and whether the user
    * accepted an untrusted certificate for its host. `isPrivate` reads the

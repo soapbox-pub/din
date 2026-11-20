@@ -189,6 +189,8 @@ export interface BrowserBridge {
    * its site extractors claims it. No request is made; false without yt-dlp.
    */
   isVideoPage(url: string): Promise<boolean>;
+  /** Float a playing video from this tab or return it to the page. */
+  setPictureInPicture(wcId: number, exit: boolean): Promise<boolean>;
   /**
    * What a site (`origin`, e.g. `https://meet.example`) has been allowed or
    * blocked. `isPrivate` reads the private window's answers instead.

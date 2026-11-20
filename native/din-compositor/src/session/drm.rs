@@ -934,6 +934,7 @@ impl State {
         let growing = self.shake.step(self.clock.now().into()) && pointer.is_some_and(|p| area.to_f64().contains(p));
         let mut scene = Scene {
             space: &self.space,
+            pip: self.pip.as_ref(),
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,
@@ -1081,7 +1082,7 @@ impl State {
         let hidden = self.direct_covers_everything();
         for window in self.space.elements() {
             if self.space.outputs_for_element(window).contains(output) {
-                if hidden {
+                if hidden && Some(window) != self.pip.as_ref() {
                     window.send_frame(output, now, throttle, |_, _| None);
                 } else {
                     window.send_frame(output, now, throttle, surface_primary_scanout_output);

@@ -34,6 +34,16 @@ any other source. The runtime reads the session (`src/sdk/standards.ts`):
   play (Media Player with a queue). It isn't listed, but a play key
   pressed with nothing else playing calls the handler.
 
+## Picture-in-Picture in the Web Browser
+
+Right-click a video and choose **Picture-in-Picture**, or use the player's own
+Picture-in-Picture button. On DinOS, the video floats above the desktop and stays
+visible when you switch workspaces. Closing the source tab ends
+Picture-in-Picture.
+
+From a shell, use `din browser pip <tab-id>` or add `--off` to return the video
+to its tab. `din browser audio` lists the IDs of tabs making sound.
+
 ## Pausing other media while recording: `din.desktop.pauseMedia()`
 
 An app that records the user's voice pauses what's playing elsewhere, as

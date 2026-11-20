@@ -673,6 +673,17 @@ export const browserArea: Area = {
         unsubscribe();
       }
     }),
+    command('browser', 'pip', 'Float a tab’s playing video above every workspace, or return it to the page', [
+      { name: 'tab', type: 'number', positional: true, help: 'The tab’s id (din browser audio lists tabs making sound)' },
+      { name: 'off', type: 'boolean', optional: true, help: 'Return the video to the page' },
+    ], async (args) => {
+      const browser = need(getBrowserBridge(), 'The Web Browser');
+      const exit = !!args.optBool('off');
+      if (!(await call(browser.setPictureInPicture(args.number('tab'), exit)))) {
+        throw new CommandError(exit ? 'That tab has no Picture-in-Picture video' : 'No playing video in that tab could enter Picture-in-Picture');
+      }
+      return { text: exit ? 'Returned the video to its tab' : 'Opened the video in Picture-in-Picture' };
+    }),
     command('browser', 'audio', 'The tabs making sound, and those muted, as the speakers on their tabs show', [], async () => {
       const states = await call(listTabAudio());
       if (states === null) throw new CommandError('Tabs’ sound needs Din’s Electron host');

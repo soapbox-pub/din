@@ -59,6 +59,9 @@ impl State {
                 let serial = SERIAL_COUNTER.next_serial();
                 let state = event.state();
                 let button = self.mouse_button(&event.device(), event.button_code(), state == ButtonState::Pressed);
+                if state == ButtonState::Released {
+                    self.finish_pip_move(button);
+                }
                 // A click outside a popup, with no grab, goes to Din.
                 if state == ButtonState::Pressed && !pointer.is_grabbed() {
                     if let (Some(keyboard), Some(din)) = (self.seat.get_keyboard(), self.din().and_then(|w| w.toplevel()).map(|t| t.wl_surface().clone())) {
@@ -299,6 +302,7 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else { return };
         self.queue_redraw_pointer();
         let location = self.clamp_to_layout(location);
+        self.move_pip(location);
         let under = self.surface_under(location);
         pointer.motion(self, under.clone(), &MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(self);

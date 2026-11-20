@@ -118,8 +118,10 @@ pub struct State {
     pub pointer_constraints_state: PointerConstraintsState,
 
     pub seat: Seat<State>,
-    /// Din's window (the only one) and the displays, in layout coordinates.
+    /// Din's desktop, the video overlay, and the displays in layout coordinates.
     pub space: Space<Window>,
+    pub pip: Option<Window>,
+    pub pip_move: Option<shell::PipMove>,
     pub popups: PopupManager,
     /// Toplevels not shown yet, and what Din asked for.
     pub pending: shell::Pending,
@@ -228,6 +230,8 @@ impl State {
             pointer_constraints_state,
             seat,
             space: Space::default(),
+            pip: None,
+            pip_move: None,
             popups: PopupManager::default(),
             pending: shell::Pending::default(),
             cursor_status: CursorImageStatus::default_named(),
@@ -284,15 +288,16 @@ impl State {
 
     /// Where on the layout a surface of Din's (the window or a popup) is.
     pub fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
-        let window = self.space.elements().next()?;
-        let root = window.toplevel()?.wl_surface().clone();
-        let location = self.space.element_location(window)?;
-        if &root == surface {
-            return Some(location - window.geometry().loc);
-        }
-        PopupManager::popups_for_surface(&root)
-            .find(|(popup, _)| popup.wl_surface() == surface)
-            .map(|(popup, offset)| location + offset - popup.geometry().loc)
+        self.space.elements().find_map(|window| {
+            let root = window.toplevel()?.wl_surface();
+            let location = self.space.element_location(window)?;
+            if root == surface {
+                return Some(location - window.geometry().loc);
+            }
+            PopupManager::popups_for_surface(root)
+                .find(|(popup, _)| popup.wl_surface() == surface)
+                .map(|(popup, offset)| location + offset - popup.geometry().loc)
+        })
     }
 }
 

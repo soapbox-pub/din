@@ -1,9 +1,7 @@
-//! Windows: Din's, which covers the whole layout, and its popups.
+//! Din's desktop, its popups, and Chromium's video Picture-in-Picture.
 //!
-//! The first window to show is Din, the whole desktop, and the only one ever
-//! shown. Any other (Chromium's detached DevTools, a native dialog) would
-//! cover it fullscreen and take the input with no way back, so it's asked to
-//! close instead. Once Din's window is gone, the next one can take its place.
+//! Din covers the whole layout. The video window floats above it, outside
+//! Din's workspaces. Other toplevels are asked to close.
 //!
 //! Each display has a scale of its own (Din's per-display zoom, set through
 //! output management), and Din's one window spans them all, so it's told to
@@ -29,7 +27,7 @@ use smithay::{
             protocol::{wl_output, wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Rectangle, SERIAL_COUNTER, Serial, Transform},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Transform},
     wayland::{
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
@@ -38,7 +36,8 @@ use smithay::{
         dmabuf::get_dmabuf,
         fractional_scale::with_fractional_scale,
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
             decoration::XdgDecorationHandler,
         },
     },
@@ -56,10 +55,16 @@ pub struct Pending {
     pub fullscreen: bool,
 }
 
+pub struct PipMove {
+    button: u32,
+    pointer_start: Point<f64, Logical>,
+    window_start: Point<i32, Logical>,
+}
+
 impl State {
     /// Din's window, once it's shown.
     pub fn din(&self) -> Option<&Window> {
-        self.space.elements().next()
+        self.space.elements().find(|window| Some(*window) != self.pip.as_ref())
     }
 
     /// The layout changed: Din's window moves and resizes to cover it, the
@@ -73,6 +78,7 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
+        self.place_pip(None);
         if let Some(pointer) = self.seat.get_pointer() {
             let location = pointer.current_location();
             let clamped = self.clamp_to_layout(location);
@@ -133,15 +139,70 @@ impl State {
         });
     }
 
-    /// Shows a toplevel that has its first buffer: as Din if there's no Din
-    /// yet, else it's asked to close.
+    /// Chromium's native video overlay shares Din's Wayland connection.
+    /// Electron 43 sends an empty app ID and the overlay's initial minimum
+    /// size (kMinWindowSize in video_overlay_window_views.cc). Its title is
+    /// translated, so don't use it to identify the window.
+    fn is_pip(&self, toplevel: &ToplevelSurface) -> bool {
+        let surface = toplevel.wl_surface();
+        let Some(din) = self.din().and_then(Window::toplevel) else { return false };
+        if surface.client().is_none_or(|client| din.wl_surface().client().as_ref() != Some(&client)) {
+            return false;
+        }
+        with_states(surface, |states| {
+            let blank_app_id = states.data_map.get::<XdgToplevelSurfaceData>()
+                .is_some_and(|data| data.lock().unwrap().app_id.as_deref() == Some(""));
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let state = cached.current();
+            blank_app_id && state.min_size == (284, 160).into()
+                && state.max_size.w >= 284 && state.max_size.h >= 160
+        })
+    }
+
+    fn place_pip(&mut self, requested: Option<Point<i32, Logical>>) {
+        let Some(window) = self.pip.clone() else { return };
+        let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
+        let size = window.geometry().size;
+        let position = requested.or_else(|| self.space.element_location(&window));
+        let point = position.map_or(pointer, |pos| {
+            self.clamp_to_layout((pos + size.downscale(2)).to_f64())
+        });
+        let area = self.space.output_under(point).next()
+            .and_then(|output| self.space.output_geometry(output)).unwrap_or_else(|| self.layout_box());
+        let limit = area.loc + Point::from(((area.size.w - size.w).max(0), (area.size.h - size.h).max(0)));
+        let position = position.unwrap_or_else(|| limit - Point::from((16, 56)));
+        let position = (position.x.clamp(area.loc.x, limit.x), position.y.clamp(area.loc.y, limit.y));
+        if self.space.element_location(&window) != Some(position.into()) {
+            self.space.map_element(window, position, false);
+            self.queue_redraw_all();
+        }
+    }
+
+    pub fn move_pip(&mut self, pointer: Point<f64, Logical>) {
+        if let Some(grab) = &self.pip_move {
+            self.place_pip(Some(grab.window_start + (pointer - grab.pointer_start).to_i32_round()));
+        }
+    }
+
+    pub fn finish_pip_move(&mut self, button: u32) {
+        if self.pip_move.as_ref().is_some_and(|grab| grab.button == button) {
+            self.pip_move = None;
+        }
+    }
+
     fn map_toplevel(&mut self, window: Window) {
         let Some(toplevel) = window.toplevel().cloned() else { return };
         if self.din().is_some() {
-            let title = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+            if self.pip.is_none() && self.is_pip(&toplevel) {
+                window.override_z_index(u8::MAX);
+                self.pip = Some(window);
+                self.place_pip(None);
+                return;
+            }
+            let title = with_states(toplevel.wl_surface(), |states| {
                 states
                     .data_map
-                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                    .get::<XdgToplevelSurfaceData>()
                     .and_then(|data| data.lock().unwrap().title.clone())
             });
             info!("refusing a second window ({:?})", title.unwrap_or_default());
@@ -268,13 +329,18 @@ impl CompositorHandler for State {
                 let window = self.pending.windows[index].clone();
                 let toplevel = window.toplevel().unwrap().clone();
                 if !toplevel.is_initial_configure_sent() {
-                    self.configure_din(&toplevel);
+                    if self.din().is_none() {
+                        self.configure_din(&toplevel);
+                    }
                     toplevel.send_configure();
                 } else if with_renderer_surface_state(&root, |s| s.buffer().is_some()).unwrap_or(false) {
                     self.pending.windows.remove(index);
                     window.on_commit();
                     self.map_toplevel(window);
                 }
+            }
+            if self.pip.as_ref().and_then(Window::toplevel).is_some_and(|t| t.wl_surface() == &root) {
+                self.place_pip(None);
             }
         }
         self.popups.commit(surface);
@@ -300,11 +366,32 @@ impl XdgShellHandler for State {
         self.pending.windows.retain(|w| w.toplevel() != Some(&surface));
         let window = self.space.elements().find(|w| w.toplevel() == Some(&surface)).cloned();
         if let Some(window) = window {
-            info!("Din's window is gone");
             self.space.unmap_elem(&window);
-            self.pending.fullscreen = false;
+            if self.pip.as_ref() == Some(&window) {
+                self.pip = None;
+            } else {
+                info!("Din's window is gone");
+                if let Some(pip) = self.pip.take() {
+                    self.space.unmap_elem(&pip);
+                    if let Some(toplevel) = pip.toplevel() {
+                        toplevel.send_close();
+                    }
+                }
+                self.pending.fullscreen = false;
+            }
+            self.pip_move = None;
             self.queue_redraw_all();
         }
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        let Some(window) = self.pip.as_ref().filter(|w| w.toplevel() == Some(&surface)) else { return };
+        let Some(pointer) = Seat::<State>::from_resource(&seat).and_then(|s| s.get_pointer()) else { return };
+        if !pointer.has_grab(serial) { return; }
+        let Some(grab) = pointer.grab_start_data() else { return };
+        if grab.focus.as_ref().is_none_or(|(focus, _)| focus != surface.wl_surface()) { return; }
+        let Some(window_start) = self.space.element_location(window) else { return };
+        self.pip_move = Some(PipMove { button: grab.button, pointer_start: grab.location, window_start });
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -350,6 +437,7 @@ impl XdgShellHandler for State {
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
+        if self.din().and_then(Window::toplevel).is_some_and(|din| din != &surface) { return; }
         self.pending.fullscreen = true;
         self.configure_din(&surface);
         if surface.is_initial_configure_sent() {
@@ -358,6 +446,7 @@ impl XdgShellHandler for State {
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if self.din().and_then(Window::toplevel).is_some_and(|din| din != &surface) { return; }
         self.pending.fullscreen = false;
         self.configure_din(&surface);
         if surface.is_initial_configure_sent() {
