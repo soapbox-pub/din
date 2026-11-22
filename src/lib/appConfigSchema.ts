@@ -31,6 +31,7 @@ export const AppConfigSchema = z.object({
   syncProfileTheme: z.boolean(),
   localTheme: DesktopThemeSchema.nullable(),
   wobblyWindows: z.boolean(),
+  wobblyPip: z.boolean(),
   gamePerformance: z.boolean(),
   resourceAlerts: z.boolean(),
   minimizeEffect: z.string(),

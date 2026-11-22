@@ -45,6 +45,7 @@ render_elements! {
 pub struct Scene<'a> {
     pub space: &'a Space<Window>,
     pub pip: Option<&'a Window>,
+    pub hide_pip: bool,
     pub pip_wobble: Option<(PipDeformation, PipShader)>,
     /// Where the pointer is, if it's drawn at all.
     pub pointer: Option<Point<f64, Logical>>,
@@ -164,7 +165,7 @@ pub fn elements(
         let location = (location - window.geometry().loc - origin).to_physical_precise_round(scale_xy);
         AsRenderElements::<GlesRenderer>::render_elements::<SceneElement>(window, renderer, location, scale_xy, 1.0)
     };
-    if let Some(pip) = scene.pip {
+    if let Some(pip) = scene.pip.filter(|_| !scene.hide_pip) {
         if let (Some((deformation, shader)), Some(location)) = (&scene.pip_wobble, scene.space.element_location(pip)) {
             let bounds = Rectangle::new(location - origin, pip.geometry().size).to_physical_precise_round(scale_xy);
             elements.extend(window_elements(pip, renderer).into_iter().map(|element| match element {

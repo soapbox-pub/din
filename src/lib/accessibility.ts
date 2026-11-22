@@ -52,6 +52,7 @@ export interface AccessibilityBridge {
 export interface ScreenAccessibility {
   zoomKeys: boolean;
   wobblyPip: boolean;
+  hidePip: boolean;
   colorFilter: ColorFilter;
   stickyKeys: boolean;
   slowKeys: boolean;

@@ -99,6 +99,7 @@ export interface AppConfig {
    * the system prefers reduced motion.
    */
   wobblyWindows: boolean;
+  wobblyPip: boolean;
   /**
    * When true (default), the computer runs in the performance power mode
    * while a game is in full screen, and goes back to the mode it was in

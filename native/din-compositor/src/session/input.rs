@@ -400,7 +400,12 @@ impl State {
 
     /// The surface at LOCATION on the layout, and where its origin is.
     pub fn surface_under(&self, location: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let (window, origin) = self.space.element_under(location)?;
+        let (window, origin) = if self.accessibility.settings.hide_pip {
+            let window = self.din()?;
+            (window, self.space.element_location(window)? - window.geometry().loc)
+        } else {
+            self.space.element_under(location)?
+        };
         window
             .surface_under(location - origin.to_f64(), WindowSurfaceType::ALL)
             .map(|(surface, offset)| (surface, (origin + offset).to_f64()))

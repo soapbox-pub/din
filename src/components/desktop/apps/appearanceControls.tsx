@@ -11,6 +11,8 @@ import { useReducedMotion } from '@/shared/reducedMotion';
 import { SettingsToken } from '@/shared/settingsChrome';
 import { PREVIEW_APPS, PREVIEW_WALLPAPER, settingsCard, settingsChoiceClass } from '@/shared/settingsChromeStyles';
 import { SettingsGroupContext } from '@/shared/settingsContexts';
+import { getAccessibilityBridge } from '@/lib/accessibility';
+import { useQuery } from '@tanstack/react-query';
 
 /**
  * The controls for how Din looks and moves that Settings and Customize both
@@ -301,6 +303,26 @@ export function WobblyWindowsRow() {
       description="Windows wriggle like jelly while you drag them, Compiz style."
       checked={config.wobblyWindows}
       onCheckedChange={(checked) => updateConfig((current) => ({ ...current, wobblyWindows: checked }))}
+    />
+  );
+}
+
+export function WobblyPipRow() {
+  const { config, updateConfig } = useAppContext();
+  const id = useId();
+  const { data: onDinOS } = useQuery({
+    queryKey: ['accessibility', 'screen'],
+    queryFn: async () => (await getAccessibilityBridge()?.status())?.screen ?? false,
+  });
+  if (!onDinOS) return null;
+  return (
+    <SettingSwitchRow
+      id={id}
+      icon={Waves}
+      label="Wobbly Picture-in-Picture"
+      description="The floating video window wobbles as you drag it."
+      checked={config.wobblyPip}
+      onCheckedChange={(wobblyPip) => updateConfig((current) => ({ ...current, wobblyPip }))}
     />
   );
 }

@@ -39,6 +39,7 @@ const SETTINGS: Setting[] = [
     set: (ctx, value) => ctx.updateConfig((current) => ({ ...current, reduceMotion: value !== true })),
   },
   { key: 'appearance.wobbly-windows', field: 'wobblyWindows', help: 'Windows wobble as they’re dragged', param: bool },
+  { key: 'appearance.wobbly-pip', field: 'wobblyPip', help: 'Picture-in-Picture wobbles as it’s dragged on DinOS', param: bool },
   {
     key: 'appearance.minimize-effect', field: 'minimizeEffect', help: 'The effect windows minimize with',
     param: { type: 'string', choices: ['none', 'random', ...effectsFor('minimize').map((e) => e.id)] },

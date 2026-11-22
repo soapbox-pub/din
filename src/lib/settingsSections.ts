@@ -131,7 +131,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Appearance',
     name: 'Effects',
     icon: Sparkles,
-    search: ['Appearance', 'Motion and effects', 'Reduce motion', 'prefers-reduced-motion', 'Wobbly windows', 'Minimize effect', 'Close effect', 'Cursor', 'Cursor effects', 'Trail', 'Click effect', 'Show Mouse', 'Fire Paint', 'Water', 'Typing', 'Power mode', 'Shake the window', 'Compiz', 'animation', 'animations', 'motion', 'genie', 'magic lamp', 'burn', 'explode', 'sparks'],
+    search: ['Appearance', 'Motion and effects', 'Reduce motion', 'prefers-reduced-motion', 'Wobbly windows', 'Wobbly Picture-in-Picture', 'Minimize effect', 'Close effect', 'Cursor', 'Cursor effects', 'Trail', 'Click effect', 'Show Mouse', 'Fire Paint', 'Water', 'Typing', 'Power mode', 'Shake the window', 'Compiz', 'animation', 'animations', 'motion', 'genie', 'magic lamp', 'burn', 'explode', 'sparks'],
   },
   {
     id: 'windows',

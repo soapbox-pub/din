@@ -27,7 +27,7 @@ use smithay::{
             protocol::{wl_output, wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Transform},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
     wayland::{
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
@@ -82,6 +82,30 @@ impl PipResizeAnchor {
             0 => change / 2,
             _ => 0,
         }
+    }
+
+    fn position(&self, size: Size<i32, Logical>) -> Point<i32, Logical> {
+        // Smithay Size subtraction clamps negative differences to zero.
+        let dx = self.start.size.w - size.w;
+        let dy = self.start.size.h - size.h;
+        self.start.loc + Point::from((Self::offset(dx, self.x), Self::offset(dy, self.y)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn growing_from_the_top_left_keeps_the_bottom_right_fixed() {
+        let anchor = PipResizeAnchor {
+            start: Rectangle::new((328, 389).into(), (284, 160).into()),
+            x: -1,
+            y: -1,
+            finished: None,
+        };
+        assert_eq!(anchor.position((521, 293).into()), (91, 256).into());
+        assert_eq!(anchor.position((142, 80).into()), (470, 469).into());
     }
 }
 
@@ -275,7 +299,14 @@ impl State {
         }
     }
 
+    pub fn cancel_pip_grab(&mut self) {
+        if let Some(button) = self.pip_grab.as_ref().map(|grab| grab.button) {
+            self.finish_pip_grab(button);
+        }
+    }
+
     fn start_pip_grab(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial, action: PipAction) {
+        if self.accessibility.settings.hide_pip { return; }
         let Some(window) = self.pip.as_ref().filter(|w| w.toplevel() == Some(&surface)) else { return };
         let Some(pointer) = Seat::<State>::from_resource(&seat).and_then(|s| s.get_pointer()) else { return };
         if !pointer.has_grab(serial) || self.pip_grab.is_some() { return; }
@@ -451,19 +482,13 @@ impl CompositorHandler for State {
                 }
             }
             if let Some(window) = self.pip.as_ref().filter(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root)) {
-                let position = self.pip_resize_anchor.as_ref().map(|anchor| {
-                    let change = anchor.start.size - window.geometry().size;
-                    anchor.start.loc + Point::from((
-                        PipResizeAnchor::offset(change.w, anchor.x),
-                        PipResizeAnchor::offset(change.h, anchor.y),
-                    ))
-                });
-                if position.is_none() && previous_size != Some(window.geometry().size) {
+                let size = window.geometry().size;
+                let position = self.pip_resize_anchor.as_ref().map(|anchor| anchor.position(size));
+                if position.is_none() && previous_size != Some(size) {
                     self.pip_ratio = None;
                     self.pip_wobble = None;
                 }
-                // Chromium may commit the last requested size after release.
-                // Keep the opposite edge fixed through that commit.
+                // Chromium can commit the final size after release.
                 let finished = self.pip_resize_anchor.as_ref().and_then(|a| a.finished);
                 if finished.is_some_and(|serial| with_states(&root, |states| {
                     states.data_map.get::<XdgToplevelSurfaceData>()

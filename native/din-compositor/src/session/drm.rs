@@ -30,7 +30,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType, VrrSupport,
-            compositor::FrameFlags,
+            compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
@@ -938,6 +938,7 @@ impl State {
         let mut scene = Scene {
             space: &self.space,
             pip: self.pip.as_ref(),
+            hide_pip: self.accessibility.settings.hide_pip,
             pip_wobble,
             pointer,
             cursor_status: &self.cursor_status,
@@ -951,7 +952,19 @@ impl State {
         let (damaged, states) = match &mut screen.target {
             Target::Drm(surface) => {
                 let (damaged, states) = match surface.render_frame(renderer, &elements, BACKDROP, FrameFlags::DEFAULT) {
-                    Ok(frame) => (!frame.is_empty, frame.states),
+                    Ok(frame) => {
+                        // Without a KMS fence the driver can read the old
+                        // pixels from the swapchain before GLES repaints them.
+                        if !frame.is_empty && frame.needs_sync()
+                            && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+                            && let Err(err) = primary.sync.wait()
+                        {
+                            warn!("{}: waiting for the rendered frame: {err}", head.name);
+                            surface.reset_buffers();
+                            return;
+                        }
+                        (!frame.is_empty, frame.states)
+                    }
                     Err(err) => {
                         warn!("{}: rendering: {err}", head.name);
                         return;
@@ -1088,7 +1101,8 @@ impl State {
         let hidden = self.direct_covers_everything();
         for window in self.space.elements() {
             if self.space.outputs_for_element(window).contains(output) {
-                if hidden && Some(window) != self.pip.as_ref() {
+                let pip = Some(window) == self.pip.as_ref();
+                if (pip && self.accessibility.settings.hide_pip) || (!pip && hidden) {
                     window.send_frame(output, now, throttle, |_, _| None);
                 } else {
                     window.send_frame(output, now, throttle, surface_primary_scanout_output);

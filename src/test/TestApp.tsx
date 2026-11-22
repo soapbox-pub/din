@@ -43,6 +43,7 @@ export function TestApp({ children }: TestAppProps) {
     syncProfileTheme: true,
     localTheme: null,
     wobblyWindows: true,
+    wobblyPip: true,
     gamePerformance: true,
     resourceAlerts: true,
     minimizeEffect: 'magic-lamp',

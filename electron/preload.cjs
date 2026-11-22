@@ -1278,7 +1278,7 @@ expose('accessibility', {
   status: () => ipcRenderer.invoke('accessibility:status'),
 
   /**
-   * @param {{ zoomKeys: boolean, colorFilter: string, stickyKeys: boolean, slowKeys: boolean, bounceKeys: boolean, wobblyPip: boolean }} settings
+   * @param {{ zoomKeys: boolean, colorFilter: string, stickyKeys: boolean, slowKeys: boolean, bounceKeys: boolean, wobblyPip: boolean, hidePip: boolean }} settings
    */
   setScreen: (settings) => ipcRenderer.invoke('accessibility:screen', settings),
 });

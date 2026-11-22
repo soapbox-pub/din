@@ -308,6 +308,7 @@ impl State {
         let mut scene = Scene {
             space: &self.space,
             pip: self.pip.as_ref(),
+            hide_pip: self.accessibility.settings.hide_pip,
             pip_wobble,
             pointer,
             cursor_status: &self.cursor_status,
