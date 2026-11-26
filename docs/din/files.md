@@ -256,7 +256,17 @@ Files' Upload to Blossom… (and the desktop icons') is a window of Files
 (`{ window: 'upload' }`, the files its launch's) built on it, and `din nostr upload <file>`
 does the same from the command line.
 
-## OpenPGP signatures in Files
+## OpenPGP keys and signatures
+
+On DinOS, open **GPG Keys** from the app launcher. It uses the same GnuPG
+keyring as Files and Git. You can create a signing key, import a key file,
+copy a fingerprint, or export an armored public key. Din shows fingerprints
+and flags private key material before importing. Removing a key deletes it
+from this keyring without revoking copies elsewhere. GnuPG handles passphrase
+prompts.
+
+To sign or verify from GPG Keys, use the toolbar to choose a file. You can
+also start from a file's right-click menu in Files.
 
 On Linux, right-click a regular file and choose **Sign File…**. Choose a key
 from your GnuPG keyring and confirm. Din writes a detached `.sig` next to

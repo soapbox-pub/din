@@ -1,6 +1,7 @@
 import type { WebShareTarget } from '@/lib/webShareTarget';
 import { createElement, lazy } from 'react';
 import type { ComponentType } from 'react';
+import { KeyRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { NATIVE_APP_ICON } from '@/lib/appIcons';
 import { USERSCRIPT_INSTALL_APP_ID, WEB_POPUP_APP_ID } from '@/lib/webPopup';
@@ -8,7 +9,7 @@ import { PRINT_WINDOW_APP_ID } from '@/lib/printing';
 import { FILE_PICKER_APP_ID } from '@/lib/filePickerWindows';
 import { getSignatureBridge } from '@/lib/fileSignatures';
 import { PROVIDER_WINDOW_APP_ID } from '@/shared/assistant/providerWindow';
-import { SIGNATURE_WINDOW_APP_ID } from '@/shared/fileSignatures';
+import { GPG_KEYS_APP_ID, NEW_GPG_KEY_APP_ID, SIGNATURE_WINDOW_APP_ID } from '@/shared/fileSignatures';
 import { ADD_PRINTER_APP_ID, APP_INFO_APP_ID, CONNECT_APP_APP_ID, FOLDER_APP_WINDOW_ID, OPEN_WITH_APP_ID } from '@/lib/settingsWindows';
 import { dinManifest, dinManifests, manifestActions, manifestIcon, manifestProtocols, manifestSize } from '@/lib/dinApps';
 import { FINGERPRINT_SETUP_APP_ID } from '@/lib/lock';
@@ -95,6 +96,12 @@ const FilePickerWindow = lazy(() =>
 );
 const FileSignatureWindow = lazy(() =>
   import('@/components/desktop/apps/FileSignatureWindow').then((m) => ({ default: m.FileSignatureWindow })),
+);
+const GpgKeysWindow = lazy(() =>
+  import('@/components/desktop/apps/GpgKeysWindow').then((m) => ({ default: m.GpgKeysWindow })),
+);
+const NewGpgKeyWindow = lazy(() =>
+  import('@/components/desktop/apps/GpgKeysWindow').then((m) => ({ default: m.NewGpgKeyWindow })),
 );
 const Screenshot = lazy(() =>
   import('@/components/desktop/apps/Screenshot').then((m) => ({ default: m.Screenshot })),
@@ -650,6 +657,24 @@ export const APPS: readonly AppDefinition[] = [
     floating: true,
     hidden: true,
     dockAs: 'file-browser',
+  }, {
+    id: GPG_KEYS_APP_ID,
+    name: 'GPG Keys',
+    icon: KeyRound,
+    component: GpgKeysWindow,
+    defaultSize: { width: 720, height: 520 },
+    keywords: ['OpenPGP', 'GnuPG', 'signatures', 'keyring'],
+    singleInstance: true,
+  }, {
+    id: NEW_GPG_KEY_APP_ID,
+    name: 'New GPG Key',
+    icon: KeyRound,
+    component: NewGpgKeyWindow,
+    defaultSize: { width: 460, height: 360 },
+    dockAs: GPG_KEYS_APP_ID,
+    floating: true,
+    hidden: true,
+    singleInstance: true,
   }] : []),
   {
     // What's running and what it costs, and ending what won't quit.

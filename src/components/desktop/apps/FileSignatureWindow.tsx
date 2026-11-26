@@ -11,6 +11,7 @@ import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
 import { getSignatureBridge, signatureMessage, visibleSignatureText, type FileSignaturesBridge } from '@/lib/fileSignatures';
 import { cleanFsError, parentPath } from '@/lib/fs';
+import { GPG_KEYS_APP_ID } from '@/shared/fileSignatures';
 import { PanelButton, PanelError, PanelField, PanelGroup, PanelNote, PanelRow, PanelWindow } from '@/shared/panelWindow';
 
 const pathClass = 'break-all font-mono text-xs text-muted-foreground';
@@ -27,7 +28,7 @@ function SignaturePanel({ title, description, footer, children }: { title: strin
 
 function SignForm({ file, bridge, windowId }: { file: string; bridge: FileSignaturesBridge; windowId: string }) {
   const id = useId();
-  const { close } = useWindowActions();
+  const { close, open } = useWindowActions();
   const [selected, setSelected] = useState('');
   const request = useQuery({
     queryKey: ['file-signing-request', windowId, file],
@@ -68,7 +69,13 @@ function SignForm({ file, bridge, windowId }: { file: string; bridge: FileSignat
       </PanelGroup>
       {request.isPending && <Skeleton className="h-24 w-full rounded-xl" />}
       {request.error && <PanelError>{cleanFsError(request.error)}</PanelError>}
-      {approval?.keys.length === 0 && <PanelNote>No signing keys. Import or create one in GnuPG, then reopen this window.</PanelNote>}
+      {approval?.keys.length === 0 && (
+        <PanelGroup label="Signing key" note="Create or import one, then reopen Sign File.">
+          <PanelRow label="No signing keys">
+            <PanelButton size="sm" onClick={() => open(GPG_KEYS_APP_ID)}>Open GPG Keys</PanelButton>
+          </PanelRow>
+        </PanelGroup>
+      )}
       {approval && approval.keys.length > 0 && (
         <PanelGroup label="Signing key">
           <PanelField id={id} label="Signing key" hint={<span className={pathClass}>{fingerprint}</span>}>

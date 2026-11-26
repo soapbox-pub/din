@@ -11,6 +11,7 @@ import { extensionsArea } from './extensions';
 import { featuresArea } from './features';
 import { filesArea } from './files';
 import { firewallArea } from './firewall';
+import { gpgArea } from './gpg';
 import { installerArea } from './installer';
 import { cursorsArea, iconsArea, skinsArea } from './looks';
 import { brightnessArea, datetimeArea, displayArea, keyboardArea, powerArea, printersArea, soundArea } from './devices';
@@ -58,6 +59,7 @@ export const AREAS: readonly Area[] = [
   extensionsArea,
   openArea,
   filesArea,
+  gpgArea,
   shareArea,
   screenshotArea,
   studioArea,

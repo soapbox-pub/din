@@ -2380,6 +2380,17 @@ expose('agentScreen', agentScreen);
 if (process.platform === 'linux') {
   expose('fileSignatures', {
     keys: () => ipcRenderer.invoke('file-signatures:keys'),
+    keyring: () => ipcRenderer.invoke('file-signatures:keyring'),
+    /** @param {string} name @param {string} email */
+    createKey: (name, email) => ipcRenderer.invoke('file-signatures:create-key', name, email),
+    /** @param {string} file */
+    prepareImport: (file) => ipcRenderer.invoke('file-signatures:prepare-import', file),
+    /** @param {string} file @param {string} digest */
+    importKeys: (file, digest) => ipcRenderer.invoke('file-signatures:import-keys', file, digest),
+    /** @param {string} fingerprint @param {string} file */
+    exportKey: (fingerprint, file) => ipcRenderer.invoke('file-signatures:export-key', fingerprint, file),
+    /** @param {string} fingerprint */
+    removeKey: (fingerprint) => ipcRenderer.invoke('file-signatures:remove-key', fingerprint),
     /** @param {string} file */
     prepare: (file) => ipcRenderer.invoke('file-signatures:prepare', file),
     /** @param {string} file @param {string} fingerprint @param {string} version */

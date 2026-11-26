@@ -1,19 +1,26 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { mkdir, open, realpath, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, open, realpath, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
-import type { SignatureResult, SigningKey } from '../src/shared/fileSignatures.ts';
+import type { GpgImport, GpgKey, SignatureResult, SigningKey } from '../src/shared/fileSignatures.ts';
 import { embeddedDisplay, embeddedDisplayEnv } from './native-display.mts';
 
 const FINGERPRINT = /^(?:[A-F0-9]{40}|[A-F0-9]{64})$/;
 const GPG_TIMEOUT_MS = 5 * 60_000;
 const MAX_GPG_OUTPUT = 4 * 1024 * 1024;
+const MAX_KEY_FILE_BYTES = 16 * 1024 * 1024;
 const SIGNING_FILE_CHANGED = 'The file changed. Reopen the signing window or run the command again.';
+const IMPORT_FILE_CHANGED = 'The key file changed. Choose it again before importing.';
+
+function stoppedReading(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_PREMATURE_CLOSE';
+}
 
 async function digestFile(file: FileHandle, destination?: Writable): Promise<string> {
   const hash = createHash('sha256');
@@ -24,8 +31,7 @@ async function digestFile(file: FileHandle, destination?: Writable): Promise<str
       await pipeline(input, destination);
     } catch (error) {
       // GnuPG can stop reading as soon as a signature fails verification.
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_PREMATURE_CLOSE') {
+      if (stoppedReading(error)) {
         return '';
       }
       throw error;
@@ -39,7 +45,7 @@ async function digestFile(file: FileHandle, destination?: Writable): Promise<str
 }
 
 interface GpgOptions {
-  input?: FileHandle;
+  input?: FileHandle | Buffer;
   signature?: FileHandle;
   /** It may ask for the key's passphrase, in pinentry's window. */
   pinentry?: 'graphical';
@@ -96,7 +102,7 @@ async function runGpg(args: string[], { input, signature, pinentry }: GpgOptions
     child.stdout!.on('data', collect(stdout));
     child.stderr!.on('data', collect(stderr));
     child.once('error', (error: NodeJS.ErrnoException) => {
-      reject(error.code === 'ENOENT' ? new Error('Install GnuPG to use file signatures.', { cause: error }) : error);
+      reject(error.code === 'ENOENT' ? new Error('Install GnuPG to use OpenPGP.', { cause: error }) : error);
     });
     child.once('close', (code) => {
       clearTimeout(timer);
@@ -104,9 +110,12 @@ async function runGpg(args: string[], { input, signature, pinentry }: GpgOptions
     });
   });
   try {
+    const streamed = Buffer.isBuffer(input)
+      ? pipeline([input], child.stdin!).catch((error) => { if (!stoppedReading(error)) { throw error; } })
+      : input && digestFile(input, child.stdin!);
     const [result, digest, signatureDigest] = await Promise.all([
       exited,
-      input && digestFile(input, child.stdin!),
+      streamed,
       signature && digestFile(signature, child.stdio[3] as Writable),
     ]);
     return { ...result, digest, signatureDigest };
@@ -114,6 +123,11 @@ async function runGpg(args: string[], { input, signature, pinentry }: GpgOptions
     child.kill('SIGKILL');
     throw error;
   }
+}
+
+function decodeUid(field = ''): string {
+  return field.replace(/(?:\\x[0-9a-f]{2})+|\\\\/gi, (part) =>
+    part === '\\\\' ? '\\' : Buffer.from(part.replace(/\\x/gi, ''), 'hex').toString());
 }
 
 async function listSigningKeys(): Promise<SigningKey[]> {
@@ -139,8 +153,7 @@ async function listSigningKeys(): Promise<SigningKey[]> {
       }
       usable = primaryUsable && active && capabilities.includes('s') && fields[14] !== '#';
     } else if (kind === 'uid' && !name && !/^[reid]/.test(validity)) {
-      name = (fields[9] ?? '').replace(/(?:\\x[0-9a-f]{2})+|\\\\/gi, (part) =>
-        part === '\\\\' ? '\\' : Buffer.from(part.replace(/\\x/gi, ''), 'hex').toString());
+      name = decodeUid(fields[9]);
       for (const key of current) {
         key.name = name;
       }
@@ -153,6 +166,103 @@ async function listSigningKeys(): Promise<SigningKey[]> {
   return keys;
 }
 
+async function keyCommand(args: string[], failure: string, options?: GpgOptions): Promise<Buffer> {
+  const { code, output, error } = await runGpg(args, options);
+  if (code !== 0) {
+    throw new Error(error || failure);
+  }
+  return output;
+}
+
+function keyStatus(validity: string, capabilities: string): GpgKey['status'] {
+  switch (validity) {
+    case 'r': return 'revoked';
+    case 'e': return 'expired';
+    case 'i': return 'invalid';
+    case 'd': return 'disabled';
+    default: return capabilities.includes('D') ? 'disabled' : 'active';
+  }
+}
+
+function parseKeyring(output: Buffer): { keys: GpgKey[]; revocations: string[] } {
+  const keys: GpgKey[] = [];
+  const revocations = new Set<string>();
+  let key: GpgKey | undefined;
+  for (const line of output.toString().split('\n')) {
+    const fields = line.split(':');
+    const [kind, validity] = fields;
+    const hasSecret = !!fields[14] && fields[14] !== '#';
+    if (kind === 'pub' || kind === 'sec') {
+      key = {
+        fingerprint: '',
+        name: '',
+        hasSecret: kind === 'sec' || hasSecret,
+        inactiveName: false,
+        expiresAt: Number(fields[6]) || null,
+        status: keyStatus(validity, fields[11] ?? ''),
+      };
+    } else if (key && kind === 'fpr' && !key.fingerprint) {
+      if (!FINGERPRINT.test(fields[9] ?? '')) {
+        key = undefined;
+        continue;
+      }
+      key.fingerprint = fields[9];
+      keys.push(key);
+    } else if (key && kind === 'uid' && (!key.name || key.inactiveName)) {
+      const inactive = /^[reid]/.test(validity);
+      const name = decodeUid(fields[9]);
+      if (name && (!key.name || !inactive)) {
+        key.name = name;
+        key.inactiveName = inactive;
+      }
+    } else if (key && (kind === 'ssb' || (kind === 'sub' && hasSecret))) {
+      key.hasSecret = true;
+    } else if (kind === 'rvs' && validity === '!') {
+      revocations.add(FINGERPRINT.test(fields[12] ?? '') ? fields[12] : fields[4]);
+    }
+  }
+  return { keys, revocations: [...revocations] };
+}
+
+async function listKeyring(fingerprint?: string): Promise<GpgKey[]> {
+  const args = ['--with-colons', '--with-fingerprint', '--with-secret', '--list-keys'];
+  if (fingerprint) {
+    args.push('--', fingerprint);
+  }
+  return parseKeyring(await keyCommand(args, 'GnuPG could not list keys.')).keys;
+}
+
+async function createKey(name: unknown, email: unknown): Promise<void> {
+  const user = typeof name === 'string' ? name.trim() : '';
+  const address = typeof email === 'string' ? email.trim() : '';
+  if (!user || user.length > 100 || /[<>\p{Cc}\p{Bidi_Control}]/u.test(user)) {
+    throw new Error('Enter a name of up to 100 characters without angle brackets or control characters.');
+  }
+  if (address.length > 254 || !/^[^\s<>@\p{Cc}\p{Bidi_Control}]+@[^\s<>@\p{Cc}\p{Bidi_Control}]+$/u.test(address)) {
+    throw new Error('Enter an email address.');
+  }
+  await keyCommand(
+    ['--quick-generate-key', '--', `${user} <${address}>`, 'ed25519', 'sign', '2y'],
+    'GnuPG could not create the signing key.', { pinentry: 'graphical' },
+  );
+}
+
+async function primaryFingerprint(value: unknown): Promise<string> {
+  const fingerprint = typeof value === 'string' ? value.toUpperCase() : '';
+  if (!FINGERPRINT.test(fingerprint)) {
+    throw new Error('A full OpenPGP fingerprint is required.');
+  }
+  if (!(await listKeyring(fingerprint)).some((key) => key.fingerprint === fingerprint)) {
+    throw new Error('No primary key matches that fingerprint.');
+  }
+  return fingerprint;
+}
+
+async function removeKey(value: unknown): Promise<void> {
+  const fingerprint = await primaryFingerprint(value);
+  await keyCommand(['--yes', '--delete-secret-and-public-key', '--', fingerprint], 'GnuPG could not remove the key.');
+}
+
 interface OpenFile {
   file: string;
   actual: string;
@@ -160,10 +270,21 @@ interface OpenFile {
   version: string;
 }
 
-async function openRegular(file: unknown, profile: string): Promise<OpenFile> {
+function absoluteFile(file: unknown): string {
   if (typeof file !== 'string' || !path.isAbsolute(file) || file.includes('\0')) {
     throw new Error('An absolute file path is required.');
   }
+  return file;
+}
+
+function checkUserPath(actual: string, profile: string): void {
+  if (actual === profile || actual.startsWith(profile + path.sep)) {
+    throw new Error('Choose a file outside the Din profile.');
+  }
+}
+
+async function openRegular(value: unknown, profile: string): Promise<OpenFile> {
+  const file = absoluteFile(value);
   const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const info = await handle.stat({ bigint: true });
@@ -171,13 +292,95 @@ async function openRegular(file: unknown, profile: string): Promise<OpenFile> {
       throw new Error('Choose a regular file.');
     }
     const actual = await realpath(`/proc/self/fd/${handle.fd}`);
-    if (actual === profile || actual.startsWith(profile + path.sep)) {
-      throw new Error('Files in the Din profile cannot be used for signatures.');
-    }
+    checkUserPath(actual, profile);
     return { handle, file, actual, version: fileVersion(info, actual) };
   } catch (error) {
     await handle.close();
     throw error;
+  }
+}
+
+async function keyFile(file: unknown, profile: string): Promise<Buffer> {
+  const { handle } = await openRegular(file, profile);
+  try {
+    const { size } = await handle.stat();
+    if (size > MAX_KEY_FILE_BYTES) {
+      throw new Error('Choose an OpenPGP key file smaller than 16 MiB.');
+    }
+    const bytes = Buffer.allocUnsafe(size + 1);
+    let read = 0;
+    while (read < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, read, bytes.length - read, read);
+      if (!bytesRead) {
+        break;
+      }
+      read += bytesRead;
+    }
+    if (read !== size) {
+      throw new Error(IMPORT_FILE_CHANGED);
+    }
+    return bytes.subarray(0, size);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function prepareKeyImport(file: unknown, profile: string): Promise<GpgImport> {
+  const bytes = await keyFile(file, profile);
+  const preview = parseKeyring(await keyCommand(
+    ['--with-colons', '--with-fingerprint', '--import-options', 'show-only', '--dry-run', '--import'],
+    'GnuPG could not read the key file.', { input: bytes },
+  ));
+  if (preview.keys.length === 0 && preview.revocations.length === 0) {
+    throw new Error('Choose a file that contains OpenPGP keys or a revocation for a key in your keyring.');
+  }
+  return { digest: createHash('sha256').update(bytes).digest('hex'), ...preview };
+}
+
+async function importKeys(file: unknown, digest: unknown, profile: string): Promise<void> {
+  const bytes = await keyFile(file, profile);
+  if (digest !== createHash('sha256').update(bytes).digest('hex')) {
+    throw new Error(IMPORT_FILE_CHANGED);
+  }
+  await keyCommand(['--import'], 'GnuPG could not import the file.', { input: bytes, pinentry: 'graphical' });
+}
+
+async function exportKey(value: unknown, destination: unknown, profile: string): Promise<void> {
+  const fingerprint = await primaryFingerprint(value);
+  const file = absoluteFile(destination);
+  const directory = await open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    const descriptor = `/proc/self/fd/${directory.fd}`;
+    checkUserPath(await realpath(descriptor), profile);
+    const output = await keyCommand(['--armor', '--export', '--', fingerprint], 'GnuPG could not export the public key.');
+    if (!output.length) {
+      throw new Error('No public key matches that fingerprint.');
+    }
+    const staging = await mkdtemp(`${descriptor}/.din-key-`);
+    const draft = `${staging}/public.asc`;
+    const target = `${descriptor}/${path.basename(file)}`;
+    try {
+      await writeFile(draft, output);
+      try {
+        await link(draft, target);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'EPERM' && code !== 'EOPNOTSUPP') {
+          throw error;
+        }
+        // FAT and exFAT have no hard links. Copy exclusively; Node removes failed copies.
+        await copyFile(draft, target, constants.COPYFILE_EXCL);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error('A file already exists there. Choose a new name.', { cause: error });
+      }
+      throw error;
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  } finally {
+    await directory.close();
   }
 }
 
@@ -301,6 +504,30 @@ export function registerSignatureHandlers({ assertShellSender, profilePath }: {
   ipcMain.handle('file-signatures:keys', (event) => {
     assertShellSender(event);
     return listSigningKeys();
+  });
+  ipcMain.handle('file-signatures:keyring', (event) => {
+    assertShellSender(event);
+    return listKeyring();
+  });
+  ipcMain.handle('file-signatures:create-key', (event, name: unknown, email: unknown) => {
+    assertShellSender(event);
+    return createKey(name, email);
+  });
+  ipcMain.handle('file-signatures:prepare-import', async (event, file: unknown) => {
+    assertShellSender(event);
+    return prepareKeyImport(file, await realpath(profilePath));
+  });
+  ipcMain.handle('file-signatures:import-keys', async (event, file: unknown, digest: unknown) => {
+    assertShellSender(event);
+    return importKeys(file, digest, await realpath(profilePath));
+  });
+  ipcMain.handle('file-signatures:export-key', async (event, fingerprint: unknown, file: unknown) => {
+    assertShellSender(event);
+    return exportKey(fingerprint, file, await realpath(profilePath));
+  });
+  ipcMain.handle('file-signatures:remove-key', (event, fingerprint: unknown) => {
+    assertShellSender(event);
+    return removeKey(fingerprint);
   });
   ipcMain.handle('file-signatures:prepare', async (event, file: unknown) => {
     assertShellSender(event);
