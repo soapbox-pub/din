@@ -2243,6 +2243,18 @@ expose('flasher', {
   onChanged: (callback) => listen('flasher:changed', callback),
 });
 
+if (process.platform === 'linux') {
+  expose('fileSignatures', {
+    keys: () => ipcRenderer.invoke('file-signatures:keys'),
+    /** @param {string} file */
+    prepare: (file) => ipcRenderer.invoke('file-signatures:prepare', file),
+    /** @param {string} file @param {string} fingerprint @param {string} version */
+    sign: (file, fingerprint, version) => ipcRenderer.invoke('file-signatures:sign', file, fingerprint, version),
+    /** @param {string} file @param {string} signature */
+    verify: (file, signature) => ipcRenderer.invoke('file-signatures:verify', file, signature),
+  });
+}
+
 // System Monitor bridge (window.dinos.systemMonitor), backed by
 // electron/system-monitor.mts: snapshots of what's running, pushed every few
 // seconds while someone is subscribed, and SIGTERM/SIGKILL for Din's user's

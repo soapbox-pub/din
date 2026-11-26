@@ -153,6 +153,7 @@ import { registerBluetoothHandlers } from './bluetooth.mts';
 import { registerFeaturesHandlers } from './features.mts';
 import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
+import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
 import { cleanUpPrinting, printingNetworkChanged, registerPrintingHandlers, requestPagePrint } from './printing.mts';
 import { registerSystemMonitorHandlers } from './system-monitor.mts';
@@ -6487,6 +6488,9 @@ app.whenReady().then(() => {
 
   registerFsHandlers();
   registerFileOpsHandlers({ assertShellSender, sendToShell });
+  if (process.platform === 'linux') {
+    registerSignatureHandlers({ assertShellSender, profilePath: app.getPath('userData') });
+  }
   registerProjectHandlers({ assertShellSender });
   registerLocalFileProtocol(SHELL_ORIGIN);
   registerPtyHandlers();

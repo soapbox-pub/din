@@ -1,0 +1,283 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { constants, type BigIntStats } from 'node:fs';
+import { open, realpath, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import path from 'node:path';
+import type { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { ipcMain, type IpcMainInvokeEvent } from 'electron';
+import type { SignatureResult, SigningKey } from '../src/shared/fileSignatures.ts';
+
+const FINGERPRINT = /^(?:[A-F0-9]{40}|[A-F0-9]{64})$/;
+const GPG_TIMEOUT_MS = 5 * 60_000;
+const MAX_GPG_OUTPUT = 4 * 1024 * 1024;
+const SIGNING_FILE_CHANGED = 'The file changed. Reopen the signing window or run the command again.';
+
+async function digestFile(file: FileHandle, destination?: Writable): Promise<string> {
+  const hash = createHash('sha256');
+  const input = file.createReadStream({ autoClose: false, start: 0 });
+  if (destination) {
+    input.on('data', (chunk) => { hash.update(chunk); });
+    try {
+      await pipeline(input, destination);
+    } catch (error) {
+      // GnuPG can stop reading as soon as a signature fails verification.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_PREMATURE_CLOSE') {
+        return '';
+      }
+      throw error;
+    }
+  } else {
+    for await (const chunk of input) {
+      hash.update(chunk);
+    }
+  }
+  return hash.digest('hex');
+}
+
+async function runGpg(args: string[], input?: FileHandle, signature?: FileHandle) {
+  const child = spawn('gpg', ['--no-options', '--batch', '--no-tty', ...args], {
+    stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe', signature ? 'pipe' : 'ignore'],
+  });
+  const exited = new Promise<{ code: number | null; output: Buffer; error: string }>((resolve, reject) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let size = 0;
+    const stop = (message: string) => {
+      reject(new Error(message));
+      child.kill('SIGKILL');
+    };
+    const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_GPG_OUTPUT) {
+        stop('GnuPG produced too much output.');
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const timer = setTimeout(() => stop('GnuPG did not finish in time.'), GPG_TIMEOUT_MS);
+    child.stdout!.on('data', collect(stdout));
+    child.stderr!.on('data', collect(stderr));
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      reject(error.code === 'ENOENT' ? new Error('Install GnuPG to use file signatures.', { cause: error }) : error);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, output: Buffer.concat(stdout), error: Buffer.concat(stderr).toString().trim() });
+    });
+  });
+  try {
+    const [result, digest, signatureDigest] = await Promise.all([
+      exited,
+      input && digestFile(input, child.stdin!),
+      signature && digestFile(signature, child.stdio[3] as Writable),
+    ]);
+    return { ...result, digest, signatureDigest };
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
+}
+
+async function listSigningKeys(): Promise<SigningKey[]> {
+  const { code, output, error } = await runGpg(['--with-colons', '--with-subkey-fingerprint', '--list-secret-keys']);
+  if (code !== 0) {
+    throw new Error(error || 'GnuPG could not list signing keys.');
+  }
+  const keys: SigningKey[] = [];
+  let current: SigningKey[] = [];
+  let name = '';
+  let usable = false;
+  let primaryUsable = false;
+  for (const line of output.toString().split('\n')) {
+    const fields = line.split(':');
+    const [kind, validity] = fields;
+    if (kind === 'sec' || kind === 'ssb') {
+      const capabilities = fields[11] ?? '';
+      const active = !/^[reid]/.test(validity) && !capabilities.includes('D');
+      if (kind === 'sec') {
+        current = [];
+        name = '';
+        primaryUsable = active;
+      }
+      usable = primaryUsable && active && capabilities.includes('s') && fields[14] !== '#';
+    } else if (kind === 'uid' && !name && !/^[reid]/.test(validity)) {
+      name = (fields[9] ?? '').replace(/(?:\\x[0-9a-f]{2})+|\\\\/gi, (part) =>
+        part === '\\\\' ? '\\' : Buffer.from(part.replace(/\\x/gi, ''), 'hex').toString());
+      for (const key of current) {
+        key.name = name;
+      }
+    } else if (kind === 'fpr' && usable && FINGERPRINT.test(fields[9] ?? '')) {
+      const key = { fingerprint: fields[9], name };
+      keys.push(key);
+      current.push(key);
+    }
+  }
+  return keys;
+}
+
+interface OpenFile {
+  file: string;
+  actual: string;
+  handle: FileHandle;
+  version: string;
+}
+
+async function openRegular(file: unknown, profile: string): Promise<OpenFile> {
+  if (typeof file !== 'string' || !path.isAbsolute(file) || file.includes('\0')) {
+    throw new Error('An absolute file path is required.');
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile()) {
+      throw new Error('Choose a regular file.');
+    }
+    const actual = await realpath(`/proc/self/fd/${handle.fd}`);
+    if (actual === profile || actual.startsWith(profile + path.sep)) {
+      throw new Error('Files in the Din profile cannot be used for signatures.');
+    }
+    return { handle, file, actual, version: fileVersion(info, actual) };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+function fileVersion(info: BigIntStats, actual: string): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${actual}`;
+}
+
+async function checkUnchanged(inputs: [OpenFile, string][], profile: string): Promise<void> {
+  const check = (mode: 'digest' | 'version') => Promise.all(inputs.map(async ([opened, digest]) => {
+    const current = await openRegular(opened.file, profile);
+    try {
+      if (current.version !== opened.version || (mode === 'digest' && await digestFile(current.handle) !== digest)) {
+        throw new Error('The file changed during the operation.');
+      }
+    } finally {
+      await current.handle.close();
+    }
+  }));
+  await check('digest');
+  // An editor may have replaced either path while we were reading its bytes.
+  await check('version');
+}
+
+async function signFile(file: unknown, fingerprint: unknown, approval: unknown, profile: string): Promise<string> {
+  if (typeof fingerprint !== 'string' || !FINGERPRINT.test(fingerprint)) {
+    throw new Error('A full signing key fingerprint is required.');
+  }
+  const opened = await openRegular(file, profile);
+  try {
+    const prefix = `${opened.version}:`;
+    if (typeof approval !== 'string' || !approval.startsWith(prefix)) {
+      throw new Error(SIGNING_FILE_CHANGED);
+    }
+    // Create the sidecar in the checked directory even if its path is renamed.
+    const directory = await open(path.dirname(opened.actual), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const { fd } = directory;
+      const name = path.basename(opened.actual);
+      const relative = `/proc/self/fd/${fd}/${name}`;
+      const byDirectory = await stat(relative, { bigint: true });
+      if (fileVersion(byDirectory, opened.actual) !== opened.version) {
+        throw new Error(SIGNING_FILE_CHANGED);
+      }
+      const { code, output, error, digest } = await runGpg(['--local-user', `${fingerprint}!`, '--output', '-', '--detach-sign'], opened.handle);
+      if (code !== 0 || output.length === 0 || !digest) {
+        throw new Error(error || 'GnuPG could not sign the file.');
+      }
+      // Timestamps alone are not enough on disks such as FAT. Publish only
+      // if GnuPG received the approved bytes and the path still holds them.
+      if (approval !== prefix + digest) {
+        throw new Error(SIGNING_FILE_CHANGED);
+      }
+      await checkUnchanged([[opened, digest]], profile);
+      try {
+        await writeFile(`${relative}.sig`, output, { flag: 'wx' });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error('A signature file already exists. Move it before signing again.', { cause: error });
+        }
+        throw error;
+      }
+      return `${opened.actual}.sig`;
+    } finally {
+      await directory.close();
+    }
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+async function verifyFile(file: unknown, signature: unknown, profile: string): Promise<SignatureResult> {
+  const data = await openRegular(file, profile);
+  try {
+    const detached = await openRegular(signature, profile);
+    try {
+      const { code, output, error, digest, signatureDigest } = await runGpg([
+        '--no-auto-key-retrieve', '--no-auto-key-import', '--pinentry-mode', 'error',
+        '--enable-special-filenames', '--status-fd', '1', '--verify', '--', '-&3', '-',
+      ], data.handle, detached.handle);
+      const statuses = output.toString().split('\n')
+        .filter((line) => line.startsWith('[GNUPG:] '))
+        .map((line) => line.slice(9).split(' '));
+      const has = (tag: string) => statuses.some(([kind]) => kind === tag);
+      // An embedded message is not a signature over the separately selected file.
+      if (has('PLAINTEXT') || statuses.filter(([kind]) => kind === 'NEWSIG').length > 1 || has('NODATA') || has('BADARMOR')) {
+        return { status: 'invalid' };
+      }
+      if (has('NO_PUBKEY')) {
+        return { status: 'missing-key' };
+      }
+      if (has('REVKEYSIG') || has('EXPSIG') || has('EXPKEYSIG')) {
+        return { status: 'expired-or-revoked' };
+      }
+      const valid = statuses.find(([kind]) => kind === 'VALIDSIG');
+      const fingerprint = valid?.[10] ?? valid?.[1] ?? '';
+      const distrusted = has('TRUST_NEVER');
+      if ((code === 0 || distrusted) && has('GOODSIG') && FINGERPRINT.test(fingerprint) && digest && signatureDigest) {
+        await checkUnchanged([[data, digest], [detached, signatureDigest]], profile);
+        const trusted = !distrusted && (has('TRUST_FULLY') || has('TRUST_ULTIMATE'));
+        return { status: trusted ? 'trusted' : 'untrusted', fingerprint };
+      }
+      if (has('BADSIG') || has('ERRSIG')) {
+        return { status: 'invalid' };
+      }
+      throw new Error(error || 'GnuPG could not verify the signature.');
+    } finally {
+      await detached.handle.close();
+    }
+  } finally {
+    await data.handle.close();
+  }
+}
+
+export function registerSignatureHandlers({ assertShellSender, profilePath }: {
+  assertShellSender: (event: IpcMainInvokeEvent) => void;
+  profilePath: string;
+}): void {
+  ipcMain.handle('file-signatures:keys', (event) => {
+    assertShellSender(event);
+    return listSigningKeys();
+  });
+  ipcMain.handle('file-signatures:prepare', async (event, file: unknown) => {
+    assertShellSender(event);
+    const { handle, version } = await openRegular(file, await realpath(profilePath));
+    try {
+      return `${version}:${await digestFile(handle)}`;
+    } finally {
+      await handle.close();
+    }
+  });
+  ipcMain.handle('file-signatures:sign', async (event, file: unknown, fingerprint: unknown, version: unknown) => {
+    assertShellSender(event);
+    return signFile(file, fingerprint, version, await realpath(profilePath));
+  });
+  ipcMain.handle('file-signatures:verify', async (event, file: unknown, signature: unknown) => {
+    assertShellSender(event);
+    return verifyFile(file, signature, await realpath(profilePath));
+  });
+}

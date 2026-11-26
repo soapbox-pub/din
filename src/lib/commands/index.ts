@@ -9,6 +9,7 @@ import { networkArea } from './network';
 import { driveArea } from './drive';
 import { extensionsArea } from './extensions';
 import { featuresArea } from './features';
+import { filesArea } from './files';
 import { firewallArea } from './firewall';
 import { installerArea } from './installer';
 import { cursorsArea, iconsArea, skinsArea } from './looks';
@@ -48,6 +49,7 @@ export const AREAS: readonly Area[] = [
   browserArea,
   extensionsArea,
   openArea,
+  filesArea,
   shareArea,
   screenshotArea,
   studioArea,

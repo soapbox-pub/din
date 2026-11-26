@@ -102,6 +102,7 @@ import { canDropInto, draggedFiles, dropCopies, endFilesDrag, startFilesDrag, ta
 import { broadcastInvalidate, onInvalidate, popUndo, pushUndo, runUndo } from './files/windows';
 import { openUploadWindow } from './files/upload';
 import { bundledIconProps } from '@/shared/iconSizes';
+import { SIGNATURE_WINDOW_APP_ID } from '@/shared/fileSignatures';
 
 /** The tab this window was opened for, if any: read once per window. */
 let adoption: Promise<unknown> | null = null;
@@ -1143,10 +1144,12 @@ function FileBrowserTab({
   }, [din]);
   // Whether the Assistant is set up and on; checked again as the window comes forward.
   const [hasAssistant, setHasAssistant] = useState(false);
+  const [hasSignatures, setHasSignatures] = useState(false);
   useEffect(() => {
     if (!isTop) return;
     let live = true;
     canOpenApp('assistant').then((can) => live && setHasAssistant(can), () => {});
+    canOpenApp(SIGNATURE_WINDOW_APP_ID).then((can) => live && setHasSignatures(can), () => {});
     return () => {
       live = false;
     };
@@ -1984,6 +1987,16 @@ function FileBrowserTab({
                         >
                           Compress…
                         </ContextMenuItem>
+                        {hasSignatures && single?.kind === 'file' && !single.symlink && (
+                          <>
+                            <ContextMenuItem onSelect={() => openIn(SIGNATURE_WINDOW_APP_ID, pathsOf([single.name]), { operation: 'sign' })}>
+                              Sign File…
+                            </ContextMenuItem>
+                            <ContextMenuItem onSelect={() => openIn(SIGNATURE_WINDOW_APP_ID, pathsOf([single.name]), { operation: 'verify' })}>
+                              Verify Signature…
+                            </ContextMenuItem>
+                          </>
+                        )}
                         {selectedEntries.every((e) => e.kind === 'file') && (
                           <ContextMenuItem
                             onSelect={() =>
