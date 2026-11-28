@@ -1718,6 +1718,15 @@ expose('power', {
    */
   setChargeLimitPercent: (percent) => ipcRenderer.invoke('power:setChargeLimitPercent', percent),
 
+  /** What closing the lid does. `available: false` off DinOS or without a lid. */
+  lid: () => ipcRenderer.invoke('power:lid'),
+
+  /**
+   * Choose what closing the lid does. Resolves to its new state.
+   * @param {'sleep' | 'plugged-in' | 'keep-running'} mode
+   */
+  setLid: (mode) => ipcRenderer.invoke('power:setLid', mode),
+
   /** Which of restart and shut down logind allows this session. */
   actions: () => ipcRenderer.invoke('power:actions'),
 

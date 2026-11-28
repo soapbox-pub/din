@@ -104,12 +104,57 @@ export interface PowerBridge {
   setChargeLimit(on: boolean): Promise<ChargeLimitStatus>;
   /** Choose where the limit stops charging, where it's `adjustable`; resolves to its new state. */
   setChargeLimitPercent(percent: number): Promise<ChargeLimitStatus>;
+  /** What closing the lid does. */
+  lid(): Promise<LidStatus>;
+  /** Choose what closing the lid does, where it's `available`; resolves to its new state. */
+  setLid(mode: LidMode): Promise<LidStatus>;
   /** Which of restart and shut down this session may do without a password. */
   actions(): Promise<PowerActions>;
   /** Restart the computer. Rejects while an update or install is running. */
   reboot(): Promise<void>;
   /** Shut the computer down. Rejects while an update or install is running. */
   powerOff(): Promise<void>;
+}
+
+/**
+ * What closing the lid does, undocked: sleep (as logind does by default),
+ * keep running while a charger is plugged in, or keep running. Kept running,
+ * the screen locks. Docked to another screen, it keeps running whatever this is.
+ */
+export type LidMode = 'sleep' | 'plugged-in' | 'keep-running';
+
+export interface LidStatus {
+  /** Whether it can be chosen here: DinOS, on a computer with a lid. */
+  available: boolean;
+  mode: LidMode;
+}
+
+export const LID_MODES: readonly LidMode[] = ['sleep', 'plugged-in', 'keep-running'];
+
+/** How Settings and `din power lid` name each. */
+export const LID_MODE_META: Record<LidMode, { label: string; description: string }> = {
+  sleep: {
+    label: 'Sleep',
+    description: 'The computer sleeps until the lid opens again.',
+  },
+  'plugged-in': {
+    label: 'Keep running while plugged in',
+    description: 'Servers, the Assistant and downloads carry on while the charger is in; on battery it sleeps.',
+  },
+  'keep-running': {
+    label: 'Keep running',
+    description: 'Everything carries on, on battery too. A closed laptop in a bag can get hot.',
+  },
+};
+
+/** Choose what closing the lid does: Settings' choice and `din power lid` alike. */
+export async function setLidMode(mode: LidMode): Promise<LidStatus> {
+  const bridge = getPowerBridge();
+  if (!bridge) throw new Error('Power bridge unavailable');
+  if (!LID_MODES.includes(mode)) throw new Error(`Choose ${LID_MODES.join(', ')}`);
+  const lid = await bridge.lid();
+  if (!lid.available) throw new Error('What closing the lid does can only be chosen on DinOS, on a computer with a lid');
+  return bridge.setLid(mode);
 }
 
 export interface PowerActions {

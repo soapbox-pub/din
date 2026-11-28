@@ -19,9 +19,13 @@ import {
   describePower,
   describePowerProfile,
   getPowerBridge,
+  LID_MODE_META,
+  LID_MODES,
   setChargeLimit,
   setChargeLimitPercent,
+  setLidMode,
   summarizePower,
+  type LidMode,
 } from '@/lib/power';
 import {
   LAYOUT_SWITCH_KEYS,
@@ -277,20 +281,22 @@ export const powerArea: Area = {
   commands: [
     command('power', 'status', 'The battery, and the power mode', [], async () => {
       const bridge = need(getPowerBridge(), 'Power');
-      const [status, profiles, chargeLimit] = await Promise.all([
+      const [status, profiles, chargeLimit, lid] = await Promise.all([
         call(bridge.status()),
         call(bridge.profiles()),
         call(bridge.chargeLimit()),
+        call(bridge.lid()),
       ]);
       const summary = summarizePower(status);
       return {
-        data: { ...status, profiles, chargeLimit },
+        data: { ...status, profiles, chargeLimit, lid },
         text: [
           status.available && summary ? `battery: ${summary.percent}%, ${describePower(summary, chargeLimit).toLowerCase().replaceAll(' · ', ', ')}` : 'battery: none',
           status.charger?.watts ? `charger: ${status.charger.watts} W${status.charger.slow ? ' (slow)' : ''}` : '',
           chargeLimit.available ? `charge limit: ${chargeLimit.enabled ? `on, ${chargeLimitPercent(chargeLimit)}%` : 'off'}` : '',
           ...status.devices.map((d) => `${d.label}: ${d.percent ?? '?'}%`),
           profiles.available ? `power mode: ${profiles.active} (of ${profiles.profiles.join(', ')})` : '',
+          lid.available ? `lid closed: ${lid.mode}` : '',
         ].filter(Boolean).join('\n'),
       };
     }),
@@ -317,6 +323,13 @@ export const powerArea: Area = {
       let next = await call(setChargeLimit(on));
       if (args.has('percent')) next = await call(setChargeLimitPercent(args.number('percent')));
       return { data: next, text: next.enabled ? `Charging stops at ${chargeLimitPercent(next)}%` : 'Charging to full' };
+    }),
+    command('power', 'lid', 'What closing the lid does: sleep, or keep running (servers, the Assistant, downloads carry on, the screen locked) while plugged in or always (DinOS)', [
+      { name: 'mode', type: 'string', positional: true, choices: LID_MODES, help: 'sleep, plugged-in or keep-running' },
+    ], async (args) => {
+      need(getPowerBridge(), 'What closing the lid does');
+      const next = await call(setLidMode(args.string('mode') as LidMode));
+      return { data: next, text: `When the lid is closed: ${LID_MODE_META[next.mode].label}` };
     }),
     command('power', 'restart', 'Restart the computer (asks on screen first)', [], async (_args, ctx) => {
       const bridge = need(getPowerBridge(), 'Restarting');

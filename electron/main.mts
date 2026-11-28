@@ -162,7 +162,8 @@ import { registerResourceAlertHandlers } from './resource-alerts.mts';
 import { registerNostrdHandlers } from './nostrd.mts';
 import { registerBunkerHandlers } from './bunker.mts';
 import { registerBootScreenHandlers } from './boot-screen.mts';
-import { registerLockHandlers } from './lock.mts';
+import { registerLidHandlers, lidKeepsRunning } from './lid.mts';
+import { lockScreen, registerLockHandlers } from './lock.mts';
 import { registerEraseHandlers } from './erase.mts';
 import { registerPasskeyHandlers } from './passkeys.mts';
 import { registerPasswordsHandlers } from './passwords.mts';
@@ -2138,8 +2139,18 @@ async function onLidClosed(): Promise<void> {
   }
   const internal = outputs.filter((o) => INTERNAL_OUTPUT.test(o.name));
   const external = outputs.filter((o) => !INTERNAL_OUTPUT.test(o.name));
+  // Undocked, logind puts the computer to sleep, and the lock screen comes up
+  // as it does, unless Settings → Battery & Power keeps it running with the
+  // lid closed (electron/lid.mts): then it's locked here, so a laptop shut
+  // and carried off isn't left open.
+  if (external.length === 0) {
+    if (await lidKeepsRunning().catch(() => false)) {
+      await lockScreen().catch((error) => console.warn('[lid] could not lock the screen:', error));
+    }
+    return;
+  }
   // Don't blank the only screen: only act when there's somewhere to hand off to.
-  if (internal.length === 0 || external.length === 0) return;
+  if (internal.length === 0) return;
 
   const layout = packLeftToRight(external, internal);
   if (!layout) return;
@@ -6957,6 +6968,7 @@ app.whenReady().then(async () => {
   registerSpeechHandlers({ assertShellSender });
   registerBootScreenHandlers({ assertShellSender });
   registerLockHandlers({ assertShellSender });
+  registerLidHandlers({ assertShellSender });
   registerEraseHandlers({ assertShellSender });
   registerPasswordsHandlers({
     assertShellSender,

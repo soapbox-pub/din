@@ -123,15 +123,19 @@ import {
   formatTimeRemaining,
   getPowerBridge,
   isBatteryCritical,
+  LID_MODE_META,
+  LID_MODES,
   summarizePower,
 } from '@/lib/power';
 import type { BatteryInfo, ChargeLimitStatus, ChargeMark } from '@/lib/power';
 import {
   useBatteryStatus,
   useChargeLimit,
+  useLidMode,
   usePowerProfiles,
   useSetChargeLimit,
   useSetChargeLimitPercent,
+  useSetLidMode,
   useSetPowerProfile,
 } from '@/hooks/usePower';
 import { BatteryGlyph } from '@/components/desktop/BatteryIndicator';
@@ -1553,7 +1557,57 @@ function PowerSection() {
         <PowerProfilesPanel profiles={profiles} />
         {profiles.data?.profiles.includes('performance') && <GamePerformanceSwitch />}
       </div>
+
+      <LidModeChoice />
     </SectionShell>
+  );
+}
+
+/**
+ * What closing the lid does on DinOS: sleep, or keep running (while plugged
+ * in, or always) for servers, the Assistant and downloads to carry on, with
+ * the screen locked. `din power lid` does the same.
+ */
+function LidModeChoice() {
+  const lid = useLidMode();
+  const setLid = useSetLidMode();
+  if (!lid.data?.available) return null;
+  const selected = setLid.isPending ? setLid.variables : lid.data.mode;
+
+  return (
+    <div className="space-y-3">
+      <SubHeading>When the lid is closed</SubHeading>
+      <div role="radiogroup" aria-label="When the lid is closed" className={settingsGroup}>
+        {LID_MODES.map((mode) => {
+          const meta = LID_MODE_META[mode];
+          const active = selected === mode;
+          return (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={setLid.isPending}
+              onClick={() => {
+                if (mode !== lid.data?.mode) setLid.mutate(mode);
+              }}
+              className={cn(settingsRowButton, 'items-start py-3 disabled:opacity-60')}
+            >
+              <RadioMark checked={active} className="mt-0.5" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium text-foreground">{meta.label}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">{meta.description}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Kept running, the screen locks when the lid closes. With another screen connected, the
+        computer keeps running whatever this says.
+      </p>
+      {setLid.isError && <p className="text-sm text-destructive">{cleanPowerError(setLid.error)}</p>}
+    </div>
   );
 }
 

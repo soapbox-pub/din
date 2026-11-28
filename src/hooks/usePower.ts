@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { getPowerBridge, setChargeLimit, setChargeLimitPercent } from '@/lib/power';
-import type { ChargeLimitStatus, PowerProfilesStatus, PowerStatus } from '@/lib/power';
+import { getPowerBridge, setChargeLimit, setChargeLimitPercent, setLidMode } from '@/lib/power';
+import type { ChargeLimitStatus, LidMode, LidStatus, PowerProfilesStatus, PowerStatus } from '@/lib/power';
 
 /**
  * TanStack Query hook over the OS power bridge (window.dinos.power).
@@ -79,6 +79,33 @@ export function useSetChargeLimitPercent() {
     onSuccess: (limit) => {
       queryClient.setQueryData(['power', 'chargeLimit'], limit);
       void queryClient.invalidateQueries({ queryKey: ['power', 'status'] });
+    },
+  });
+}
+
+/** What closing the lid does, polled slowly: only Settings or `din` changes it. */
+export function useLidMode() {
+  const power = getPowerBridge();
+  return useQuery<LidStatus>({
+    queryKey: ['power', 'lid'],
+    queryFn: () => {
+      const bridge = getPowerBridge();
+      if (!bridge) throw new Error('Power bridge unavailable');
+      return bridge.lid();
+    },
+    enabled: power !== undefined,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+}
+
+/** Choose what closing the lid does, priming the cache with the new state. */
+export function useSetLidMode() {
+  const queryClient = useQueryClient();
+  return useMutation<LidStatus, Error, LidMode>({
+    mutationFn: setLidMode,
+    onSuccess: (lid) => {
+      queryClient.setQueryData(['power', 'lid'], lid);
     },
   });
 }

@@ -360,6 +360,15 @@ let
     text = builtins.readFile ./din-charge-limit.sh;
   };
 
+  # The privileged half of Settings → Battery & Power's "When the lid is
+  # closed", which can keep the computer running with the lid shut (see the
+  # script, and electron/lid.mts).
+  din-lid = pkgs.writeShellApplication {
+    name = "din-lid";
+    runtimeInputs = with pkgs; [ coreutils systemd ];
+    text = builtins.readFile ./din-lid.sh;
+  };
+
   # The privileged half of Settings → Date & Time, which sets the time zone
   # and the clock (see the script, and electron/datetime.mts).
   din-time = pkgs.writeShellApplication {
@@ -602,6 +611,7 @@ let
     export DIN_BOOT_SCREEN=${din-boot-screen}/bin/din-boot-screen
     export DIN_TIME=${din-time}/bin/din-time
     export DIN_CHARGE_LIMIT=${din-charge-limit}/bin/din-charge-limit
+    export DIN_LID=${din-lid}/bin/din-lid
     export DIN_TOR=${din-tor}/bin/din-tor
     export DIN_WIFI=${din-wifi}/bin/din-wifi
     export DIN_HOTSPOT=${din-hotspot}/bin/din-hotspot
@@ -1092,6 +1102,8 @@ in
       # Only where charging stops, which UPower lets the session switch on
       # and off anyway.
       "${din-charge-limit}/bin/din-charge-limit"
+      # Only whether closing the lid sleeps; Din locks the screen either way.
+      "${din-lid}/bin/din-lid set *"
       "${din-tor}/bin/din-tor"
       "${din-wifi}/bin/din-wifi reset"
       "${din-hotspot}/bin/din-hotspot up"
@@ -2317,6 +2329,22 @@ in
       printf '[Login]\nHandleLidSwitch=suspend-then-hibernate\nHandleLidSwitchExternalPower=suspend-then-hibernate\n' >"$dropin"
       systemctl reload systemd-logind || systemctl kill -s HUP systemd-logind
     '';
+  };
+
+  # Keeping running with the lid closed, chosen in Settings → Battery & Power
+  # (os/din-lid.sh): its logind drop-in lives in /run, so it's written again
+  # at every boot, before logind reads its settings.
+  systemd.services.din-lid = {
+    description = "Choose what closing the lid does";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    before = [ "systemd-logind.service" ];
+    unitConfig.ConditionPathExists = "/var/lib/din/lid";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${din-lid}/bin/din-lid apply";
+    };
   };
 
   # Steam's library goes without copy-on-write where home is Btrfs: games are

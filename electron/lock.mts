@@ -67,6 +67,17 @@ function runPasswordHelper(helper: string, args: string[], input: string): Promi
   });
 }
 
+/**
+ * Lock the screen, as the Lock menu item does; nothing where it can't be
+ * (no DIN_LOCK, or no password). Starting it while it's locked does nothing.
+ */
+export async function lockScreen(): Promise<void> {
+  if (!HELPER) return;
+  const { stdout } = await runCommand('sudo', ['-n', HELPER, 'status'], { timeout: 10_000 });
+  if (stdout.trim() !== 'available') return;
+  await runCommand('sudo', ['-n', HELPER, 'start'], { timeout: 10_000 });
+}
+
 export function registerLockHandlers(options: {
   assertShellSender: (event: Electron.IpcMainInvokeEvent) => void;
 }): void {
