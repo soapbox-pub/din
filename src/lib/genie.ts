@@ -109,6 +109,30 @@ export function isSideEdge(edge: DockEdge): boolean {
 /** Genie timeline length. Progress over it is linear, like Compiz. */
 export const GENIE_DURATION_MS = 400;
 
+/**
+ * The furthest one frame moves a window animation on. A frame that comes
+ * late (a restored window's page painting again, a GPU upload) holds the
+ * animation still for that long rather than skipping ahead: timed by the
+ * wall clock, a restore that stalled for 400 ms before its second frame
+ * came back already finished, the window appearing without its effect.
+ */
+const MAX_FRAME_STEP_MS = 50;
+
+/**
+ * A window animation's clock: called once per frame with the frame's time,
+ * it gives progress through `duration`, 0 on the first call, moving on by
+ * what each frame took, but never more than MAX_FRAME_STEP_MS a frame.
+ */
+export function frameClock(duration: number): (now: number) => number {
+  let last: number | null = null;
+  let elapsed = 0;
+  return (now) => {
+    if (last !== null) elapsed += Math.min(MAX_FRAME_STEP_MS, Math.max(0, now - last));
+    last = now;
+    return Math.min(1, elapsed / duration);
+  };
+}
+
 /** Portion of the timeline that morphs the rectangle into the lamp shape. */
 const PRE_SHAPE_END = 0.22;
 
@@ -263,10 +287,10 @@ export function animateGenie(
 ): () => void {
   el.style.transformOrigin = '0 0';
   let raf = 0;
-  const start = performance.now();
+  const clock = frameClock(GENIE_DURATION_MS);
 
   const frame = (now: number) => {
-    const t = Math.min(1, (now - start) / GENIE_DURATION_MS);
+    const t = clock(now);
     paintFrame(el, win, target, direction === 'minimize' ? t : 1 - t);
     if (t < 1) {
       raf = requestAnimationFrame(frame);
@@ -275,7 +299,7 @@ export function animateGenie(
     }
   };
 
-  frame(start);
+  frame(performance.now());
   return () => cancelAnimationFrame(raf);
 }
 
@@ -301,10 +325,10 @@ export function animateFlip(
 ): () => void {
   el.style.transformOrigin = '0 0';
   let raf = 0;
-  const start = performance.now();
+  const clock = frameClock(FLIP_DURATION_MS);
 
   const frame = (now: number) => {
-    const t = Math.min(1, (now - start) / FLIP_DURATION_MS);
+    const t = clock(now);
     const p = 1 - Math.pow(1 - t, 3);
     const x = lerp(from.x - to.x, 0, p);
     const y = lerp(from.y - to.y, 0, p);
@@ -327,6 +351,6 @@ export function animateFlip(
     }
   };
 
-  frame(start);
+  frame(performance.now());
   return () => cancelAnimationFrame(raf);
 }

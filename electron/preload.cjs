@@ -3248,8 +3248,9 @@ expose('screenshot', {
   /**
    * Capture just one window's on-screen rectangle (CSS pixels, relative to
    * the shell content's top-left), for the genie minimize/restore animation.
-   * Resolves to { dataUrl, width, height } (PNG at device resolution, or a
-   * JPEG shrunk by `options.scale`). capturePage takes the window's own
+   * Resolves to { dataUrl, width, height } (a JPEG at device resolution, a
+   * PNG where part of the rect is off the screen and comes back transparent,
+   * or a JPEG shrunk by `options.scale`). capturePage takes the window's own
    * pixels, which the interface zoom makes smaller than CSS pixels, so the
    * rect is converted here.
    * @param {{ x: number, y: number, width: number, height: number }} rect

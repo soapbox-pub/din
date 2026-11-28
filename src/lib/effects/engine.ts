@@ -26,7 +26,7 @@
  * instead of a hard, aliased edge.
  */
 
-import type { GenieRect, GenieTarget } from '@/lib/genie';
+import { frameClock, type GenieRect, type GenieTarget } from '@/lib/genie';
 
 /** Floats per mesh vertex: x, y, z, u, v, alpha, shade. */
 const MESH_STRIDE = 7;
@@ -292,6 +292,12 @@ function link(gl: WebGLRenderingContext, vertex: string, fragment: string): WebG
 /** How an effect plays: out (minimize, close) or back in (restore). */
 export type EffectDirection = 'out' | 'in';
 
+/**
+ * A snapshot of a window for an effect to play: an image (decoded), a
+ * canvas, or a bitmap, which stays decoded for as long as it's kept.
+ */
+export type EffectImage = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
+
 /** An effect bound to a canvas and a snapshot, ready to draw any frame. */
 export interface EffectRenderer {
   /** Paint the frame at progress `p`, 0 (at rest) to 1 (gone). */
@@ -308,7 +314,7 @@ export interface EffectRenderer {
  */
 export function createEffectRenderer(
   canvas: HTMLCanvasElement,
-  image: HTMLImageElement | HTMLCanvasElement,
+  image: EffectImage,
   effect: WindowEffect,
   view: { width: number; height: number },
   scale: number,
@@ -342,17 +348,11 @@ export function createEffectRenderer(
     return null;
   }
 
-  // The snapshot inside a one-pixel transparent border.
-  const padded = document.createElement('canvas');
-  padded.width = texW + 2;
-  padded.height = texH + 2;
-  const ctx = padded.getContext('2d');
-  if (!ctx) {
-    release();
-    return null;
-  }
-  ctx.drawImage(image, 1, 1);
-
+  // The snapshot inside a one-pixel transparent border: a texture that size,
+  // which WebGL clears, with the snapshot put in one pixel in. Uploaded
+  // straight from the image, not drawn onto a 2D canvas first: that copied
+  // a whole window's pixels on the main thread (and back from the GPU)
+  // before the first frame, holding up every restore.
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -360,7 +360,8 @@ export function createEffectRenderer(
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, padded);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texW + 2, texH + 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, image);
 
   // Compiz's projection: fovy 60°, the z = 0 plane at screen size.
   const eye = viewH / 2 / Math.tan(Math.PI / 6);
@@ -466,7 +467,7 @@ export function createEffectRenderer(
  */
 export function runWindowEffect(
   parent: HTMLElement,
-  image: HTMLImageElement | HTMLCanvasElement,
+  image: EffectImage,
   effect: WindowEffect,
   win: GenieRect,
   target: GenieTarget | null,
@@ -513,9 +514,9 @@ export function runWindowEffect(
     if (--hold > 0) raf = requestAnimationFrame(holdFrame);
     else teardown();
   };
-  const start = performance.now();
+  const clock = frameClock(effect.duration);
   const frame = (now: number) => {
-    const t = Math.min(1, (now - start) / effect.duration);
+    const t = clock(now);
     draw(direction === 'out' ? t : 1 - t);
     if (t < 1) {
       raf = requestAnimationFrame(frame);
@@ -524,6 +525,6 @@ export function runWindowEffect(
       raf = requestAnimationFrame(holdFrame);
     }
   };
-  frame(start);
+  frame(performance.now());
   return teardown;
 }

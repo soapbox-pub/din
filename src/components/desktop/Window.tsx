@@ -11,6 +11,7 @@ import { WindowFrameContext, WindowOwnHeaderContext, type WindowFrame } from '@/
 import { getDockTileRect } from '@/lib/dockTiles';
 import { animateFlip, animateGenie, type DockEdge, type GenieRect, type GenieTarget } from '@/lib/genie';
 import { effectsFor, resolveEffect, runWindowEffect, type EffectEvent, type WindowEffect } from '@/lib/effects';
+import type { EffectImage } from '@/lib/effects/engine';
 import { onEffectPreview } from '@/lib/effects/preview';
 import { getScreenshotBridge } from '@/lib/screenshot';
 import { WindowTitlebarContext } from '@/contexts/WindowTitlebarContext';
@@ -264,16 +265,18 @@ const BAR_STRIP_PX = 36;
  * px, for the effects, which play a bitmap rather than the window. The
  * snapshot as is without a strip.
  */
-function withStrip(image: HTMLImageElement, strip: number, width: number): HTMLImageElement | HTMLCanvasElement {
-  if (!strip || !width || !image.naturalWidth) return image;
-  const scale = image.naturalWidth / width;
+function withStrip(image: HTMLImageElement | ImageBitmap, strip: number, width: number): EffectImage {
+  const imageW = image instanceof HTMLImageElement ? image.naturalWidth : image.width;
+  const imageH = image instanceof HTMLImageElement ? image.naturalHeight : image.height;
+  if (!strip || !width || !imageW) return image;
+  const scale = imageW / width;
   const stripPx = Math.round(strip * scale);
   const canvas = document.createElement('canvas');
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight + stripPx;
+  canvas.width = imageW;
+  canvas.height = imageH + stripPx;
   const ctx = canvas.getContext('2d');
   if (!ctx) return image;
-  ctx.drawImage(image, 0, 0, image.naturalWidth, 1, 0, 0, image.naturalWidth, stripPx);
+  ctx.drawImage(image, 0, 0, imageW, 1, 0, 0, imageW, stripPx);
   ctx.drawImage(image, 0, stripPx);
   return canvas;
 }
@@ -591,11 +594,22 @@ export const Window = memo(function Window({
   const paintedRect = useRef<GenieRect | null>(null);
   // The window's own bitmap, captured on minimize and replayed (reversed) on
   // restore: a minimized window is off-screen, so it can't be re-captured for
-  // the restore warp. Kept decoded, so restore's first frame paints at once.
-  // `null` until the first minimize, or whenever no shell capture bridge is
-  // available (a plain browser), in which case the genie falls back to
-  // warping the live element.
+  // the restore warp. `null` until the first minimize, or whenever no shell
+  // capture bridge is available (a plain browser), in which case the genie
+  // falls back to warping the live element; let go of once the restore has
+  // it, as the next minimize captures the window anew.
   const snapshotRef = useRef<HTMLImageElement | null>(null);
+  // The same snapshot as a bitmap, made while the window minimizes, which
+  // restore's effect plays from: an image's decoded pixels can be thrown
+  // away while it's off the screen, and decoding a whole window again held
+  // up restore's first frame. Closed with the snapshot.
+  const bitmapRef = useRef<ImageBitmap | null>(null);
+  const dropSnapshot = useCallback(() => {
+    snapshotRef.current = null;
+    bitmapRef.current?.close();
+    bitmapRef.current = null;
+  }, []);
+  useEffect(() => dropSnapshot, [dropSnapshot]);
   // The effect the window last minimized with, which restore plays back.
   const minimizedWith = useRef<PlayedEffect | null>(null);
 
@@ -836,18 +850,31 @@ export const Window = memo(function Window({
     renderedZRef.current = renderedZ;
   });
   const prevMinimized = useRef(win.minimized);
+  // A minimize still waiting for its capture, before its effect has begun.
+  const capturing = useRef(false);
   useLayoutEffect(() => {
     if (prevMinimized.current === win.minimized) return;
     prevMinimized.current = win.minimized;
     const el = sectionRef.current;
     if (!el) return;
 
+    const interruptedCapture = capturing.current;
+    capturing.current = false;
     animCancel.current?.();
     animCancel.current = null;
     const settleZ = () => {
       el.style.zIndex = String(renderedZRef.current);
     };
     settleZ();
+
+    // Restored before its minimize got past capturing it (a Dock tile
+    // clicked twice quickly): the window never left the screen, so there is
+    // nothing to bring back, and the live page needn't be warped to do it.
+    if (!win.minimized && interruptedCapture) {
+      el.style.visibility = '';
+      el.style.pointerEvents = '';
+      return;
+    }
 
     if (prefersReducedMotion()) return;
 
@@ -908,7 +935,7 @@ export const Window = memo(function Window({
     // the genie as an overlay <img> - hiding the live section for the whole
     // timeline. `showSection` hands the section's styles back to React; it's
     // shared by onDone and cancel (which onDone never covers).
-    const playSnapshot = (snapshot: HTMLImageElement) => {
+    const playSnapshot = (snapshot: HTMLImageElement, bitmap: ImageBitmap | null = null) => {
       if (!parent) return runLiveGenie();
       const showSection = () => {
         el.style.pointerEvents = '';
@@ -919,7 +946,7 @@ export const Window = memo(function Window({
       const strip = stripHeightOf(stripRef.current);
       const effectCancel = runWindowEffect(
         parent,
-        withStrip(snapshot, strip, winRect.width),
+        withStrip(bitmap ?? snapshot, strip, winRect.width),
         effect,
         withStripRect(winRect, strip),
         target,
@@ -985,6 +1012,7 @@ export const Window = memo(function Window({
       el.style.pointerEvents = 'none';
       el.style.zIndex = String(effectZ);
       let cancelled = false;
+      capturing.current = true;
       animCancel.current = () => {
         cancelled = true;
         el.style.pointerEvents = '';
@@ -994,11 +1022,22 @@ export const Window = memo(function Window({
       capture
         .then((snapshot) => {
           if (cancelled) return;
+          capturing.current = false;
+          dropSnapshot();
           snapshotRef.current = snapshot;
           playSnapshot(snapshot);
+          void createImageBitmap(snapshot).then(
+            (bitmap) => {
+              if (snapshotRef.current === snapshot && !bitmapRef.current) bitmapRef.current = bitmap;
+              else bitmap.close();
+            },
+            () => {},
+          );
         })
         .catch(() => {
-          if (!cancelled) runLiveGenie();
+          if (cancelled) return;
+          capturing.current = false;
+          runLiveGenie();
         });
       return;
     }
@@ -1007,14 +1046,17 @@ export const Window = memo(function Window({
     // frame is painted synchronously (runWindowEffect's contract), so the
     // full-size window never flashes before the effect brings it back.
     if (!minimizing && hasCaptureBridge() && snapshotRef.current) {
-      playSnapshot(snapshotRef.current);
+      // The effect has the snapshot on the GPU (or its <img> fallback its
+      // own copy) once it starts.
+      playSnapshot(snapshotRef.current, bitmapRef.current);
+      dropSnapshot();
       return;
     }
 
     runLiveGenie();
     // config.minimizeEffect and dockEdge are read when the flag flips, and
     // a change to them alone returns at the guard above.
-  }, [win.minimized, dockId, stackZ, config.minimizeEffect, dockEdge, beginGesture, endGesture, stopWobble]);
+  }, [win.minimized, dockId, stackZ, config.minimizeEffect, dockEdge, beginGesture, endGesture, stopWobble, dropSnapshot]);
 
   // Maximize/restore/tile transitions FLIP from the previous committed rect
   // to the new one: React swaps the geometry instantly (CSS percentages or

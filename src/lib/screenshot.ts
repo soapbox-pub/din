@@ -12,7 +12,7 @@
 import { joinPath, type FsBridge } from '@/lib/fs';
 
 export interface Screenshot {
-  /** The captured image as a `data:` URL: a PNG, or a JPEG when shrunk. */
+  /** The captured image as a `data:` URL: a PNG or a JPEG. */
   dataUrl: string;
   /** Pixel dimensions of the capture. */
   width: number;
@@ -31,7 +31,8 @@ export interface ScreenshotBridge {
   /** Capture the desktop as a PNG. */
   capture(): Promise<Screenshot>;
   /**
-   * Capture just one window's on-screen rectangle as a PNG, for the genie
+   * Capture just one window's on-screen rectangle (a JPEG, or a PNG where part
+   * of it is off the screen and transparent), for the genie
    * minimize/restore animation (see src/components/desktop/Window.tsx). Older
    * shell builds predate this method, so callers must feature-detect it.
    * A `scale` below 1 shrinks it, as a JPEG, for speed over sharpness.

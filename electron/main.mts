@@ -4002,7 +4002,8 @@ function registerScreenshotHandlers(): void {
     }
     const clipped = x !== asked.x || y !== asked.y || width !== asked.width || height !== asked.height;
     // Not for a rect much bigger than the screen, which can't be a window.
-    if (clipped && asked.width * asked.height <= 4 * contentW * contentH) {
+    const padded = clipped && asked.width * asked.height <= 4 * contentW * contentH;
+    if (padded) {
       image = padCapture(image, { x, y, width, height }, asked);
       size = image.getSize();
     }
@@ -4011,6 +4012,13 @@ function registerScreenshotHandlers(): void {
       image = image.resize({ width: Math.max(1, Math.round(size.width * scale)), quality: 'good' });
       size = image.getSize();
       return { dataUrl: `data:image/jpeg;base64,${image.toJPEG(85).toString('base64')}`, width: size.width, height: size.height };
+    }
+    // A window minimizing waits for this, and encoding a full-screen one as
+    // a PNG holds main up for tens of milliseconds more than a JPEG (and the
+    // renderer's decode after). A capture of the screen is opaque, so only a
+    // padded one, whose part off the screen must stay transparent, needs PNG.
+    if (!padded) {
+      return { dataUrl: `data:image/jpeg;base64,${image.toJPEG(92).toString('base64')}`, width: size.width, height: size.height };
     }
     return { dataUrl: image.toDataURL(), width: size.width, height: size.height };
   });
