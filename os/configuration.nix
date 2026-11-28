@@ -2729,6 +2729,13 @@ in
   # sink goes away each time it switches to its call profile for something
   # recording, so music stopped as a call began and after it ended. Din
   # pauses media itself when headphones actually leave (electron/main.mts).
+  #
+  # Over Bluetooth the computer only ever plays to things (headphones,
+  # speakers) and takes calls' audio from a headset; it's never a speaker or
+  # headset itself. WirePlumber's default roles also make it an A2DP sink and
+  # an HFP/HSP headset, so a phone connected for files or messages sent its
+  # music and calls out of the laptop's speakers. LE Audio's roles stay as
+  # they are: a headset needs both of them for its microphone.
   security.rtkit.enable = true;
   services.pipewire = {
     enable = true;
@@ -2736,6 +2743,9 @@ in
     pulse.enable = true;
     wireplumber.extraConfig.din-no-pause-on-profile-switch = {
       "wireplumber.settings"."linking.pause-playback" = false;
+    };
+    wireplumber.extraConfig.din-bluetooth-source-only = {
+      "monitor.bluez.properties"."bluez5.roles" = [ "a2dp_source" "bap_sink" "bap_source" "hsp_ag" "hfp_ag" ];
     };
   };
 
