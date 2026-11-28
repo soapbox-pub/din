@@ -25,6 +25,7 @@ import {
   type SavedSession,
   type SavedWindow,
 } from '@/lib/windowSession';
+import { adoptWindowSnapshot, loadWindowSnapshots } from '@/lib/windowSnapshots';
 
 /** How long after the last change the session is saved. */
 const SAVE_DELAY_MS = 300;
@@ -131,7 +132,11 @@ export function WindowSessionHost() {
     }
     if (ready.length > 0) {
       const ids = actions.adoptSession(ready, p.trees ?? {}, p.active ?? {});
-      for (const w of ready) markRestored(ids.get(w.id)!, w.state);
+      for (const w of ready) {
+        markRestored(ids.get(w.id)!, w.state);
+        // A window that comes back minimized restores from the snapshot it minimized with.
+        adoptWindowSnapshot(w.id, ids.get(w.id)!);
+      }
       p.trees = null;
       p.active = null;
     }
@@ -183,6 +188,10 @@ export function WindowSessionHost() {
       onAction: () => void reopenSkippedSession(),
     });
   }, []);
+
+  // The last run's minimized windows' snapshots, read in before this run
+  // keeps any (src/lib/windowSnapshots.ts).
+  useEffect(loadWindowSnapshots, []);
 
   // Once the monitors are known, so windows land on the monitors they were on.
   useEffect(() => {

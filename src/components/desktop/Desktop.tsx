@@ -80,6 +80,8 @@ import { DesktopIconLayer } from './icons/DesktopIconLayer';
 import { WINDOW_GESTURE_ATTR } from '@/shared/liquidGlass';
 import { homeArea, isShown, SCRATCHPAD, SCRATCHPAD_BACKDROP_Z, useWindows, windowRect, windowStackZ, type TilingSettings, type WindowState } from '@/hooks/useWindows';
 import { useAppContext } from '@/hooks/useAppContext';
+import { warmUpWindowEffects } from '@/lib/effects';
+import { getScreenshotBridge } from '@/lib/screenshot';
 import { useMovingWindows } from '@/lib/windowGestures';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { WindowActionsContext, WindowManagerContext } from '@/contexts/WindowManagerContext';
@@ -225,6 +227,9 @@ export function Desktop() {
   );
 }
 
+/** How long after Din starts the window effects are got ready (warmUpWindowEffects). */
+const WARM_UP_DELAY_MS = 5_000;
+
 /** Inner session so the window manager can resolve installed web apps. */
 function DesktopSession() {
   const { getApp } = useInstalledApps();
@@ -298,6 +303,23 @@ function DesktopSession() {
   const taskbar = config.desktopLayout === 'taskbar';
   useEffect(() => setPauseMediaWhileRecording(config.pauseMediaWhileRecording !== false), [config.pauseMediaWhileRecording]);
   useEffect(() => setSpeechVoice(config.speechVoice ?? ''), [config.speechVoice]);
+  // The first minimize after Din starts would otherwise set up what every
+  // one after it reuses (the effect's shaders, the shell's first capture)
+  // before its first frame: done here instead, once Din has settled.
+  useEffect(() => {
+    const choices = { minimize: config.minimizeEffect, close: config.closeEffect };
+    let idle = 0;
+    const timer = window.setTimeout(() => {
+      idle = requestIdleCallback(() => {
+        warmUpWindowEffects(choices);
+        void getScreenshotBridge()?.captureRegion?.({ x: 0, y: 0, width: 1, height: 1 }).catch(() => {});
+      }, { timeout: 5_000 });
+    }, WARM_UP_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      cancelIdleCallback(idle);
+    };
+  }, [config.minimizeEffect, config.closeEffect]);
   const tilingRef = useRef(tiling);
   const getTiling = useCallback(() => tilingRef.current, []);
 

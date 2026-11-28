@@ -457,6 +457,26 @@ export function createEffectRenderer(
 }
 
 /**
+ * Draw `effect` once, on a tiny canvas no one sees, so the first time a
+ * window plays it Chromium has its shaders compiled (in the GPU process's
+ * program cache, which outlives the context) and its WebGL warmed up: the
+ * first minimize or restore after Din starts otherwise paid for that before
+ * its first frame.
+ */
+export function warmUpWindowEffect(effect: WindowEffect): void {
+  const canvas = document.createElement('canvas');
+  const image = document.createElement('canvas');
+  image.width = 4;
+  image.height = 4;
+  const win = { x: 0, y: 0, width: 4, height: 4 };
+  const target: GenieTarget = { x: 1, y: 6, width: 2, height: 2, edge: 'bottom' };
+  const renderer = createEffectRenderer(canvas, image, effect, { width: 8, height: 8 }, 1, win, target, 1);
+  if (!renderer) return;
+  renderer.draw(0.5);
+  renderer.release();
+}
+
+/**
  * Play `effect` on a snapshot of the window. `image` must already be
  * decoded; `win` and `target` are in workspace coordinates (`parent`'s).
  * The first frame is painted synchronously, `onDone` fires once when the

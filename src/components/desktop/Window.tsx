@@ -14,6 +14,7 @@ import { effectsFor, resolveEffect, runWindowEffect, type EffectEvent, type Wind
 import type { EffectImage } from '@/lib/effects/engine';
 import { onEffectPreview } from '@/lib/effects/preview';
 import { getScreenshotBridge } from '@/lib/screenshot';
+import { forgetWindowSnapshot, keepWindowSnapshot, takeAdoptedSnapshot } from '@/lib/windowSnapshots';
 import { WindowTitlebarContext } from '@/contexts/WindowTitlebarContext';
 import { WindowAccentContext } from '@/contexts/WindowAccentContext';
 import { WindowTitleContext } from '@/contexts/WindowTitleContext';
@@ -852,9 +853,28 @@ export const Window = memo(function Window({
   const prevMinimized = useRef(win.minimized);
   // A minimize still waiting for its capture, before its effect has begun.
   const capturing = useRef(false);
+  // A window that comes back minimized from the last run (the saved session)
+  // has the snapshot it minimized with then, kept on the disk
+  // (src/lib/windowSnapshots.ts), to restore from the first time.
+  useEffect(() => {
+    if (!win.minimized) return;
+    void takeAdoptedSnapshot(win.id).then((kept) => {
+      if (!kept) return;
+      if (sectionRef.current?.isConnected && prevMinimized.current && !snapshotRef.current) {
+        snapshotRef.current = kept.image;
+        bitmapRef.current = kept.bitmap;
+      } else {
+        kept.bitmap.close();
+      }
+    });
+    // Once, as the window opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [win.id]);
   useLayoutEffect(() => {
     if (prevMinimized.current === win.minimized) return;
     prevMinimized.current = win.minimized;
+    // Restored: what was kept for the next run is no longer wanted.
+    if (!win.minimized) forgetWindowSnapshot(win.id);
     const el = sectionRef.current;
     if (!el) return;
 
@@ -1026,6 +1046,11 @@ export const Window = memo(function Window({
           dropSnapshot();
           snapshotRef.current = snapshot;
           playSnapshot(snapshot);
+          // Kept for the next run too, should Din stop before it's restored;
+          // once the effect is over, so as not to hold it up.
+          window.setTimeout(() => {
+            if (snapshotRef.current === snapshot) keepWindowSnapshot(win.id, snapshot.src);
+          }, 1000);
           void createImageBitmap(snapshot).then(
             (bitmap) => {
               if (snapshotRef.current === snapshot && !bitmapRef.current) bitmapRef.current = bitmap;
@@ -1053,10 +1078,28 @@ export const Window = memo(function Window({
       return;
     }
 
+    // No snapshot to restore from (its capture failed, or it came back
+    // minimized from the last run without one): warping the live window
+    // lags for a web page and is a stiff four-cornered warp for a native
+    // app, so it comes back as a new window opens instead, a quick fade and
+    // zoom, which the compositor plays alone.
+    if (!minimizing && hasCaptureBridge()) {
+      const pop = el.animate([{ opacity: 0, scale: '0.95' }, { opacity: 1, scale: '1' }], {
+        duration: 200,
+        easing: 'ease-out',
+      });
+      const cancel = () => pop.cancel();
+      animCancel.current = cancel;
+      pop.onfinish = () => {
+        if (animCancel.current === cancel) animCancel.current = null;
+      };
+      return;
+    }
+
     runLiveGenie();
     // config.minimizeEffect and dockEdge are read when the flag flips, and
     // a change to them alone returns at the guard above.
-  }, [win.minimized, dockId, stackZ, config.minimizeEffect, dockEdge, beginGesture, endGesture, stopWobble, dropSnapshot]);
+  }, [win.minimized, win.id, dockId, stackZ, config.minimizeEffect, dockEdge, beginGesture, endGesture, stopWobble, dropSnapshot]);
 
   // Maximize/restore/tile transitions FLIP from the previous committed rect
   // to the new one: React swaps the geometry instantly (CSS percentages or
@@ -1178,6 +1221,7 @@ export const Window = memo(function Window({
   const closeRun = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     if (!win.closing || closeRun.current) return;
+    if (win.minimized) forgetWindowSnapshot(win.id);
     animCancel.current?.();
     animCancel.current = null;
     stopWobble(false);

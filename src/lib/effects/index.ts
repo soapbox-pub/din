@@ -8,7 +8,7 @@
 import { ANIMATION_EFFECTS } from '@/lib/effects/animation';
 import { ANIMATIONADDON_EFFECTS } from '@/lib/effects/animationaddon';
 import { ANIMATIONPLUS_EFFECTS, ANIMATIONSIM_EFFECTS } from '@/lib/effects/animationplus';
-import type { EffectGroup, WindowEffect } from '@/lib/effects/engine';
+import { warmUpWindowEffect, type EffectGroup, type WindowEffect } from '@/lib/effects/engine';
 
 export type { WindowEffect } from '@/lib/effects/engine';
 export { runWindowEffect } from '@/lib/effects/engine';
@@ -31,6 +31,18 @@ export const EFFECT_GROUPS: { id: EffectGroup; name: string }[] = [
 
 export const DEFAULT_MINIMIZE_EFFECT = 'magic-lamp';
 export const DEFAULT_CLOSE_EFFECT = 'pop';
+
+/**
+ * Get the effects these choices play ready (warmUpWindowEffect), but for
+ * `random`, `none` and `pop`, which have nothing to get ready or too much.
+ */
+export function warmUpWindowEffects(choices: { minimize: string; close: string }): void {
+  for (const [event, choice] of [['minimize', choices.minimize], ['close', choices.close]] as const) {
+    if (choice === 'random') continue;
+    const effect = resolveEffect(choice, event);
+    if (effect !== 'none' && effect !== 'pop') warmUpWindowEffect(effect);
+  }
+}
 
 /** The effects offered for `event`. */
 export function effectsFor(event: EffectEvent): WindowEffect[] {

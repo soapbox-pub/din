@@ -41,6 +41,7 @@ import {
   type TileNode,
 } from '@/lib/tiling';
 import { takeNativePlacement, type SavedWindow } from '@/lib/windowSession';
+import { adoptWindowSnapshot } from '@/lib/windowSnapshots';
 import type { Direction } from '@/lib/wmBindings';
 
 /** The X window a Din window hosts, if it hosts a live one. */
@@ -1017,6 +1018,8 @@ export function useWindows(
     // A native app started again by the saved session maps its windows
     // where they were.
     const placed = typeof params?.xid === 'number' ? takeNativePlacement(appId) : null;
+    // And it has the snapshot it minimized with, if it comes back minimized.
+    if (placed) adoptWindowSnapshot(placed.id, id);
     update((s) => {
       const ws = s.windows;
       // New windows open on the monitor the user just clicked on (or last
