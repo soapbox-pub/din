@@ -6,6 +6,7 @@ import type { VmInfo, VmInstall } from '@/lib/vms';
 import { formatBytes } from './bridge';
 import { OsBadge } from './fields';
 import { SYSTEMS } from './systems';
+import { installStepText, installStepTime } from '@/shared/vmInstall';
 
 /** Bytes a second, smoothed over the last several updates, for a time left. */
 function useRate(received: number): number {
@@ -50,12 +51,17 @@ function describe(install: VmInstall, name: string, rate: number): { title: stri
         detail: 'Making sure it’s exactly what was published.',
         value: install.totalBytes ? install.receivedBytes / install.totalBytes : null,
       };
-    case 'installing':
+    case 'installing': {
+      const time = installStepTime(install);
       return {
         title: `Setting up ${install.label || name}…`,
-        detail: install.installer === 'macos' ? 'It restarts a few times on its way, and can take an hour.' : 'It restarts by itself when it’s done.',
+        detail:
+          install.installer === 'macos'
+            ? [installStepText(install), time && `for ${time}`].filter(Boolean).join(' · ') + '. It can take an hour in all.'
+            : 'It restarts by itself when it’s done.',
         value: install.progress,
       };
+    }
     case 'failed':
       return { title: `${name} couldn’t be installed`, detail: install.error ?? '', value: null };
   }
@@ -113,7 +119,8 @@ export function InstallCard({
           />
         )}
 
-        {failed && (
+        {/* Another disc image helps only when getting this one failed. */}
+        {failed && install.step === 'download' && (
           <div className="space-y-3 text-sm text-muted-foreground">
             <p>
               {install.installer === 'macos'

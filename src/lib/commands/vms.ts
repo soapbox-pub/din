@@ -1,4 +1,5 @@
 import { getVmsBridge, type VmInfo, type VmInstallerId, type VmPointerAction, type VmPortForward } from '@/lib/vms';
+import { installStepText, installStepTime } from '@/shared/vmInstall';
 import { CommandError, type Area, type Param } from './types';
 import { call, command, need, pick } from './util';
 
@@ -26,7 +27,10 @@ function describe(vm: VmInfo): string {
   const install = vm.install;
   if (!install) return vm.state;
   if (install.phase === 'downloading' && install.totalBytes) return `downloading ${Math.round((install.receivedBytes / install.totalBytes) * 100)}%`;
-  if (install.phase === 'installing') return `installing ${Math.round(install.progress * 100)}%`;
+  if (install.phase === 'installing') {
+    const time = installStepTime(install);
+    return `installing ${Math.round(install.progress * 100)}%: ${installStepText(install)}${time ? ` (for ${time})` : ''}`;
+  }
   if (install.phase === 'failed') return `couldn’t install: ${install.error ?? ''}`;
   return install.phase;
 }

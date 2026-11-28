@@ -31,11 +31,19 @@ din vms stop macOS               # the power button; --force pulls the plug
   existing machines freely when the task needs them. Stop the ones you
   started when you're done, unless the user wants them kept running.
 - An install takes a while: Linux 10 to 20 minutes, Windows and macOS
-  30 to 60. Poll `din vms list` every minute or two; nothing needs
-  answering. It ends at the desktop, signed in to an account named for
-  this computer's user, with no password and passwordless sudo.
+  30 to 60 (a Mac can take longer on a slow connection: it downloads
+  macOS's full installer, over 10 GB, itself). Poll `din vms list` every
+  minute or two; nothing needs answering, and it says what step it's at
+  and for how long. It ends at the desktop, signed in to an account named
+  for this computer's user, with no password and passwordless sudo.
+- Leave an install to Din: don't restart it, change its settings or type
+  into it. Din restarts one that's gone 30 minutes without getting
+  anywhere, and fails it (`couldn’t install`, with Try Again in the app)
+  if that doesn't help. The percentage follows the disk filling, so it
+  stalls in the 90s near the end; that's normal.
 - A Mac is drawn on this computer's GPU (Metal works in it) unless
-  `din vms set <machine> --gpu off`. `din vms set` also takes `--memory
+  `din vms set <machine> --gpu off`, though it installs on QEMU's plain
+  display, where Din can follow it. `din vms set` also takes `--memory
   <GiB>` and `--cpus`, from its next start.
 
 ## SSH: the way to work in a machine

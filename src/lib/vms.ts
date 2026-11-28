@@ -66,6 +66,15 @@ export interface VmInstall {
   installer: VmInstallerId;
   /** What's going on it, once known ("Ubuntu 26.04.1 LTS"). */
   label: string;
+  /**
+   * Where it's got to: getting the disc image ready ('download'), the
+   * installer running in the machine ('install'); for macOS, then Apple's
+   * installer going on from the disk until Setup Assistant shows ('apple'),
+   * and Din's script finishing setting it up ('finish').
+   */
+  step: 'download' | 'install' | 'apple' | 'finish';
+  /** When it got to that step (ms since the epoch); null for an install from before Din kept it. */
+  stepSince: number | null;
   phase: VmInstallPhase;
   receivedBytes: number;
   /** 0 while unknown. */

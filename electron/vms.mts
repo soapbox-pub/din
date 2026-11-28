@@ -34,7 +34,7 @@
 // only, like the rest of electron/.
 
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -281,6 +281,8 @@ interface StoredInstall {
    * Recovery setting it up in Setup Assistant's place ('finish').
    */
   step: 'download' | 'install' | 'apple' | 'finish';
+  /** When it got to that step (ms since the epoch), for how long it's been at it. */
+  stepSince: number | null;
   /** A disc image of the user's to install from, instead of downloading. */
   iso: string | null;
   /** The download's name in ~/VMs/.installers, once it's known. */
@@ -365,6 +367,7 @@ function cleanInstall(value: unknown): StoredInstall | null {
     installer: raw.installer,
     label: str(raw.label) ?? '',
     step: raw.step === 'install' || raw.step === 'apple' || raw.step === 'finish' ? raw.step : 'download',
+    stepSince: typeof raw.stepSince === 'number' && Number.isFinite(raw.stepSince) ? raw.stepSince : null,
     iso: cleanPath(raw.iso),
     download: str(raw.download),
     boot:
@@ -509,6 +512,8 @@ function installInfo(id: string, config: StoredConfig, diskUsed: number): VmInst
   return {
     installer: stored.installer,
     label: stored.label,
+    step: stored.step,
+    stepSince: stored.stepSince,
     phase: stored.error ? 'failed' : stored.step !== 'download' ? 'installing' : (live?.phase ?? 'resolving'),
     receivedBytes: live?.received ?? 0,
     totalBytes: live?.total ?? 0,
@@ -1181,9 +1186,14 @@ async function start(id: string, loadvm: string | null = null): Promise<void> {
 
   // A Mac on this computer's GPU where it can be: not from a snapshot saved
   // running, which was saved on QEMU's VGA (the GPU's device can't be
-  // saved running), and comes back as it was saved.
-  const gpuError = config.os === 'macos' && config.gpu ? gpuProblem(t) : null;
-  const graphics = config.os === 'macos' && config.gpu && !gpuError && !loadvm ? 'gpu' : 'vga';
+  // saved running), and comes back as it was saved. Nor while Din installs
+  // it: Din follows the install by reading the screen (Recovery showing,
+  // Setup Assistant), and on some computers QEMU's screendump of the GPU's
+  // display comes back black, so an install sat at Setup Assistant for
+  // hours with Din none the wiser. The installer has no use for Metal; the
+  // Mac goes on the GPU at its first start once it's installed.
+  const gpuError = config.os === 'macos' && config.gpu && !config.install ? gpuProblem(t) : null;
+  const graphics = config.os === 'macos' && config.gpu && !config.install && !gpuError && !loadvm ? 'gpu' : 'vga';
   if (gpuError) console.warn(`vms: ${id} starts on QEMU's VGA: ${gpuError}`);
   const m = newMachine(config, rundir, graphics);
   machines.set(id, m);
@@ -1382,6 +1392,12 @@ async function writeInstall(id: string, patch: Partial<StoredInstall>): Promise<
   const config = await readConfig(id);
   if (!config.install) throw new Error('It isn’t being installed.');
   const next = { ...config, install: { ...config.install, ...patch } };
+  if (patch.step) {
+    next.install.stepSince = Date.now();
+    // In the journal, for how long each step took.
+    console.log(`vms: ${id} installing: ${patch.step}`);
+  }
+  if (patch.error) console.warn(`vms: ${id} installing failed at ${next.install.step}: ${patch.error}`);
   await writeConfig(id, next);
   changed();
   return next;
@@ -1419,7 +1435,7 @@ async function install(which: unknown, options: unknown): Promise<VmInfo> {
     gpu: hw.os === 'macos',
   } satisfies NewVm);
   const config = await readConfig(created.id);
-  config.install = { installer: which as VmInstallerId, label: info.name, step: 'download', iso, download: null, boot: null, error: null };
+  config.install = { installer: which as VmInstallerId, label: info.name, step: 'download', stepSince: Date.now(), iso, download: null, boot: null, error: null };
   await writeConfig(created.id, config);
   void runInstall(created.id);
   return (await list()).find((v) => v.id === created.id) ?? created;
@@ -1474,7 +1490,8 @@ async function runInstall(id: string): Promise<void> {
     config = await readConfig(id);
     // macOS's recovery image goes in as a disk, not a disc.
     const cdrom = boot.disk ? config.cdrom : iso;
-    await writeConfig(id, { ...config, cdrom, install: { ...config.install!, step: 'install', boot, error: null } });
+    await writeConfig(id, { ...config, cdrom, install: { ...config.install!, step: 'install', stepSince: Date.now(), boot, error: null } });
+    console.log(`vms: ${id} installing: install`);
     installing.delete(id);
     void keepOnlyUsedDownloads();
     await start(id);
@@ -1494,6 +1511,8 @@ async function finishInstall(id: string): Promise<void> {
     const config = await readConfig(id);
     delete config.install;
     await writeConfig(id, { ...config, cdrom: null });
+    installWatches.delete(id);
+    console.log(`vms: ${id} installed`);
     await fsp.rm(installDir(id), { recursive: true, force: true });
     void keepOnlyUsedDownloads();
     changed();
@@ -1521,6 +1540,7 @@ async function cancelInstall(id: string): Promise<void> {
   if (!config.install) throw new Error('It isn’t being installed.');
   installing.get(id)?.abort.abort();
   if (machines.has(id)) await forceStop(id);
+  installWatches.delete(id);
   // Nothing on it yet to keep.
   await fsp.rm(dirOf(id), { recursive: true, force: true });
   errors.delete(id);
@@ -1555,6 +1575,8 @@ async function finishSaidInstall(id: string, m: Machine): Promise<void> {
     const config = await readConfig(id);
     delete config.install;
     await writeConfig(id, { ...config, cdrom: null });
+    installWatches.delete(id);
+    console.log(`vms: ${id} installed`);
     // The machine's own copy too, so its settings don't read as changed.
     delete m.config.install;
     m.config.cdrom = null;
@@ -1995,6 +2017,92 @@ setInterval(() => {
   }
   if (busy) changed();
 }, 3000).unref();
+
+/**
+ * An installer that's stopped getting anywhere: nothing written to the disk
+ * to speak of, nothing new on the screen and nothing on the serial port for
+ * this long. Apple's installer goes quiet for minutes at a time, never half
+ * an hour.
+ */
+const INSTALL_STALL_MS = 30 * 60_000;
+/** Less than this written is a system idling (logs, caches), not installing. */
+const INSTALL_STALL_WRITES = 256 * 1024 ** 2;
+
+interface InstallWatch {
+  step: StoredInstall['step'];
+  /** When it last got somewhere, and how things stood then. */
+  since: number;
+  written: number;
+  serial: number;
+  /**
+   * The screens seen since: a screen that's only one of these isn't
+   * anything new (Din's own pointer nudges, a blinking cursor).
+   */
+  screens: Set<string>;
+  /** It's been restarted once for this step already. */
+  restarted: boolean;
+}
+
+const installWatches = new Map<string, InstallWatch>();
+
+async function bytesWritten(m: Machine): Promise<number> {
+  const stats = (await m.qmp!.execute('query-blockstats').catch(() => [])) as { device?: string; stats?: { wr_bytes?: number } }[];
+  return stats.find((s) => s.device === 'disk0')?.stats?.wr_bytes ?? 0;
+}
+
+/**
+ * Din can't always tell where an installer has got to (its screen may be
+ * one Din doesn't know), so an install that's stopped getting anywhere is
+ * restarted once, which gets most of them going again (Recovery runs Din's
+ * script again; macOS starts from its disk; Linux's installer begins
+ * again), and if it's stuck after that too, it's failed, with Try Again,
+ * rather than looking busy for hours.
+ */
+async function watchInstall(id: string, m: Machine): Promise<void> {
+  const install = m.config.install;
+  if (!install || install.step === 'download' || install.error || m.state !== 'running' || !m.qmp || finishing.has(id)) return;
+  const now = Date.now();
+  const written = await bytesWritten(m);
+  const serial = await fsp.stat(path.join(m.rundir, 'serial.log')).then((s) => s.size, () => 0);
+  const screen = await screenshot(m, path.join(m.rundir, 'watch.ppm'));
+  const look = screen ? createHash('sha1').update(screen.pixels).digest('hex') : '';
+  const watch = installWatches.get(id);
+  // A new step, or Din's own restart: QEMU's counters start again.
+  if (!watch || watch.step !== install.step || written < watch.written) {
+    installWatches.set(id, { step: install.step, since: now, written, serial, screens: new Set([look]), restarted: watch?.step === install.step && watch.restarted });
+    return;
+  }
+  if (written - watch.written > INSTALL_STALL_WRITES || serial !== watch.serial || !watch.screens.has(look)) {
+    Object.assign(watch, { since: now, written, serial, screens: new Set([look]) });
+    return;
+  }
+  if (now - watch.since < INSTALL_STALL_MS || finishing.has(id)) return;
+  const minutes = Math.round(INSTALL_STALL_MS / 60_000);
+  finishing.add(id);
+  try {
+    if (!watch.restarted) {
+      console.warn(`vms: ${id} installing: nothing's changed at ${install.step} for ${minutes} minutes; restarting it`);
+      watch.restarted = true;
+      watch.since = now;
+      await forceStop(id);
+      await start(id);
+    } else {
+      const error = `It stopped getting anywhere: nothing on its screen or disk changed for ${minutes} minutes, even after it was restarted.`;
+      install.error = error;
+      await writeInstall(id, { error });
+      installWatches.delete(id);
+      await forceStop(id);
+    }
+  } catch (error) {
+    console.error(`vms: ${id} installing: restarting it failed`, error);
+  } finally {
+    finishing.delete(id);
+  }
+}
+
+setInterval(() => {
+  for (const [id, m] of machines) void watchInstall(id, m).catch((error) => console.error(`vms: watching ${id} install failed`, error));
+}, 60_000).unref();
 
 /** Downloads cut off by Din stopping carry on. */
 async function resumeInstalls(): Promise<void> {
