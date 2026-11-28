@@ -31,6 +31,7 @@ import { speakArea } from './speech';
 import { grammarArea } from './grammar';
 import { walletArea } from './wallet';
 import { linksArea } from './links';
+import { webArea } from './web';
 import { CommandError, type Area, type Command, type CommandContext, type CommandSpec } from './types';
 import { cleanError } from './util';
 
@@ -51,6 +52,7 @@ export const AREAS: readonly Area[] = [
   notificationsArea,
   backgroundArea,
   browserArea,
+  webArea,
   extensionsArea,
   openArea,
   shareArea,

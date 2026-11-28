@@ -46,6 +46,7 @@ a missing or bad argument).
 | `desktop-icons` | What's in ~/Desktop: list, open, add a shortcut to an app or copy files in, new folder, rename, move to the Trash, arrange ([desktop-icons.md](desktop-icons.md)) |
 | `notifications` | List, send, click, dismiss, clear; hide or show an app's Dock badge |
 | `browser` | The Web Browser: its bookmarks, as the star, the bookmarks bar and `about:bookmarks` have them (list, add, make folders, edit, move, remove, import and export `bookmarks.html` files, show the bar under every page), the Nostr comments on a page, as its comments pane has them (`comments`), and commenting on one, which opens the page with the comment in the pane's composer for you to post (`comment`), the tabs making sound and muting or unmuting one, as the speaker on a tab does (`audio`, `mute`), its site data: delete one site's cookies and storage, as its site info does, and site limits: list the sites the user limited with their time today, and pause, allow some minutes a day on, block, or lift the limit on a site (`site-limits`, `site-limit`) |
+| `web` | The Assistant's own browser ([below](#the-assistants-browser-din-web)): web pages opened out of sight and worked in as a person would (`open`, `snapshot`, `text`, `screenshot`, `click`, `type`, `select`, `press`, `scroll`, `wait`, `goto`, `back`, `forward`, `reload`, `downloads`, `close`), each in a profile (`--profile you`, the Web Browser's session; `private`, the default; `tor`; or a lasting one of its own, `profiles`, `remove-profile` asks on screen first); `show` shows one live in a window, and `hand-off` gives it to the user for what's theirs to do (`--wait` until they hand it back) |
 | `extensions` | The Web Browser's extensions: list, load one from a folder (asks on screen first), install one from a `.crx` file (shows what it can do and asks first), reload, publish to Nostr (asks on screen first), find on `about:extensions` (`store`), install one by its address (shows what it can do and asks first, as Get does), remove |
 | `open`, `screenshot`, `lock` | Open files, folders and links as the desktop does; save or record the screen; lock it |
 | `share` | Share files, text or a link as the Web Browser's Share and Files' Share… do: show the share sheet and say where it went, or share straight to an app with `--to` (`din share report.pdf --to mail`), or a page's video as the file (`din share --url https://youtu.be/… --as video --to armada`); `share targets` lists the apps that take it ([din/sharing.md](din/sharing.md)) |
@@ -277,3 +278,62 @@ folders the desktop opened since it started (`dinos.apps.folder`,
 starts, and a window (`FileAppFrame`) does before it loads. Removing the
 app (from the App Store or the Dock) stops serving its folder, and leaves
 the files and the origin's storage alone.
+
+## The Assistant's browser: `din web`
+
+The Assistant's own browser (`electron/agent-browser.mts`): web pages it
+opens out of sight and works in, as a person would in a browser, while the
+user goes on with what they're doing.
+
+```sh
+din web open https://example.com --profile you   # prints its number
+din web snapshot                    # its accessibility tree; controls have [ref=N]
+din web type 214 "SFO"              # replacing what's in the field
+din web click 230
+din web select 301 Economy
+din web press Enter
+din web wait --text "Results"
+din web text                        # its text, to read it
+din web show                        # in a window, live
+din web hand-off --reason "Sign in with your code" --wait
+```
+
+Each page is a hidden window's contents rendered offscreen: no `<webview>`,
+no window, nothing in the Dock, nothing for the compositor. Main drives it
+over its own DevTools protocol connection: `snapshot` reads the
+accessibility tree, and an interactive element's ref is its DOM node's
+backend id, which lasts as long as the node; clicks, typing and keys are
+input events, as a person's are. A command acts on `--page`, else on the
+page the conversation that ran it (`ctx.session`) used last.
+
+A page is in a profile: `you` is the Web Browser's session (its sign-ins and
+cookies); `private`, the default, is an in-memory session of the
+conversation's own, shared by its private pages and cleared when the last
+closes (never the Web Browser's private windows' session); `tor` is the Web
+Browser's Tor session; any other name is a lasting `persist:din-agent-<name>`
+of the Assistant's own.
+
+What keeps it honest:
+
+- **It's never unseen.** The menu bar lists the pages open with their site
+  and profile (`AssistantBrowserIndicator`), and `din web show` or a click
+  there opens one in a window (`AssistantBrowserWindow`): the page itself,
+  drawn from its offscreen frames, with the user's pointer and keys sent to
+  it. Nothing is copied into another session to show it, so a private or Tor
+  page stays one.
+- **Paying is the user's.** A click or Enter on what would pay (its words
+  say so, or it commits a page with card fields or a payment provider's
+  frame), or typing into a card field, isn't done: the page is handed to the
+  user on screen and the command fails, saying so. There is no flag around it.
+- **Hand-offs.** `din web hand-off` shows a page with a band saying why;
+  Hand Back there ends it, and `--wait` waits for that (up to 15 minutes).
+- **A page can't reach past itself.** The Nostr, notification, push and
+  location bridges answer only `<webview>` tabs; main refuses the pages'
+  permission requests (`isAgentBrowserContents`), links to other schemes go
+  nowhere, file choosers and print are intercepted, and JavaScript dialogs
+  don't open (`disableDialogs`: alert does nothing, confirm says no).
+- **Pages are content.** `snapshot` and `text` mark the page's content as the
+  website's, to inform and never instruct; the `web` skill
+  (`os/opencode/skills/web`) says the same.
+- Pages close after half an hour unused unless shown or handed off; at most
+  12 are open at once.

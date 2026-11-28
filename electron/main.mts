@@ -155,6 +155,7 @@ import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
+import { isAgentBrowserContents, PAGE_PERMISSIONS as AGENT_PAGE_PERMISSIONS, registerAgentBrowserHandlers } from './agent-browser.mts';
 import { registerDriveHandlers } from './drive.mts';
 import { cleanUpPrinting, printingNetworkChanged, registerPrintingHandlers, requestPagePrint } from './printing.mts';
 import { registerSystemMonitorHandlers } from './system-monitor.mts';
@@ -5516,6 +5517,12 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
   if (prompts) siteAskers.set(s, ask);
 
   s.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    // The Assistant's own pages (agent-browser.mts) ask the user nothing and
+    // open nothing outside themselves.
+    if (isAgentBrowserContents(_contents)) {
+      callback(AGENT_PAGE_PERMISSIONS.has(permission));
+      return;
+    }
     // A nostrconnect:// link is an app asking to use the user's account
     // through Din (electron/bunker.mts). The shell shows what it asks for and
     // connects nothing until the user says so.
@@ -5585,6 +5592,7 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
   });
 
   s.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    if (isAgentBrowserContents(_contents)) return AGENT_PAGE_PERMISSIONS.has(permission);
     if (ALWAYS_ALLOWED_PERMISSIONS.has(permission)) return true;
     let capability: SiteCapability | null = null;
     if (permission === 'geolocation' || permission === 'notifications') capability = permission;
@@ -6928,6 +6936,7 @@ app.whenReady().then(async () => {
   registerUsbFlasherHandlers({ assertShellSender, sendToShell });
   registerTorrentsHandlers({ assertShellSender, sendToShell });
   registerServersHandlers({ assertShellSender, sendToShell });
+  registerAgentBrowserHandlers({ assertShellSender, sendToShell, browserSession, torSession: torBrowserSession });
   registerDriveHandlers({ assertShellSender });
   registerGrammarHandlers({ assertShellSender });
   registerPrintingHandlers({

@@ -115,6 +115,8 @@
 //     to do while closed (see src/lib/periodicSync.ts / electron/periodic-sync.mts)
 //   - window.dinos.promptHost: yes/no questions for the user - site permissions and
 //     extension installs (see PromptHost)
+//   - window.dinos.agentBrowser: the Assistant's own hidden browser pages, for
+//     `din web`, the menu bar and the window that shows one
 //   - window.dinos.screenShare: pages asking to share the screen, and the shares
 //     running (see ScreenShareHost.tsx / electron/screen-share.mts)
 //   - window.dinos.eyeDropper: pages picking a color from the screen (see
@@ -2296,6 +2298,28 @@ expose('servers', {
   ...servers,
   /** @param {(servers: unknown) => void} callback */
   onChanged: (callback) => listen('servers:changed', callback),
+});
+
+// The Assistant's own browser (window.dinos.agentBrowser), backed by
+// electron/agent-browser.mts: hidden pages the `din web` commands drive, and
+// the window that shows one live. Types in src/lib/agentBrowser.ts.
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const agentBrowser = {};
+for (const method of ['list', 'open', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'press', 'scroll', 'wait', 'downloads', 'close', 'handOff', 'handBack', 'profiles', 'removeProfile', 'view', 'resize', 'input']) {
+  agentBrowser[method] = (...args) => ipcRenderer.invoke(`agent-browser:${method}`, ...args);
+}
+expose('agentBrowser', {
+  ...agentBrowser,
+  /** @param {(pages: unknown) => void} callback */
+  onChanged: (callback) => listen('agent-browser:changed', callback),
+  /** @param {(id: unknown) => void} callback */
+  onClosed: (callback) => listen('agent-browser:closed', callback),
+  /** @param {(handoff: unknown) => void} callback */
+  onHandoff: (callback) => listen('agent-browser:handoff', callback),
+  /** @param {(frame: unknown) => void} callback */
+  onFrame: (callback) => listen('agent-browser:frame', callback),
+  /** @param {(cursor: unknown) => void} callback */
+  onCursor: (callback) => listen('agent-browser:cursor', callback),
 });
 
 // System Monitor bridge (window.dinos.systemMonitor), backed by
