@@ -5,6 +5,7 @@ import type { Launch } from '@/shared/launch';
  *
  *   window.open(appLink('assistant', { intent: 'studio.edit', directory, prompt, title, nonce, intentNonce: nonce }))
  *   window.open(appLink('assistant', { intent: 'mail.message', account, mailbox, uid, subject, from, …, nonce, intentNonce: nonce }))
+ *   window.open(appLink('assistant', { intent: 'servers.new', directory, prompt, title, nonce, intentNonce: nonce }))
  *
  * An app sends data, never instructions: what the agent is told about an
  * intent is written here, and an app fills in only its fields. A
@@ -61,6 +62,19 @@ const INTENTS: Record<string, StartKind | AttachKind> = {
         `The project is the folder you’re working in (${directory}): project.json lists its takes and clips in the order they go, which ones to use, and the user’s trims and notes. Each is a folder in takes/, whose take.json says what each track is and lines them up on one clock, and whose transcript.json has every word spoken with its time.`,
         'Load the studio skill before you start: it explains the project and its takes, and how to edit them with ffmpeg.',
         'Put what you make in the project’s edits folder, and leave the recorded files as they are.',
+      ].join('\n'),
+    }),
+  },
+  'servers.new': {
+    kind: 'start',
+    openers: ['servers'],
+    context: ({ directory }) => ({
+      description: 'From Servers: a new server',
+      text: [
+        'The user asked, in Din’s Servers app, for a server: a service that keeps running on this computer. What they want is their message below.',
+        `Servers live in ${directory}, the folder you’re working in, each a compose project in a folder of its own, run by rootless Podman under the user’s systemd.`,
+        'Load the servers skill before you start: it explains the folder, server.json and its way in, the rules a compose file is checked against, and the din servers commands that start it and show how it’s getting on.',
+        'Ask the user only what you can’t sensibly choose yourself, and tell them its address once it’s running.',
       ].join('\n'),
     }),
   },
