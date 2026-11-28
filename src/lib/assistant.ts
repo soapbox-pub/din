@@ -10,6 +10,7 @@
  * requests through (`request`) along with its events (`onEvent`). Absent
  * outside the Electron shell.
  */
+import type { AgentCpuLevel, AgentCpuStatus } from '@/lib/agentCpu';
 
 export interface AssistantStatus {
   enabled: boolean;
@@ -174,6 +175,10 @@ export interface AssistantBridge {
   skills(): Promise<SkillSettings>;
   /** Change them, in OpenCode's config: how things stand after. The desktop's only. */
   changeSkills(change: SkillChange): Promise<SkillSettings>;
+  /** How much of the computer the agent's commands get (src/lib/agentCpu.ts). The desktop's only. */
+  cpu(): Promise<AgentCpuStatus>;
+  /** Choose it, where it's `available`: how things stand after. The desktop's only. */
+  setCpu(level: AgentCpuLevel): Promise<AgentCpuStatus>;
   request(method: string, path: string, body?: unknown): Promise<Reply>;
   /**
    * Git for the Assistant's side panel (electron/assistant-git.mts, typed in

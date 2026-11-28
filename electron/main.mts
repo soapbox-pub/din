@@ -164,6 +164,7 @@ import { registerNostrdHandlers } from './nostrd.mts';
 import { registerBunkerHandlers } from './bunker.mts';
 import { registerBootScreenHandlers } from './boot-screen.mts';
 import { registerLidHandlers, lidKeepsRunning } from './lid.mts';
+import { registerAgentCpuHandlers } from './agent-cpu.mts';
 import { lockScreen, registerLockHandlers } from './lock.mts';
 import { registerEraseHandlers } from './erase.mts';
 import { registerPasskeyHandlers } from './passkeys.mts';
@@ -6971,6 +6972,7 @@ app.whenReady().then(async () => {
   registerBootScreenHandlers({ assertShellSender });
   registerLockHandlers({ assertShellSender });
   registerLidHandlers({ assertShellSender });
+  registerAgentCpuHandlers({ assertShellSender });
   registerEraseHandlers({ assertShellSender });
   registerPasswordsHandlers({
     assertShellSender,

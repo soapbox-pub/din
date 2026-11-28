@@ -2982,6 +2982,15 @@ expose('assistant', {
    */
   changeSkills: (change) => ipcRenderer.invoke('assistant:skillsChange', change),
 
+  /** How much of the computer the agent's commands get (electron/agent-cpu.mts). */
+  cpu: () => ipcRenderer.invoke('assistant:cpu'),
+
+  /**
+   * Choose it: resolves with how things stand after.
+   * @param {'light' | 'half' | 'all'} level
+   */
+  setCpu: (level) => ipcRenderer.invoke('assistant:setCpu', level),
+
   /** Claude Code, for the Claude provider: where it is and who it's signed in as (electron/claude-code.mts). */
   claude: () => ipcRenderer.invoke('assistant:claude'),
 

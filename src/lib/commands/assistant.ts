@@ -10,6 +10,7 @@ import {
   type SkillSettings,
   type StatsSpan,
 } from '@/lib/assistant';
+import { AGENT_CPU_LEVELS, AGENT_CPU_META, describeAgentCpu, setAgentCpu, type AgentCpuLevel } from '@/lib/agentCpu';
 import { isRemovableSource, removeSourceWording, skillSourceDetail, skillSourceName } from '@/lib/assistantSkills';
 import { connectClaudeProvider } from '@/lib/claudeProvider';
 import { connectShakespeareProvider, SHAKESPEARE_MONTHLY_LIMIT } from '@/lib/shakespeareProvider';
@@ -58,7 +59,7 @@ async function setSkillsEnabled(names: string[], enabled: boolean) {
 
 export const assistantArea: Area = {
   name: 'assistant',
-  summary: 'OpenCode, the agent behind the Assistant: its status, updating it, restarting it, Claude and Shakespeare AI for it, models on this computer (Ollama), and its skills and their folders',
+  summary: 'OpenCode, the agent behind the Assistant: its status, updating it, restarting it, Claude and Shakespeare AI for it, models on this computer (Ollama), its skills and their folders, and how much of the processor its commands may use',
   commands: [
     command('assistant', 'status', 'OpenCode’s version, whether its server runs, and any newer release', [], async () => {
       const status = await call(assistant().status());
@@ -90,6 +91,16 @@ export const assistantArea: Area = {
         return { data: status, text: `OpenCode is ${status.version ?? 'updated'}` };
       },
     ),
+    command('assistant', 'cpu', 'How much of the processor the agent’s commands may use, all of them together: light (a third, the default), half, or all; always giving way to the user’s apps (DinOS)', [
+      { name: 'level', type: 'string', positional: true, optional: true, choices: AGENT_CPU_LEVELS, help: 'light, half or all; without it, what’s chosen' },
+    ], async (args) => {
+      const next = args.has('level')
+        ? await call(setAgentCpu(args.string('level') as AgentCpuLevel))
+        : await call(assistant().cpu());
+      if (!next.available) throw new CommandError('How much of the processor the agent’s commands get can only be chosen on DinOS');
+      const threads = describeAgentCpu(next);
+      return { data: next, text: `Commands may use: ${AGENT_CPU_META[next.level].label.toLowerCase()}${threads ? ` (${threads})` : ''}` };
+    }),
     command('assistant', 'claude', 'Claude Code, behind the assistant’s Claude provider: whether it’s installed and signed in', [], async () => {
       const claude = await call(assistant().claude());
       return {

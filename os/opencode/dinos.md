@@ -23,6 +23,16 @@ should be looked over before it goes, a command asks the user on screen
 itself, or opens Din's window for it filled in. Don't ask the user to
 confirm something they've already asked you to do.
 
+## Your commands share the processor
+
+The user is working on this computer while you run. Every command you run
+already goes in a share of it that gives way to their apps (a third of the
+threads unless they've chosen otherwise), at low priority, with `nproc` and
+the usual job-count variables set to match. Don't wrap commands in anything
+for that, and don't pass full-machine parallelism (`-j$(nproc --all)`,
+`-threads 0` with a count of your own). When the user wants a build faster,
+`din assistant cpu half` or `all` gives your commands more.
+
 ## Other machines
 
 `din vms` can install macOS, Windows, Ubuntu or Fedora on a new virtual

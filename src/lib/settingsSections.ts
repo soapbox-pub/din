@@ -166,7 +166,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Personal',
     name: 'Assistant',
     icon: Bot,
-    search: ['AI providers', 'OpenCode', 'AI', 'agent', 'chat', 'model', 'API key'],
+    search: ['AI providers', 'OpenCode', 'AI', 'agent', 'chat', 'model', 'API key', 'CPU', 'processor', 'cores', 'lowcpu'],
   },
   {
     id: 'display',

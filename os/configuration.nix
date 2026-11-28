@@ -597,6 +597,20 @@ let
   # Tor's, the WiFi reset's, Quick Share's hotspot's and the firewall's helpers, and for checking the password
   # Din takes for sudo (electron/askpass.mts). Last, the optional features'
   # programs (Wine's, for Windows programs' Start-menu entries).
+  # How much of the computer the Assistant's commands get (see the script):
+  # Din's OpenCode plugin runs each of them through `din-agent-cpu run`, and
+  # `lowcpu` is the same for any other command, in a Terminal or another
+  # agent's. Settings → Assistant and `din assistant cpu` choose with `set`
+  # (electron/agent-cpu.mts).
+  din-agent-cpu = pkgs.writeShellApplication {
+    name = "din-agent-cpu";
+    runtimeInputs = with pkgs; [ coreutils gawk util-linux systemd ];
+    text = builtins.readFile ./din-agent-cpu.sh;
+  };
+  lowcpu = pkgs.writeShellScriptBin "lowcpu" ''
+    exec ${din-agent-cpu}/bin/din-agent-cpu run "$@"
+  '';
+
   makeDinLauncher = extraFlags: pkgs.writeShellScriptBin "din" ''
     export PATH=${pkgs.python3}/bin:${pkgs.networkmanager}/bin:${pkgs.brightnessctl}/bin:${pkgs.gammastep}/bin:${pkgs.wireplumber}/bin:${pkgs.pipewire}/bin:${pkgs.pulseaudio}/bin:${pkgs.wlr-randr}/bin:${pkgs.xwayland}/bin:${pkgs.xvfb}/bin:${pkgs.setxkbmap}/bin:${pkgs.glib.bin}/bin:${pkgs.xsettingsd}/bin:${lib.makeBinPath [ pkgs.libarchive pkgs._7zz pkgs.unar pkgs.bubblewrap pkgs.gzip pkgs.xz pkgs.bzip2 pkgs.zstd config.services.printing.package pkgs.poppler-utils pkgs.jmtpfs pkgs.ifuse pkgs.libimobiledevice ]}:/run/wrappers/bin:$PATH:${featuresPath}
     export XKB_CONFIG_ROOT=${pkgs.xkeyboard_config}/share/X11/xkb
@@ -613,6 +627,7 @@ let
     export DIN_TIME=${din-time}/bin/din-time
     export DIN_CHARGE_LIMIT=${din-charge-limit}/bin/din-charge-limit
     export DIN_LID=${din-lid}/bin/din-lid
+    export DIN_AGENT_CPU=${din-agent-cpu}/bin/din-agent-cpu
     export DIN_TOR=${din-tor}/bin/din-tor
     export DIN_WIFI=${din-wifi}/bin/din-wifi
     export DIN_HOTSPOT=${din-hotspot}/bin/din-hotspot
@@ -1802,8 +1817,9 @@ in
   # nostrd (flake.nix), as the account signed in to Din unless one is chosen.
   # din-update is there for DIN_UPDATER, above. FFmpeg is how the Assistant
   # edits Studio's takes (os/opencode/skills/studio). `docker` is Podman's,
-  # once Linux containers are installed (above).
-  environment.systemPackages = with pkgs; [ git ngit unzip din-keyring din-cli din-updater ffmpeg docker fprintd ]
+  # once Linux containers are installed (above). din-agent-cpu and lowcpu
+  # keep the Assistant's commands to a share of the computer (below).
+  environment.systemPackages = with pkgs; [ git ngit unzip din-keyring din-cli din-updater ffmpeg docker fprintd din-agent-cpu lowcpu ]
     # The command-line userland a Mac ships with, so nobody who sits down at a
     # terminal finds their usual tools missing.
     ++ [
@@ -2353,6 +2369,34 @@ in
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = "${din-lid}/bin/din-lid apply";
+    };
+  };
+
+  # The Assistant's commands, all in one slice of the user's systemd
+  # (os/din-agent-cpu.sh): whatever else wants the CPU or the disk wins, and
+  # past half the memory the kernel reclaims theirs and slows them down
+  # rather than starving the session. Their cores are chosen at runtime,
+  # since they depend on the computer and Settings, and applied again at
+  # every login. Pinning a slice's cores needs the cpuset controller, which
+  # systemd doesn't hand the user's manager by default (and io, for
+  # IOWeight); din-agent-cpu also pins each command itself, so it holds
+  # before the next login gives the manager them.
+  systemd.services."user@".serviceConfig.Delegate = "cpu cpuset io memory pids";
+  systemd.user.slices.din-agent = {
+    description = "The Assistant's commands";
+    sliceConfig = {
+      CPUWeight = 20;
+      IOWeight = 20;
+      MemoryHigh = "50%";
+    };
+  };
+  systemd.user.services.din-agent-cpu = {
+    description = "Choose the cores the Assistant's commands get";
+    wantedBy = [ "default.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${din-agent-cpu}/bin/din-agent-cpu apply";
     };
   };
 

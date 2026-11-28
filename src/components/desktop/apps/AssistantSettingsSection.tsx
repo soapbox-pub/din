@@ -8,6 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { ProviderList } from '@/shared/assistant/Providers';
 import { LocalModelsSettings } from '@/components/desktop/apps/LocalModelsSettings';
 import { SkillsSettings } from '@/components/desktop/apps/AssistantSkillsSettings';
+import { AgentCpuSetting } from '@/components/desktop/apps/AgentCpuSetting';
 import { useFilePicker } from '@/contexts/FilePickerContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useAssistantStatus, useHomeDirectory, useSetAssistantEnabled } from '@/hooks/useAssistant';
@@ -30,7 +31,8 @@ import { bundledIconProps } from '@/shared/iconSizes';
  * (LocalModelsSettings), its skills and the folders
  * they're in (AssistantSkillsSettings), and below them where new
  * conversations work, how replies look, and when and in what voice they're
- * read aloud.
+ * read aloud, and how much of the processor its commands may use
+ * (AgentCpuSetting).
  */
 export function AssistantSettingsSection() {
   const { config, updateConfig } = useAppContext();
@@ -99,6 +101,7 @@ export function AssistantSettingsSection() {
                 </div>
               </div>
               <VoiceSettings />
+              <AgentCpuSetting />
             </>
           )}
         </>
