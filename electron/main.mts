@@ -154,6 +154,7 @@ import { registerFeaturesHandlers } from './features.mts';
 import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
+import { registerServersHandlers } from './servers.mts';
 import { registerDriveHandlers } from './drive.mts';
 import { cleanUpPrinting, printingNetworkChanged, registerPrintingHandlers, requestPagePrint } from './printing.mts';
 import { registerSystemMonitorHandlers } from './system-monitor.mts';
@@ -6925,6 +6926,7 @@ app.whenReady().then(async () => {
   registerVolumesHandlers({ assertShellSender, sendToShell, isInstalling: () => isInstalling() || isWritingDrive() });
   registerUsbFlasherHandlers({ assertShellSender, sendToShell });
   registerTorrentsHandlers({ assertShellSender, sendToShell });
+  registerServersHandlers({ assertShellSender, sendToShell });
   registerDriveHandlers({ assertShellSender });
   registerGrammarHandlers({ assertShellSender });
   registerPrintingHandlers({

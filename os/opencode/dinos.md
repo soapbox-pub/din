@@ -29,3 +29,11 @@ confirm something they've already asked you to do.
 machine by itself, and then lets you work in it over SSH or through its
 screen, keys and pointer. When a task needs another OS (building an iOS or
 Mac app with Xcode, testing on Windows), load the `vms` skill.
+
+## Servers
+
+This computer can be a server too. `din servers` runs services that keep
+going with Din closed and start with the computer (a media server, a photo
+library, a relay, a website), each a compose project in `~/Servers` run by
+rootless Podman. When the user wants something hosted or self-hosted, load
+the `servers` skill.

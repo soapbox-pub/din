@@ -59,6 +59,7 @@ import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
 import type { FlasherBridge } from '@/lib/flasher';
 import type { TorrentsBridge } from '@/lib/torrents';
+import type { ServersBridge } from '@/lib/servers';
 import type { CaptureBridge } from '@/lib/capture';
 import type { AppFeaturesBridge, FeaturesState } from '@/lib/features';
 import type { FromDesktop, InputEdit, MediaAction, FileData, HandleData, Hello, Method, NotificationData, Push, Requests, WindowState, LaunchData } from '@/sdk/protocol';
@@ -1521,6 +1522,15 @@ export function installDin(transport: Transport): void {
         }
         t.onChanged = (cb: (change: unknown) => void) => sys.on('torrents', 'torrents:changed', (change) => cb(change));
         system.torrents = t as unknown as TorrentsBridge;
+      }
+      if (permissions.has('servers')) {
+        await sys.ready('servers');
+        const s: Record<string, unknown> = {};
+        for (const m of ['status', 'list', 'create', 'start', 'stop', 'restart', 'update', 'configure', 'approve', 'compose', 'saveCompose', 'secret', 'logs', 'stats', 'remove']) {
+          s[m] = (...args: unknown[]) => sys.call('servers', `servers:${m}`, args);
+        }
+        s.onChanged = (cb: (servers: unknown) => void) => sys.on('servers', 'servers:changed', (list) => cb(list));
+        system.servers = s as unknown as ServersBridge;
       }
       if (permissions.has('capture')) {
         await sys.ready('capture');

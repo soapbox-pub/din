@@ -35,6 +35,7 @@ import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
 import type { FlasherBridge } from '@/lib/flasher';
 import type { TorrentsBridge } from '@/lib/torrents';
+import type { ServersBridge } from '@/lib/servers';
 import type { CaptureBridge } from '@/lib/capture';
 import type { AppFeaturesBridge } from '@/lib/features';
 import type { FlatpakProgress, InstalledFlatpak, LinuxAppsStatus, LinuxFormat } from '@/lib/nostrFlatpaks';
@@ -1214,6 +1215,14 @@ export type Permission =
    */
   | 'torrents'
   /**
+   * Servers: compose projects in ~/Servers that rootless Podman runs under
+   * the user's systemd, starting with the computer (`din.system.servers`):
+   * making them, starting and stopping them, their logs, and putting their
+   * way in on the network, which lets it through the firewall. Built-in
+   * apps only. Servers.
+   */
+  | 'servers'
+  /**
    * The camera, the microphone and the whole screen in the app's own page
    * (getUserMedia, getDisplayMedia with no picker), and `din.system.capture`:
    * projects of takes and clips in ~/Videos/Studio, the screen recorded with its pointer, live
@@ -1329,6 +1338,7 @@ export interface DinSystem {
   games?: GamesBridge;
   flasher?: FlasherBridge;
   torrents?: TorrentsBridge;
+  servers?: ServersBridge;
   capture?: CaptureBridge;
   /**
    * Optional features (Settings → Optional Features): what's installed, and

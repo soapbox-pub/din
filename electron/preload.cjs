@@ -61,6 +61,8 @@
 //     `din flasher`; USB Flasher has it through its bridge port
 //   - window.dinos.torrents: BitTorrent transfers, for `din torrents`; Torrents
 //     has it through its bridge port
+//   - window.dinos.servers: compose projects in ~/Servers run by rootless
+//     Podman, for `din servers`; Servers has it through its bridge port
 //   - window.dinos.grammar: checking grammar as you type in every text field,
 //     for Settings → Keyboard
 //   - window.dinos.systemMonitor: running processes, CPU, memory and disks, and
@@ -2280,6 +2282,20 @@ expose('torrents', {
   ...torrents,
   /** @param {(change: unknown) => void} callback */
   onChanged: (callback) => listen('torrents:changed', callback),
+});
+
+// Servers (window.dinos.servers), backed by electron/servers.mts, for the
+// `din servers` commands; the Servers app has it through its bridge port.
+// Types in src/lib/servers.ts.
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const servers = {};
+for (const method of ['status', 'list', 'create', 'start', 'stop', 'restart', 'update', 'configure', 'approve', 'compose', 'saveCompose', 'secret', 'logs', 'stats', 'remove']) {
+  servers[method] = (...args) => ipcRenderer.invoke(`servers:${method}`, ...args);
+}
+expose('servers', {
+  ...servers,
+  /** @param {(servers: unknown) => void} callback */
+  onChanged: (callback) => listen('servers:changed', callback),
 });
 
 // System Monitor bridge (window.dinos.systemMonitor), backed by

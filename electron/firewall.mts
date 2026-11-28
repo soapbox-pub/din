@@ -176,6 +176,26 @@ async function change(action: 'allow' | 'remove', rules: FirewallRule[]): Promis
   return next;
 }
 
+/**
+ * Let a port in for something of Din's own that the user put on the network
+ * (a server's way in, electron/servers.mts), where Din changes the firewall;
+ * elsewhere nothing, as there may be none to change.
+ */
+export async function openPort(rule: FirewallRule): Promise<void> {
+  if (!(await manager())) return;
+  const range = ruleArgs(rule);
+  await change('allow', [{ ...range, name: rule.name.replace(/\s+/g, ' ').trim().slice(0, 64) }]);
+}
+
+/** Stop letting a port in that openPort let in. */
+export async function closePort(rule: FirewallRule): Promise<void> {
+  if (!(await manager())) return;
+  const current = await status();
+  const range = ruleArgs(rule);
+  if (!current.rules.some((r) => r.protocol === range.protocol && r.from === range.from && r.to === range.to)) return;
+  await change('remove', [{ ...range, name: '' }]);
+}
+
 /** The protocol and ports of a rule from the shell, checked, as the helper takes them. */
 function ruleArgs(value: unknown): Omit<FirewallRule, 'name'> {
   if (typeof value !== 'object' || value === null) throw new Error('Invalid rule');

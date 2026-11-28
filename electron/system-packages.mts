@@ -116,10 +116,12 @@ export const CATALOG: Record<string, SystemFeature> = {
   },
   containers: {
     title: 'Linux containers',
-    description: 'Run software made for other Linux systems (Podman, distrobox).',
-    size: 200 * MB,
+    description: 'Run servers, and software made for other Linux systems (Podman, docker-compose, distrobox).',
+    size: 260 * MB,
+    // docker-compose, for Servers, isn't needed for the rest: some systems
+    // have it only as Docker's plugin, which Servers finds too.
     needs: ['podman', 'distrobox'],
-    packages: everywhere('podman', 'distrobox'),
+    packages: everywhere('podman', 'distrobox', 'docker-compose'),
   },
   // Ollama's own install script is the way elsewhere (Settings says so); Arch
   // packages its Vulkan build.

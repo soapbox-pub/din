@@ -236,13 +236,14 @@ let
     };
     # Rootless Podman (also answering to `docker`, below) and distrobox, a
     # full Ubuntu, Fedora or Arch userland with its own package manager,
-    # sharing $HOME. The system keeps their configuration
-    # (virtualisation.containers, below); this is the programs.
+    # sharing $HOME; and docker-compose, which runs the Servers app's
+    # servers (electron/servers.mts) on Podman's API. The system keeps their
+    # configuration (virtualisation.containers, below); this is the programs.
     containers = {
       title = "Linux containers";
-      description = "Podman, Docker’s command and distrobox, for other Linux systems’ software in containers.";
-      size = 200;
-      parts = { podman = config.virtualisation.podman.package; distrobox = pkgs.distrobox; };
+      description = "Podman, Docker’s command, docker-compose and distrobox: servers in the Servers app, and other Linux systems’ software in containers.";
+      size = 260;
+      parts = { podman = config.virtualisation.podman.package; distrobox = pkgs.distrobox; docker-compose = pkgs.docker-compose; };
     };
   };
   # A part is a package, or a download ({ name, url, hash }, and `unpack`).
@@ -680,6 +681,9 @@ let
     export DIN_OVMF=${featurePart "vms" "ovmf"}/FV
     # And a Mac's, on this computer's GPU.
     export DIN_QEMU_REIMS=${featurePart "vms" "qemu-reims"}/bin/qemu-system-x86_64
+    # Servers (electron/servers.mts): Podman, and docker-compose on its API.
+    export DIN_PODMAN=${featurePart "containers" "podman"}/bin/podman
+    export DIN_DOCKER_COMPOSE=${featurePart "containers" "docker-compose"}/bin/docker-compose
     # Games (electron/games.mts): RetroArch and a part per core, found by
     # their names in the feature's folder.
     export DIN_GAMES=${featuresDir}/games
@@ -1047,12 +1051,17 @@ in
   # The uid is pinned because this user used to be called `web`: installed
   # machines keep owning their home directory across the rename. `tor` lets
   # Din ask Tor, through its control socket, how far it has got connecting.
+  # Lingering keeps the user's systemd running from boot to shutdown, not
+  # just while Din's session is, so what runs there goes on while Din
+  # restarts or nobody's signed in: the Servers app's servers, which start
+  # with the computer (electron/servers.mts), and virtual machines.
   users.users.din = {
     isNormalUser = true;
     uid = 1000;
     description = "Din desktop user";
     extraGroups = [ "wheel" "networkmanager" "video" "audio" "tor" ];
     shell = pkgs.zsh;
+    linger = true;
   };
 
   # sudo asks the user before it runs anything as root. Otherwise anything

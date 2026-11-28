@@ -136,7 +136,7 @@ export function removalConsequence(feature: Pick<FeatureState, 'id' | 'title'>):
     case 'webkit':
       return 'Linux apps that need it won’t open until you install it again.';
     case 'containers':
-      return 'Your containers and their files stay on this computer, but won’t run until you install it again.';
+      return 'Your servers, containers and their files stay on this computer, but won’t run until you install it again.';
     default:
       return `What uses ${feature.title} stops working until you install it again.`;
   }
