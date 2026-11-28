@@ -59,9 +59,15 @@ write_dropin() {
 }
 
 # At boot the drop-in is written before logind starts, and it reads it then.
+# Run by the din-lid service (`apply`), which is ordered before logind, the
+# reload mustn't be waited for: its job waits for the service's own start to
+# finish, so waiting for it hangs both for good. A system switch that starts
+# the service with logind running did just that, and every job queued behind
+# it, Din's start among them, waited too: a restart of Din left the screen
+# black. `--no-block` leaves the reload queued to run once the start is done.
 reload_logind() {
   systemctl is-active -q systemd-logind.service || return 0
-  systemctl reload systemd-logind || systemctl kill -s HUP systemd-logind
+  systemctl "$@" reload systemd-logind || systemctl kill -s HUP systemd-logind
 }
 
 set_mode() {
@@ -89,7 +95,7 @@ case "${1:-}" in
     ;;
   apply)
     write_dropin "$(saved_mode)"
-    reload_logind
+    reload_logind --no-block
     ;;
   *) usage ;;
 esac
