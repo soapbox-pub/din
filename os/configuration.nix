@@ -2764,6 +2764,15 @@ in
   # an HFP/HSP headset, so a phone connected for files or messages sent its
   # music and calls out of the laptop's speakers. LE Audio's roles stay as
   # they are: a headset needs both of them for its microphone.
+  #
+  # Bluetooth audio carries on while the screen is locked. WirePlumber lets
+  # go of Bluetooth devices whenever its session isn't the one on screen
+  # (seat monitoring), so that on a computer several people share, one
+  # person's headset isn't held by another's session; the lock screen
+  # (din-lock) is a terminal of its own, so headphones went silent as the
+  # screen locked, and with the lid closed and the computer kept running
+  # (os/din-lid.sh), music stopped. DinOS has the one user, whose session
+  # it always is.
   security.rtkit.enable = true;
   services.pipewire = {
     enable = true;
@@ -2771,6 +2780,9 @@ in
     pulse.enable = true;
     wireplumber.extraConfig.din-no-pause-on-profile-switch = {
       "wireplumber.settings"."linking.pause-playback" = false;
+    };
+    wireplumber.extraConfig.din-bluetooth-while-locked = {
+      "wireplumber.profiles".main."monitor.bluez.seat-monitoring" = "disabled";
     };
     wireplumber.extraConfig.din-bluetooth-source-only = {
       "monitor.bluez.properties"."bluez5.roles" = [ "a2dp_source" "bap_sink" "bap_source" "hsp_ag" "hfp_ag" ];
