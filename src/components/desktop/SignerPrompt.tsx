@@ -47,7 +47,7 @@ export interface SignerPromptItem {
    * one of which they pick. `held`: the site has it already.
    */
   choices?: { pubkey: string; held: boolean }[];
-  /** Connect questions: the site already has an account and asks for another (requestPublicKey). */
+  /** Connect questions: the site already has an account and asks for another (window.nostr.connect). */
   another?: boolean;
   /** What the grants say now; anything but 'ask' settles the question unshown. */
   recheck: () => Decision | 'ask';

@@ -4681,8 +4681,9 @@ const WORKER_SIGNER_METHODS = new Set([
   'nip44.encrypt',
   'nip44.decrypt',
   'signPsbt',
-  'requestPublicKey',
+  'connect',
   'getSigner',
+  'disconnect',
 ]);
 
 /**

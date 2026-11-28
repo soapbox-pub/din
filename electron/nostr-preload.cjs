@@ -30,14 +30,20 @@ const { contextBridge, ipcRenderer } = require('electron');
  * Runs in the page's world: everything it needs comes in through `bridge`.
  *
  * window.nostr is NIP-07's signer, acting as the account signed in to Din,
- * as it always has, plus Din's two additions for clients that hold their
- * accounts themselves:
+ * as it always has, plus Din's additions for clients that hold their
+ * accounts themselves (docs/window-nostr.md):
  *
- * - requestPublicKey(): asks the user to give the site an account (always a
- *   question), resolving with its key.
- * - getSigner(pubkey): a NIP-07 signer pinned to an account the site was
- *   given, which switching Din's account doesn't change; never asks. Rejects
- *   with NotFoundError if the site doesn't hold it.
+ * - connect(): asks the user to give the site an account (always a
+ *   question), resolving with a signer for it.
+ * - getSigner(pubkey): a signer for an account the site holds; never asks.
+ *   Rejects with NotFoundError if the site doesn't hold it.
+ * - disconnect(pubkey): the site stops holding the account; never asks, and
+ *   resolves whether it held it or not.
+ *
+ * A signer is NIP-07's methods pinned to one account, which switching Din's
+ * account doesn't change. Its getPublicKey() is answered here, from the key
+ * it was made with, so it never asks, and still answers once the site has
+ * been disconnected; its other methods then reject with NotFoundError.
  *
  * Calls reject with a DOMException: NotFoundError when the site doesn't hold
  * the account (any more), NotAllowedError when the answer was no; or with a
@@ -111,15 +117,27 @@ function installNostr(bridge) {
     };
   };
 
+  /**
+   * A signer pinned to the account main answered with.
+   * @param {unknown} account
+   */
+  const pinned = (account) => {
+    if (typeof account !== 'string') throw new Error('Request failed');
+    return Object.freeze({ getPublicKey: async () => account, ...signerMethods(account) });
+  };
+
+  /** @param {unknown} pubkey */
+  const key = (pubkey) => (typeof pubkey === 'string' ? pubkey.toLowerCase() : pubkey);
+
   const nostr = Object.freeze({
     getPublicKey: () => call('getPublicKey'),
     ...signerMethods(),
-    requestPublicKey: () => call('requestPublicKey'),
+    connect: async () => pinned(await call('connect')),
     /** @param {string} pubkey */
-    getSigner: async (pubkey) => {
-      const account = await call('getSigner', { account: typeof pubkey === 'string' ? pubkey.toLowerCase() : pubkey });
-      if (typeof account !== 'string') throw new Error('Request failed');
-      return Object.freeze({ getPublicKey: async () => account, ...signerMethods(account) });
+    getSigner: async (pubkey) => pinned(await call('getSigner', { account: key(pubkey) })),
+    /** @param {string} pubkey */
+    disconnect: async (pubkey) => {
+      await call('disconnect', { account: key(pubkey) });
     },
   });
 

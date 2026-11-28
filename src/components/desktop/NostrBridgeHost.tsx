@@ -55,7 +55,7 @@ const notHeld = () => new SignerError('NotFoundError', 'This site isn’t signed
 const invalid = (message: string) => new SignerError('TypeError', message);
 
 /** window.nostr's own methods beyond NIP-07's (nostr-preload.cjs). */
-const IDENTITY_METHODS = new Set(['requestPublicKey', 'getSigner']);
+const IDENTITY_METHODS = new Set(['connect', 'getSigner', 'disconnect']);
 
 /** One signed-in account and its site grants. */
 interface AccountGrants {
@@ -140,9 +140,10 @@ async function readPsbt(params: Record<string, unknown>, account: string): Promi
  *
  * - window.nostr's own methods act as the account signed in to Din, as they
  *   always have. A client that holds its accounts itself asks for one with
- *   requestPublicKey() (the user picks which) and acts as it through
- *   getSigner(pubkey), which switching Din's account doesn't change. A site
- *   holds an account when that account's grant for it is connected.
+ *   connect() (the user picks which), acts as it through the signer that
+ *   gives it or getSigner(pubkey), which switching Din's account doesn't
+ *   change, and lets it go with disconnect(pubkey). A site holds an account
+ *   when that account's grant for it is connected.
  * - A website, in a tab or by its worker, has to be **connected** before it
  *   learns who the user is. Installed apps are connected by being installed,
  *   and Din's apps by holding the nostr permission.
@@ -285,8 +286,8 @@ export function NostrBridgeHost() {
   const head = queue.find((i) => i.attended);
 
   // Questions asked as the previous account are dropped on a switch, except
-  // those from a signer pinned to its own (getSigner) or a site asking for
-  // an account (requestPublicKey).
+  // those from a signer pinned to its own (connect or getSigner) or a site
+  // asking for an account (connect).
   const pubkey = user?.pubkey;
   const previousPubkey = useRef(pubkey);
   useEffect(() => {
@@ -393,7 +394,7 @@ export function NostrBridgeHost() {
     }
 
     /**
-     * Give a site an account (requestPublicKey): the user always picks which
+     * Give a site an account (connect): the user always picks which
      * of the signed-in accounts, and it resolves with the one they gave.
      */
     async function connectAnother(request: NostrBridgeRequest, name: string, tabKey: string): Promise<string> {
@@ -529,8 +530,21 @@ export function NostrBridgeHost() {
     async function handlePage(request: NostrBridgeRequest): Promise<unknown> {
       const { origin, method } = request;
       if (!isSignerMethod(method) && !IDENTITY_METHODS.has(method)) throw invalid(`Unsupported method: ${method}`);
-      if (latest.current.users.length === 0) throw new SignerError('NotAllowedError', 'Not signed in to Din');
       const params = (request.params ?? {}) as Record<string, unknown>;
+      const account = params.account;
+      if (account !== undefined && (typeof account !== 'string' || !/^[0-9a-f]{64}$/.test(account))) {
+        throw invalid('Invalid public key');
+      }
+
+      // The site lets an account go: never asked, and done whether it held it
+      // or not (signed out of Din, or disconnected already). A block stays.
+      if (method === 'disconnect') {
+        if (account === undefined) throw invalid('Invalid public key');
+        updateGrant(account, origin, (g) => (g?.status === 'connected' ? undefined : g));
+        return null;
+      }
+
+      if (latest.current.users.length === 0) throw new SignerError('NotAllowedError', 'Not signed in to Din');
       const tabKey = request.source === 'worker' ? `worker|${origin}` : `${request.wcId}|${origin}`;
       // A click in one of the site's pages lets it, and its workers, ask again.
       if (request.userActivated) {
@@ -539,17 +553,15 @@ export function NostrBridgeHost() {
       }
       const name = originLabel(origin);
 
-      if (method === 'requestPublicKey') return connectAnother(request, name, tabKey);
+      if (method === 'connect') return connectAnother(request, name, tabKey);
 
-      // Pinned to an account the site was given (getSigner), which switching
-      // Din's account doesn't change.
-      if (params.account !== undefined) {
-        const pinned = params.account;
-        if (typeof pinned !== 'string' || !/^[0-9a-f]{64}$/.test(pinned)) throw invalid('Invalid public key');
-        if (!holds(origin, pinned)) throw notHeld();
-        if (method === 'getSigner') return pinned;
+      // Pinned to an account the site was given (a signer from connect or
+      // getSigner), which switching Din's account doesn't change.
+      if (account !== undefined) {
+        if (!holds(origin, account)) throw notHeld();
+        if (method === 'getSigner') return account;
         if (!isSignerMethod(method)) throw invalid(`Unsupported method: ${method}`);
-        return decideAndFulfill(request, method, pinned, name, tabKey);
+        return decideAndFulfill(request, method, account, name, tabKey);
       }
       if (method === 'getSigner') throw invalid('Invalid public key');
       if (!isSignerMethod(method)) throw invalid(`Unsupported method: ${method}`);

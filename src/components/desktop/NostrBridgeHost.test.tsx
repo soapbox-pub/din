@@ -209,3 +209,51 @@ describe("the signer's permissions record", () => {
     expect(decide(probe!.grants[EVIL], 'nip44.decrypt')).toBe('ask');
   });
 });
+
+describe('window.nostr.disconnect', () => {
+  /** The site holds the account, or the user blocked it. */
+  function grantSite(status: 'connected' | 'blocked') {
+    const grants: SignerGrants = {
+      [EVIL]: { status, name: 'Notes', methods: {}, kinds: { '1': 'allow' }, createdAt: Date.now(), lastUsed: Date.now() },
+    };
+    localStorage.setItem(
+      appDataCacheKey(pubkey, SIGNER_GRANTS_KEY),
+      JSON.stringify({ value: grants, updatedAt: Math.floor(Date.now() / 1000) }),
+    );
+  }
+  const note = () => ({ kind: 1, content: 'hi', tags: [], created_at: Math.floor(Date.now() / 1000) });
+
+  it('lets the account go, unasked, and its signer with it', async () => {
+    grantSite('connected');
+    startDin();
+    expect((await fromSite('getSigner', { account: pubkey })).ok).toBe(true);
+
+    const gone = await fromSite('disconnect', { account: pubkey });
+    expect(gone.ok).toBe(true);
+    expect(await fromSite('getSigner', { account: pubkey })).toMatchObject({ ok: false, errorName: 'NotFoundError' });
+    expect(await fromSite('signEvent', { account: pubkey, event: note() })).toMatchObject({ ok: false, errorName: 'NotFoundError' });
+    // Forgotten where it's kept, as Settings' Disconnect does.
+    await waitFor(() => expect(probe!.grants[EVIL]).toBeUndefined(), { timeout: 5000 });
+  });
+
+  it('resolves for an account the site never held', async () => {
+    startDin();
+    const other = getPublicKey(generateSecretKey());
+    expect((await fromSite('disconnect', { account: other })).ok).toBe(true);
+    expect((await fromSite('disconnect', { account: pubkey })).ok).toBe(true);
+  });
+
+  it("doesn't lift the user's block", async () => {
+    grantSite('blocked');
+    startDin();
+    await waitFor(() => expect(probe!.grants[EVIL]?.status).toBe('blocked'));
+    expect((await fromSite('disconnect', { account: pubkey })).ok).toBe(true);
+    expect(probe!.grants[EVIL]?.status).toBe('blocked');
+  });
+
+  it('refuses a malformed key', async () => {
+    startDin();
+    expect(await fromSite('disconnect', { account: 'npub1nope' })).toMatchObject({ ok: false, errorName: 'TypeError' });
+    expect(await fromSite('disconnect', {})).toMatchObject({ ok: false, errorName: 'TypeError' });
+  });
+});
