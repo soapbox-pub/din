@@ -241,7 +241,10 @@ export function useAppData<T>(
   // instead of waiting for the encrypted relay round-trip.
   useEffect(() => {
     return subscribeValue(storageKey, (rec) => {
-      if (rec.updatedAt <= recordRef.current.updatedAt) return;
+      // A broadcast is a local write made just now, so a tie (two writes in
+      // one second, updatedAt being in seconds) goes to it; only the writer
+      // itself, which already has it, skips it.
+      if (rec === recordRef.current || rec.updatedAt < recordRef.current.updatedAt) return;
       const parsed = schema.safeParse(rec.value);
       if (!parsed.success) return;
       const adopted: AppDataRecord<T> = { value: parsed.data, updatedAt: rec.updatedAt };
