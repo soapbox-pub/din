@@ -588,6 +588,83 @@ function quote(s: string, max = 160): string {
   return JSON.stringify(cut);
 }
 
+/** What a person can press or fill in, in the page's markup: such an element has a ref whatever its role. */
+const CONTROL_SELECTOR =
+  'a[href],button,input,select,textarea,summary,label,[contenteditable=""],[contenteditable=true],' +
+  '[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=menuitem],[role=menuitemcheckbox],' +
+  '[role=menuitemradio],[role=option],[role=textbox],[role=searchbox],[role=combobox],[role=slider],[role=spinbutton],[role=treeitem]';
+
+/**
+ * The elements a page made clickable without saying so (a <div> with a
+ * click handler, no role and no tabindex, as many sites' tabs and cards
+ * are): the outermost element under a pointer cursor, or one with an
+ * onclick attribute or a tabindex, that isn't a control and holds none.
+ * The accessibility tree shows them as text, so they'd have no ref.
+ */
+const CLICKABLE_FUNCTION = `function (control, max) {
+  const out = [];
+  const labels = [];
+  const all = document.body ? document.body.querySelectorAll('*') : [];
+  for (const el of all) {
+    if (out.length >= max) break;
+    if (el.closest(control)) continue;
+    const style = getComputedStyle(el);
+    const parent = el.parentElement;
+    const pointer = style.cursor === 'pointer' && (!parent || getComputedStyle(parent).cursor !== 'pointer');
+    const tabbable = el.hasAttribute('tabindex') && el.tabIndex >= 0;
+    if (!pointer && !tabbable && !el.hasAttribute('onclick')) continue;
+    if (style.visibility === 'hidden' || el.querySelector(control)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    out.push(el);
+    labels.push(String(el.getAttribute('aria-label') || el.innerText || el.title || '').replace(/\\s+/g, ' ').trim().slice(0, 160));
+  }
+  return { elements: out, labels };
+}`;
+
+/** Those elements' backend node ids, each with its text for a label. */
+async function clickables(dbg: Electron.Debugger): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
+  try {
+    const doc = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.evaluate', { expression: 'document' });
+    if (!doc.result.objectId) return found;
+    const result = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId: doc.result.objectId,
+      functionDeclaration: CLICKABLE_FUNCTION,
+      arguments: [{ value: CONTROL_SELECTOR }, { value: 300 }],
+    });
+    const holder = result.result.objectId;
+    if (!holder) return found;
+    const labels = await send<{ result: { value?: string[] } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId: holder,
+      functionDeclaration: 'function () { return this.labels; }',
+      returnByValue: true,
+    });
+    const elements = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId: holder,
+      functionDeclaration: 'function () { return this.elements; }',
+    });
+    if (!elements.result.objectId) return found;
+    const { result: props } = await send<{ result: { name: string; value?: { objectId?: string } }[] }>(dbg, 'Runtime.getProperties', {
+      objectId: elements.result.objectId,
+      ownProperties: true,
+    });
+    const texts = labels.result.value ?? [];
+    await Promise.all(
+      props.map(async (p) => {
+        const objectId = p.value?.objectId;
+        if (!/^\d+$/.test(p.name) || !objectId) return;
+        const { node } = await send<{ node: { backendNodeId: number } }>(dbg, 'DOM.describeNode', { objectId });
+        found.set(node.backendNodeId, texts[Number(p.name)] ?? '');
+      }),
+    );
+    await send(dbg, 'Runtime.releaseObject', { objectId: holder }).catch(() => {});
+  } catch {
+    /* a page mid-navigation: its controls with roles still have refs */
+  }
+  return found;
+}
+
 async function snapshot(id: unknown, options: unknown): Promise<{ page: AgentPageInfo; text: string; truncated: boolean }> {
   const page = pageOf(id);
   const o = (options ?? {}) as Record<string, unknown>;
@@ -595,6 +672,7 @@ async function snapshot(id: unknown, options: unknown): Promise<{ page: AgentPag
   const maxChars = typeof o.maxChars === 'number' && o.maxChars > 1000 ? Math.min(o.maxChars, 400_000) : 60_000;
   const dbg = await cdp(page);
   await send(dbg, 'DOM.getDocument', { depth: 0 });
+  const clickable = await clickables(dbg);
   const { nodes } = await send<{ nodes: AXNode[] }>(dbg, 'Accessibility.getFullAXTree');
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
   const root = nodes.find((n) => !n.parentId) ?? nodes[0];
@@ -618,6 +696,15 @@ async function snapshot(id: unknown, options: unknown): Promise<{ page: AgentPag
     const children = () => {
       for (const child of node.childIds ?? []) walk(byId.get(child), depth, parentName);
     };
+    const ownLabel = typeof node.backendDOMNodeId === 'number' && !INTERACTIVE.has(role) ? clickable.get(node.backendDOMNodeId) : undefined;
+    if (ownLabel !== undefined) {
+      // Clickable with no control role: it gets a ref all the same.
+      const label = text(node.name) || ownLabel;
+      const shown = node.ignored || PASSTHROUGH.has(role) || role === 'StaticText' ? 'clickable' : `${role} (clickable)`;
+      push(`${'  '.repeat(depth)}- ${shown}${label ? ` ${quote(label)}` : ''} [ref=${node.backendDOMNodeId}]`);
+      for (const child of node.childIds ?? []) walk(byId.get(child), depth + 1, label || parentName);
+      return;
+    }
     if (node.ignored || SKIPPED.has(role)) {
       if (!SKIPPED.has(role)) children();
       return;
@@ -871,11 +958,85 @@ async function clickAt(dbg: Electron.Debugger, x: number, y: number, options: { 
   }
 }
 
+/**
+ * The shown elements whose text (or aria-label, or value) is this, or else
+ * holds it: the innermost of each, in page order.
+ */
+const BY_TEXT_FUNCTION = `function (want) {
+  const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const w = norm(want);
+  const exact = [];
+  const partial = [];
+  const all = document.body ? document.body.querySelectorAll('*') : [];
+  for (const el of all) {
+    if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD)$/.test(el.tagName)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || getComputedStyle(el).visibility === 'hidden') continue;
+    const t = norm(el.getAttribute('aria-label') || el.innerText || el.value);
+    if (t === w) exact.push(el);
+    else if (t.includes(w)) partial.push(el);
+  }
+  const innermost = (list) => list.filter((el) => !list.some((o) => o !== el && el.contains(o)));
+  return exact.length ? innermost(exact) : innermost(partial);
+}`;
+
+/** The element to click that says this: the nth (from 1) when more than one does. */
+async function findByText(dbg: Electron.Debugger, want: string, nth: number | undefined): Promise<number> {
+  const doc = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.evaluate', { expression: 'document' });
+  if (!doc.result.objectId) throw new Error('The page isn’t ready: din web wait, then try again');
+  const list = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.callFunctionOn', {
+    objectId: doc.result.objectId,
+    functionDeclaration: BY_TEXT_FUNCTION,
+    arguments: [{ value: want }],
+  });
+  const listId = list.result.objectId;
+  if (!listId) throw new Error(`Nothing shown on the page says “${want}”`);
+  try {
+    const count = await send<{ result: { value?: number } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId: listId,
+      functionDeclaration: 'function () { return this.length; }',
+      returnByValue: true,
+    });
+    const n = count.result.value ?? 0;
+    if (n === 0) throw new Error(`Nothing shown on the page says “${want}”`);
+    if (nth === undefined && n > 1) throw new Error(`${n} things on the page say “${want}”: --nth 1 to ${n} picks one (in page order), or click its ref from din web snapshot`);
+    const index = (nth ?? 1) - 1;
+    if (index < 0 || index >= n) throw new Error(`Only ${n} thing${n === 1 ? '' : 's'} on the page say${n === 1 ? 's' : ''} “${want}”`);
+    const el = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId: listId,
+      functionDeclaration: 'function (i) { return this[i]; }',
+      arguments: [{ value: index }],
+    });
+    if (!el.result.objectId) throw new Error(`Nothing shown on the page says “${want}”`);
+    const { node } = await send<{ node: { backendNodeId: number } }>(dbg, 'DOM.describeNode', { objectId: el.result.objectId });
+    return node.backendNodeId;
+  } finally {
+    await send(dbg, 'Runtime.releaseObject', { objectId: listId }).catch(() => {});
+  }
+}
+
+/** What's at a point of the page, in its CSS pixels (a screenshot's). */
+async function atPoint(dbg: Electron.Debugger, page: Page, x: number, y: number): Promise<Target> {
+  const { width, height } = page.size;
+  if (!(x >= 0 && y >= 0 && x < width && y < height)) throw new Error(`That point isn’t on the page, which is ${width}×${height}`);
+  await send(dbg, 'DOM.getDocument', { depth: 0 });
+  const { backendNodeId } = await send<{ backendNodeId: number }>(dbg, 'DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y) });
+  const { objectId } = await resolve(dbg, backendNodeId);
+  return { objectId, x, y };
+}
+
 async function click(id: unknown, ref: unknown, options: unknown): Promise<AgentPageInfo> {
   const page = pageOf(id);
   const o = (options ?? {}) as Record<string, unknown>;
   const dbg = await cdp(page);
-  const target = await locate(dbg, ref);
+  const want = typeof o.text === 'string' && o.text.trim() ? o.text : null;
+  const at = typeof o.x === 'number' && typeof o.y === 'number' ? { x: o.x, y: o.y } : null;
+  if ([ref !== undefined && ref !== null && ref !== '', want !== null, at !== null].filter(Boolean).length !== 1) {
+    throw new Error('Say what to click: a ref from din web snapshot, --text, or --at');
+  }
+  const target = at
+    ? await atPoint(dbg, page, at.x, at.y)
+    : await locate(dbg, want !== null ? await findByText(dbg, want, typeof o.nth === 'number' ? o.nth : undefined) : ref);
   const f = await facts(dbg, target.objectId);
   if (paysForSomething(f)) guard(page, `Pressing “${f.label || 'this'}” would pay for something: that’s for you to do`);
   await clickAt(dbg, target.x, target.y, { button: typeof o.button === 'string' ? o.button : undefined, count: o.double === true ? 2 : 1 });

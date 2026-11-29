@@ -290,6 +290,7 @@ din web open https://example.com --profile you   # prints its number
 din web snapshot                    # its accessibility tree; controls have [ref=N]
 din web type 214 "SFO"              # replacing what's in the field
 din web click 230
+din web click --text "Capability Requests"   # what has no ref; --at x,y for a point
 din web select 301 Economy
 din web press Enter
 din web wait --text "Results"
@@ -302,8 +303,11 @@ Each page is a hidden window's contents rendered offscreen: no `<webview>`,
 no window, nothing in the Dock, nothing for the compositor. Main drives it
 over its own DevTools protocol connection: `snapshot` reads the
 accessibility tree, and an interactive element's ref is its DOM node's
-backend id, which lasts as long as the node; clicks, typing and keys are
-input events, as a person's are. A command acts on `--page`, else on the
+backend id, which lasts as long as the node. What a page made clickable
+without a control role (the outermost element under a pointer cursor, or
+with an onclick or a tabindex, that isn't a control and holds none) gets a
+ref too, shown as `clickable`, and `click --text` and `click --at x,y` reach
+what has none. Clicks, typing and keys are input events, as a person's are. A command acts on `--page`, else on the
 page the conversation that ran it (`ctx.session`) used last.
 
 A page is in a profile: `you` is the Web Browser's session (its sign-ins and

@@ -90,7 +90,12 @@ export interface AgentBrowserBridge {
   snapshot(id: string, options?: { interactive?: boolean; maxChars?: number }): Promise<AgentSnapshot>;
   text(id: string, options?: { from?: number; maxChars?: number }): Promise<{ page: AgentPage; text: string; total: number }>;
   screenshot(id: string, file?: string): Promise<{ path: string; width: number; height: number }>;
-  click(id: string, ref: string, options?: { button?: string; double?: boolean }): Promise<AgentPage | HandedOff>;
+  /** By ref, or by `text` (the `nth` when several say it), or at the point `x`,`y`: exactly one. */
+  click(
+    id: string,
+    ref: string | undefined,
+    options?: { button?: string; double?: boolean; text?: string; nth?: number; x?: number; y?: number },
+  ): Promise<AgentPage | HandedOff>;
   type(id: string, ref: string, text: string, options?: { append?: boolean; submit?: boolean }): Promise<AgentPage | HandedOff>;
   select(id: string, ref: string, options: string[]): Promise<{ page: AgentPage; selected: string[] }>;
   press(id: string, key: string): Promise<AgentPage | HandedOff>;

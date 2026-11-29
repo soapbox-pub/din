@@ -42,6 +42,12 @@ again before using more refs ("no element [ref=N]" means take a new one).
 - A cookie banner or a modal covers the page: dismiss it first (its Accept
   or Close is in the snapshot).
 - A custom dropdown (not a `<select>`): click it, snapshot, click the option.
+- Something a site made clickable without making it a control (a tab or a
+  card that's a plain `<div>`) shows as `clickable "…" [ref=N]`. When what
+  you want to press has no ref at all, `din web click --text "Capability
+  Requests"` clicks what says it (`--nth 2` when several do), and
+  `din web click --at 448,438` clicks a point of `din web screenshot`.
+  Don't hand the page over just to press something.
 - Dates on a calendar widget: type them where there's a field; otherwise
   click through the months.
 - Results load slowly: `din web wait --text "…"` rather than snapshotting

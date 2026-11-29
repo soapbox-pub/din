@@ -155,14 +155,31 @@ export const webArea: Area = {
       const shot = await call(bridge().screenshot(page.id, where));
       return { data: shot, text: `${shot.path} (${shot.width}×${shot.height})` };
     }),
-    command('web', 'click', 'Click an element (stops and hands the page to the user instead if it would pay for something)', [
-      REF,
+    command('web', 'click', 'Click an element by its ref, by what it says (--text), or at a point of a screenshot (--at) (stops and hands the page to the user instead if it would pay for something)', [
+      { ...REF, optional: true },
+      { name: 'text', type: 'string', optional: true, help: 'Click what says this, for what has no ref (exactly, else what holds it)' },
+      { name: 'nth', type: 'integer', optional: true, min: 1, help: 'With --text, when several things say it: which, in page order' },
+      { name: 'at', type: 'string', optional: true, help: 'Click this point, x,y in din web screenshot’s pixels' },
       PAGE,
       { name: 'double', type: 'boolean', optional: true, help: 'Double-click' },
       { name: 'button', type: 'string', optional: true, choices: ['left', 'right', 'middle'], help: 'Which button (default left)' },
     ], async (args, ctx) => {
+      const ref = args.optString('ref');
+      const text = args.optString('text');
+      const at = args.optString('at');
+      if ([ref, text, at].filter((v) => v !== undefined).length !== 1) {
+        throw new CommandError('Say what to click: a ref from din web snapshot, --text "what it says", or --at x,y', 'usage');
+      }
+      let point: { x: number; y: number } | undefined;
+      if (at !== undefined) {
+        const m = /^\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*$/.exec(at);
+        if (!m) throw new CommandError('--at takes x,y in the screenshot’s pixels, like --at 448,438', 'usage');
+        point = { x: Number(m[1]), y: Number(m[2]) };
+      }
       const page = await target(ctx, args.optString('page'));
-      const result = await call(bridge().click(page.id, args.string('ref'), { double: args.optBool('double'), button: args.optString('button') }));
+      const result = await call(
+        bridge().click(page.id, ref, { double: args.optBool('double'), button: args.optString('button'), text, nth: args.optNumber('nth'), ...point }),
+      );
       return acted(ctx, page, result, 'Clicked');
     }),
     command('web', 'type', 'Type into a field, replacing what’s in it (card numbers are the user’s to type: it hands the page to them)', [
