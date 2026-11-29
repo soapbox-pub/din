@@ -4102,7 +4102,11 @@ function watchShellHotkeys(): void {
   });
   if (!connection) return;
   connection.on('error', (err) => console.warn('[hotkeys] din-shell:', err.message));
-  createInterface({ input: connection }).on('line', (line) => {
+  const lines = createInterface({ input: connection });
+  // readline passes its input's errors on as its own, which uncaught would
+  // stop main behind Electron's error box: the handler above says why.
+  lines.on('error', () => {});
+  lines.on('line', (line) => {
     if (line === 'screenshot-area') sendToShell('shortcut', { action: 'screenshot-area' });
     else if (line === 'mic-mute') pushInputOsd(audioToggleInputMute());
     else if (line === 'display-switch') switchAirPlayMode();

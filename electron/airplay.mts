@@ -175,7 +175,10 @@ function request(body: object, timeout = REQUEST_TIMEOUT_MS): Promise<DeckmonRes
       reject(error);
     });
     socket.once('connect', () => socket.write(`${JSON.stringify(body)}\n`));
-    createInterface({ input: socket }).once('line', (line) => {
+    const lines = createInterface({ input: socket });
+    // readline passes its input's errors on as its own: the socket's handler says why.
+    lines.on('error', () => {});
+    lines.once('line', (line) => {
       clearTimeout(timer);
       socket.end();
       try {
@@ -417,7 +420,11 @@ export function registerAirPlayHandlers(options: {
   const watch = () => {
     const socket = net.createConnection(socketPath());
     socket.once('connect', () => socket.write('{"cmd":"watch"}\n'));
-    createInterface({ input: socket }).on('line', (line) => {
+    const lines = createInterface({ input: socket });
+    // readline passes its input's errors on as its own, which uncaught would
+    // stop main behind Electron's error box: the socket's handler says why.
+    lines.on('error', () => {});
+    lines.on('line', (line) => {
       let event: { event?: string; session?: DeckmonSession };
       try {
         event = JSON.parse(line) as typeof event;
