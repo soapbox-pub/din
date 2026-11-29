@@ -382,6 +382,19 @@ protocol.registerSchemesAsPrivileged([
 // DIN_GPU_BLOCKLIST=1 keeps Chromium's blocklist.
 if (process.env.DIN_GPU_BLOCKLIST !== '1') app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
+// With ANGLE on Vulkan (DinOS on AMD), a 10-bit video (AV1 Main 10, VP9
+// profile 2, HEVC Main 10) never showed a frame: VA-API decodes it into P010
+// buffers, which Chromium hands straight to ANGLE, and ANGLE's Vulkan backend
+// imports only NV12 ("Unknown dma_buf format 808530000"). Every frame failed,
+// sixty times a second, and the page flashed so fast a screenshot couldn't
+// catch it (umbrel.com's console-wide.webm). Without zero-copy, the GPU
+// still decodes, and Chromium's VaapiImageProcessor converts each frame on
+// the GPU into a buffer ANGLE takes, 8-bit video included, which played as
+// before. ANGLE on OpenGL imports P010 itself, so it keeps zero-copy.
+if (app.commandLine.getSwitchValue('use-angle') === 'vulkan') {
+  app.commandLine.appendSwitch('disable-features', 'AcceleratedVideoDecodeLinuxZeroCopyGL');
+}
+
 // Where Din is the desktop, cameras come from PipeWire (camera-portal.mts).
 // That goes through the session bus: without one, Chromium would wait on it
 // forever, and enumerateDevices with it, microphones included.
