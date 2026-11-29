@@ -3,16 +3,14 @@ import { appLink } from '@/shared/launch';
 
 /**
  * The windows Servers opens beside its own, by their `window` launch param:
- * a new server, a server's compose file, and a server's settings (`server`,
- * its id). They tell the main window what came of them over a
+ * a new server, and a server's compose file (`server`, its name). They tell the main window what came of them over a
  * BroadcastChannel.
  */
-export type ServerWindow = { window: 'new' } | { window: 'compose'; server: string } | { window: 'settings'; server: string };
+export type ServerWindow = { window: 'new' } | { window: 'compose'; server: string };
 
 const SIZES: Record<ServerWindow['window'], { width: number; height: number }> = {
   new: { width: 640, height: 720 },
   compose: { width: 760, height: 720 },
-  settings: { width: 560, height: 600 },
 };
 
 export function openServerWindow(kind: ServerWindow): void {

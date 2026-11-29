@@ -916,37 +916,46 @@ optional feature.
 
 The Servers app (`src/apps/servers/`, `din servers`) runs services that keep
 going on this computer, a media server, a photo library, a relay, a game
-server, so a Din computer left on is a server too. Each is a compose project
-in a folder of `~/Servers`: its `compose.yaml` (one container or several,
-from images or built from a `Containerfile` beside it), `.env` for its
-secrets, `data/` for what its containers keep, and `server.json`, Din's
-description of it: its name, its way in (a service and the port it serves
-on, a web page or not), whether it starts with the computer, and whether
-other devices on the network can reach it. A server can be made from one
-image (Din writes its compose file), a compose file, or by describing it to
-the Assistant, which writes the folder and starts it (the `servers` skill).
+server, so a Din computer left on is a server too. A server is a folder of
+`~/Servers` with a compose file in it, and nothing of Din's: a plain
+[Compose](https://compose-spec.io) project, its `compose.yaml` (one
+container or several, from images or built from a `Containerfile` beside
+it), `.env` for its secrets, and what its containers keep (`data/`, by
+convention). The folder's name is the server's name, spaces and capitals
+and all, and its compose project is named from it as Docker Compose names
+one (lowercased, letters, digits, `-` and `_`), unless compose.yaml's
+`name` says otherwise, so `docker compose` run in the folder works on the
+same containers, and the folder runs anywhere Compose does. The ports it
+publishes are how it's reached; whether one is a web page is asked of it
+while it runs. A server can be made from one image (Din writes its compose
+file, publishing its port on a free one from 8100), a compose file, or by
+describing it to the Assistant, which writes the folder and starts it (the
+`servers` skill).
 
 They run as the user with rootless Podman, under the user's systemd
 (`electron/servers.mts`, the `servers` permission): docker-compose talks to
 Podman's API on a socket of Din's (`din-podman.socket`, started by systemd
 when something connects), and each server is a unit,
-`din-server-<id>.service`, that brings its project up and takes it down,
-enabled when it starts with the computer. DinOS lingers the user, so the
-user's systemd runs from boot to shutdown and servers go on with Din closed,
-restarting, or nobody signed in; Servers asks `loginctl enable-linger`
-elsewhere. Din writes `.din/override.yaml` beside the compose file each time
-a server starts, which publishes every port it publishes on 127.0.0.1 only,
-whatever the file says, and its way in too if the file doesn't publish it
-(on a port Din picks from 8100 up); the way in goes on `0.0.0.0`, through
-the firewall, only once the user puts the server on the network. Before a
-server starts, its compose file is read as docker-compose reads it, and what
-a server doesn't get unasked (a privileged container, added capabilities,
-the host's network or processes, devices, a folder outside its own) waits
-for the user's approval, kept in `~/.local/state/din/servers`, not the
-server's folder, and asked again when it changes. That guards against a
+`din-server-<project>.service`, that brings its project up and takes it
+down; it starts with the computer when the unit is enabled, which is the
+setting. DinOS lingers the user, so the user's systemd runs from boot to
+shutdown and servers go on with Din closed, restarting, or nobody signed in;
+Servers asks `loginctl enable-linger` elsewhere. What's this computer's to
+decide is in Din's state, `~/.local/state/din/servers`, never the server's
+folder: whether other devices may reach it, what's been allowed of its
+compose file, and the firewall ports Din opened for it. Each start writes an
+override there, merged after compose.yaml, that publishes every port on
+127.0.0.1 whatever the file says, or on every address, and through the
+firewall, once the user puts the server on the network. Before a server
+starts, its compose file is read as docker-compose reads it, and what a
+server doesn't get unasked (a privileged container, added capabilities, the
+host's network or processes, devices, a folder outside its own) waits for
+the user's approval, asked again when it changes. That guards against a
 mistake in a compose file, not the user's own account, which can run Podman
-however it likes. A laptop keeps them running with its lid closed as
-Settings → Battery & Power says (`din power lid`).
+however it likes. Renaming a server renames its folder; one with named
+volumes keeps its project's name by giving it in compose.yaml first. A
+laptop keeps servers running with its lid closed as Settings → Battery &
+Power says (`din power lid`).
 
 The programs are the Linux containers optional feature's: Podman, and
 docker-compose, which DinOS passes as `DIN_PODMAN` and `DIN_DOCKER_COMPOSE`;

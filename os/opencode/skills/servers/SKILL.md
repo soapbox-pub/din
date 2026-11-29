@@ -1,6 +1,6 @@
 ---
 name: servers
-description: Run services that keep running on this computer (a media server, photo library, Nextcloud, a Nostr relay, a game server, a website, a bot) as servers in Din's Servers app, with `din servers`. Each is a compose project in ~/Servers run by rootless Podman that starts with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers.
+description: Run services that keep running on this computer (a media server, photo library, Nextcloud, a Nostr relay, a game server, a website, a bot) as servers in Din's Servers app, with `din servers`. Each is a folder in ~/Servers with a compose file, run by rootless Podman that starts with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers.
 ---
 
 # Servers
@@ -10,20 +10,26 @@ closed and start when the computer does. `din servers` does everything it
 does: `din help servers` lists the commands, `din help servers <command>`
 gives a command's arguments.
 
-A **server** is a folder in `~/Servers/<id>/`, a compose project named by
-the folder:
+A **server** is a folder in `~/Servers/`, a plain Compose project with
+nothing of Din's in it. The folder's name is the server's name (`Nostr
+Relay` is fine), and its compose project is named from it as Docker Compose
+names one (`nostrrelay`), unless compose.yaml's top-level `name:` says
+otherwise:
 
 | File | What it is |
 |---|---|
-| `compose.yaml` | What runs: one container or several (an app and its database), from images, or built from a `Containerfile` in the folder |
+| `compose.yaml` | What runs: one container or several (an app and its database), from images, or built from a `Containerfile` in the folder. Its `ports:` are how it's reached |
 | `.env` | Its secrets and settings, read by compose (`${DB_PASSWORD}`); mode 600 |
 | `data/` | Where its containers keep what they store: bind mounts, `./data/<name>:/path` |
-| `server.json` | Din's: its name, description, way in, whether it starts with the computer, its network. Change it with `din servers set`, not by hand |
-| `.din/` | Din's, written each time it starts. Don't edit |
+
+Whether it starts with the computer, whether other devices can reach it and
+what's been approved are this computer's, kept by Din: change them with
+`din servers set`, never by adding files to the folder.
 
 Podman runs it rootless as the user, under the user's systemd
-(`din-server-<id>.service`), so `podman ps`, `podman logs` and
-`journalctl --user -u din-server-<id>` work as usual. `docker` is Podman.
+(`din-server-<project>.service`), so `podman ps`, `podman logs`,
+`journalctl --user -u din-server-<project>` and `docker compose ps` in its
+folder work as usual. `docker` is Podman.
 
 ## Making one
 
@@ -40,13 +46,13 @@ mkdir -p ~/Servers/immich/data && cd ~/Servers/immich
 # write compose.yaml (below)
 din servers secret immich DB_PASSWORD       # a random value in .env, unless it has one
 din servers start immich                    # checks it, writes its unit, starts it
-din servers set immich entry immich-server:2283
-din servers show immich                     # state, containers, way in, errors
+din servers show immich                     # state, ports, containers, errors
 ```
 
 A folder in `~/Servers` with a `compose.yaml` is a server already; `din
-servers create … --compose file.yaml` copies a file into a new one. The
-folder's name is its id: lowercase letters, digits and dashes.
+servers create … --compose file.yaml` copies a file into a new one. Name
+servers by what they are (`Immich`, `Home Assistant`); quote names with
+spaces in commands.
 
 ### Writing compose.yaml
 
@@ -63,9 +69,9 @@ these rules:
 - **Secrets from `.env`** (`${DB_PASSWORD}`), made with `din servers
   secret`, never written into compose.yaml or told to the user in chat
   unless they ask.
-- **Ports**: publish the way in (`"8080:80"`); Din keeps every published
-  port on 127.0.0.1 whatever you write. Other devices reach only the way
-  in, and only after `din servers set <id> network lan`. Ports under 1024
+- **Ports**: publish what people use (`"8080:80"`), and only that; Din keeps every published
+  port on 127.0.0.1 whatever you write. Other devices reach them only
+  after `din servers set <id> network lan`. Ports under 1024
   on this computer need root: use 8080, not 80, on the left. Services talk
   to each other by service name on their project's own network; don't
   publish a database.
@@ -99,7 +105,8 @@ din servers stats <id>
 din servers stop|start|restart <id>
 din servers update <id>          # pull images again, rebuild, recreate what changed
 din servers set <id> autostart off
-din servers open <id>            # its page in the Web Browser
+din servers open <id>            # its first web page in the Web Browser (--port for another)
+din servers set <id> name "New"  # renames its folder; brought up again if running
 din servers remove <id>          # asks on screen; containers and volumes go, the folder to the Trash
 ```
 
@@ -110,17 +117,19 @@ unhealthy), `failed` (`show` and `logs` say why), `stopped`.
 After changing compose.yaml, `din servers restart <id>` (or `update` for new
 images). Edit `.env` and restart for new settings.
 
-## Its way in
+## Reaching it
 
-`server.json`'s entry is the service and container port people use:
-`din servers set <id> entry web:8080`, `entry web:8080/admin` to open a
-page, `web off` for something that isn't a web page (a game server, a TCP
-relay). Its address is in `din servers show`: `http://localhost:<port>/`.
-If compose.yaml doesn't publish that port, Din picks one from 8100 up.
+Its ports are what compose.yaml publishes; `din servers show` lists each
+with its address (`http://localhost:8080/`) and whether it answers as a web
+page. Pick host ports from 8100 up that nothing else uses.
+
+Renaming a server changes its compose project's name, and named volumes are
+named after that: give compose.yaml a top-level `name:` (its current
+project name, from `show`) before renaming one that has them.
 
 Other devices: `din servers set <id> network lan` asks the user on screen,
-then publishes the way in on every address and lets it through the
-firewall; its address on the network is in `show`. For the internet, use a
+then publishes its ports on every address and lets them through the
+firewall; their addresses on the network are in `show`. For the internet, use a
 tunnel the user chooses (Cloudflare Tunnel, Tor, WireGuard to a VPS), run as
 another service in the same compose file pointed at the app's service by
 name, so nothing needs opening at all; ask before exposing anything

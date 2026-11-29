@@ -29,7 +29,7 @@ export function ComposeWindow({ server }: { server: ServerInfo }) {
 
   return (
     <FormWindow
-      title={`${server.config.name}: compose.yaml`}
+      title={`${server.id}: compose.yaml`}
       description={isUp(server) ? 'Saving it brings the server up again with what changed.' : 'It’s used the next time the server starts.'}
       className="flex-1"
       footer={

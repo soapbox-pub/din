@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, Box, Copy, FolderOpen, Loader2, Play, ShieldAlert } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
-import type { ServerContainer, ServerInfo, ServerNetwork, ServerStats } from '@/lib/servers';
-import { cleanServersError, serverStateLabel } from '@/lib/servers';
+import type { ServerContainer, ServerInfo, ServerNetwork, ServerPort, ServerStats } from '@/lib/servers';
+import { cleanServersError, serverStateLabel, webPort } from '@/lib/servers';
 import { cn } from '@/lib/utils';
 import { PillButton, SegmentedControl, ToolButton } from '@/shared/appChrome';
 import { toast } from '@/shared/toast';
@@ -26,7 +26,7 @@ function copy(text: string) {
   void navigator.clipboard.writeText(text).then(() => toast(`Copied ${text}`));
 }
 
-/** A server: what it's doing, its way in, its containers, its logs and where it's kept. */
+/** A server: what it's doing, its ports, its containers, its logs and where it's kept. */
 export function Overview({
   server,
   working,
@@ -42,7 +42,7 @@ export function Overview({
 }) {
   const up = isUp(server);
   const { data: stats } = useServerStats(server.id, up);
-  const { config } = server;
+  const web = webPort(server);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -52,18 +52,17 @@ export function Overview({
             <Box className="size-8 text-ink-accent" strokeWidth={1.5} aria-hidden />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="truncate font-[family-name:var(--font-title)] text-2xl font-semibold tracking-tight">{config.name}</h2>
+            <h2 className="truncate font-[family-name:var(--font-title)] text-2xl font-semibold tracking-tight">{server.id}</h2>
             <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <StateDot server={server} />
               {serverStateLabel(server)}
-              {config.description && <span className="truncate"> · {config.description}</span>}
             </p>
           </div>
           {up ? (
-            server.url && (
+            web && (
               <PillButton variant="primary" onClick={() => onAction('open')}>
                 <ArrowUpRight aria-hidden />
-                {config.entry?.web === false ? 'Copy Address' : 'Open'}
+                Open
               </PillButton>
             )
           ) : needsApproval(server) ? (
@@ -103,17 +102,22 @@ export function Overview({
           </div>
         )}
 
-        <Section title="Way In">
-          <div className="space-y-3 rounded-xl bg-card p-4 clay">
-            {server.url ? (
+        <Section title="Ports">
+          <div className="overflow-hidden rounded-xl bg-card clay">
+            {server.ports.length === 0 ? (
+              <p className="px-4 py-3 text-sm text-muted-foreground">Its compose file publishes no ports, so nothing outside its containers can reach it.</p>
+            ) : (
               <>
-                <Address label="On this computer" url={server.url} web={config.entry?.web !== false} live={up} />
-                {server.lanUrl && <Address label="On your network" url={server.lanUrl} web={config.entry?.web !== false} live={up} />}
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <span className="text-sm text-muted-foreground">Who can reach it</span>
+                <div className="divide-y divide-border/60">
+                  {server.ports.map((p) => (
+                    <PortRow key={`${p.service}:${p.containerPort}/${p.protocol}`} port={p} lan={server.network === 'lan'} />
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 border-t border-border/60 px-4 py-3">
+                  <span className="min-w-0 flex-1 text-sm text-muted-foreground">Who can reach them</span>
                   <SegmentedControl
-                    label="Who can reach it"
-                    value={config.network}
+                    label="Who can reach them"
+                    value={server.network}
                     disabled={working}
                     onValueChange={onNetwork}
                     options={[
@@ -123,14 +127,6 @@ export function Overview({
                   />
                 </div>
               </>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                It has no way in yet: choose the service and port people use in{' '}
-                <button type="button" className="font-medium text-ink-accent underline-offset-2 hover:underline" onClick={() => onAction('settings')}>
-                  Settings
-                </button>
-                .
-              </p>
             )}
           </div>
         </Section>
@@ -156,7 +152,7 @@ export function Overview({
                 Start when the computer starts
                 <span className="block text-xs text-muted-foreground">It runs with nobody signed in, and with Din closed.</span>
               </span>
-              <Switch checked={config.autostart} disabled={working} onCheckedChange={onAutostart} />
+              <Switch checked={server.autostart} disabled={working} onCheckedChange={onAutostart} />
             </label>
             <div className="flex items-center gap-3 px-4 py-3">
               <span className="min-w-0 flex-1 text-sm">
@@ -174,18 +170,25 @@ export function Overview({
   );
 }
 
-function Address({ label, url, web, live }: { label: string; url: string; web: boolean; live: boolean }) {
+/** A port compose.yaml publishes: where it is here (and on the network), and Open for a web page. */
+function PortRow({ port, lan }: { port: ServerPort; lan: boolean }) {
+  const kind = port.web === true ? 'Web page' : port.protocol === 'udp' ? 'UDP' : port.web === false ? 'TCP' : 'Not running';
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 px-4 py-3">
       <div className="min-w-0 flex-1">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="truncate font-mono text-sm">{url}</p>
+        <p className="truncate font-mono text-sm">{port.url ?? `Port ${port.containerPort}, published when it runs`}</p>
+        <p className="truncate text-xs text-muted-foreground">
+          {kind} · {port.service}:{port.containerPort}
+          {lan && port.lanUrl && <> · {port.lanUrl} on your network</>}
+        </p>
       </div>
-      <ToolButton label={`Copy ${url}`} size="sm" onClick={() => copy(url)}>
-        <Copy className="size-4" strokeWidth={1.75} />
-      </ToolButton>
-      {web && (
-        <ToolButton label={`Open ${url}`} size="sm" disabled={!live} onClick={() => void window.open(url)}>
+      {port.url && (
+        <ToolButton label={`Copy ${port.url}`} size="sm" onClick={() => copy(port.url!)}>
+          <Copy className="size-4" strokeWidth={1.75} />
+        </ToolButton>
+      )}
+      {port.web && port.url && (
+        <ToolButton label={`Open ${port.url}`} size="sm" onClick={() => void window.open(port.url!)}>
           <ArrowUpRight className="size-4.5" strokeWidth={1.75} />
         </ToolButton>
       )}

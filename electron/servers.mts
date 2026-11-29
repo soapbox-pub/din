@@ -2,19 +2,24 @@
 // din.system.servers for the Servers app): services that keep running on
 // this computer. Types are src/lib/servers.ts.
 //
-// A server is a compose project in a folder of ~/Servers, named by the
-// folder: its compose.yaml, its .env, its data/, and server.json, Din's
-// description of it (its name, its way in, whether it starts with the
-// computer and who can reach it). Din adds .din/override.yaml, which pins
-// every port it publishes to 127.0.0.1 (its way in to 0.0.0.0 while it's on
-// the network) whatever compose.yaml says, and publishes its way in if
-// compose.yaml doesn't.
+// A server is a folder of ~/Servers with a compose file in it, and nothing
+// else of Din's: the folder's name is its name, and its compose project's
+// name is what Docker Compose makes of it (or compose.yaml's own `name`), so
+// `docker compose` run in the folder works on the same containers. What it
+// publishes in `ports:` is how it's reached; whether a port answers HTTP is
+// asked of it. Din keeps what's this computer's to decide in its own state
+// (~/.local/state/din/servers): whether other devices may reach the server,
+// what's been allowed of its compose file, and the firewall ports it opened.
+// Each start writes an override there, merged after compose.yaml, that
+// publishes every port on 127.0.0.1, or on every address (and through the
+// firewall) once the user puts the server on the network.
 //
 // It runs as the user, under the user's systemd, with rootless Podman:
 // docker-compose talks to Podman's API on a socket of Din's
 // (din-podman.socket, started when something connects to it), and each
-// server is a unit (din-server-<id>.service) that brings the project up and
-// takes it down, enabled when it should start with the computer. With
+// server is a unit (din-server-<project>.service) that brings the project up
+// and takes it down; it starts with the computer when the unit is enabled,
+// which is the setting. With
 // lingering (on by default on DinOS) the user's systemd runs from boot to
 // shutdown, so servers go on with nobody signed in and with Din closed or
 // restarting; nothing here needs Din running.
@@ -34,6 +39,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,12 +49,12 @@ import { closePort, openPort } from './firewall.mts';
 import { canInstall } from './system-packages.mts';
 import { which } from './system.mts';
 import type {
+  ContainerPort,
   NewServer,
-  ServerConfig,
   ServerContainer,
-  ServerEntry,
   ServerInfo,
   ServerLogOptions,
+  ServerNetwork,
   ServerPort,
   ServersStatus,
   ServerState,
@@ -59,7 +65,8 @@ const HOME = os.homedir();
 const SERVERS_DIR = path.join(HOME, 'Servers');
 const STATE_HOME = process.env.XDG_STATE_HOME || path.join(HOME, '.local', 'state');
 const STATE_DIR = path.join(STATE_HOME, 'din', 'servers');
-const APPROVALS = path.join(STATE_DIR, 'approved.json');
+/** Per server, by folder name: its network, what's been allowed of it, the ports opened for it. */
+const KEPT = path.join(STATE_DIR, 'servers.json');
 const CONFIG_HOME = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
 const UNIT_DIR = path.join(CONFIG_HOME, 'systemd', 'user');
 const RUNTIME_DIR = process.env.XDG_RUNTIME_DIR || '';
@@ -69,14 +76,12 @@ const API_UNIT = 'din-podman.service';
 const PROJECT_LABEL = 'com.docker.compose.project';
 const SERVICE_LABEL = 'com.docker.compose.service';
 
-/** A server's folder name: what compose takes as a project name, short. */
-const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 const MAX_COMPOSE = 256 * 1024;
 const QUICK_MS = 30_000;
 /** Pulling and building can take a long time on a slow connection. */
 const LONG_MS = 60 * 60_000;
-/** Ports Din picks for a way in that compose.yaml doesn't publish. */
+/** Ports Din picks for a new server made from an image. */
 const PICK_FROM = 8100;
 const PICK_TO = 8999;
 
@@ -232,8 +237,38 @@ function serverDir(id: string): string {
   return path.join(SERVERS_DIR, id);
 }
 
+/**
+ * The compose project name Docker Compose makes of a folder's name (as
+ * src/lib/servers.ts's composeProjectName, which electron/ can't import).
+ */
+function projectNameOf(folder: string): string {
+  return folder
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[-_]+/, '');
+}
+
+/** Why a folder name can't be a server's, or null. */
+function nameProblem(name: string): string | null {
+  if (!name) return 'A server needs a name.';
+  if (name.length > 64) return 'A name is at most 64 characters.';
+  if (name.includes('/') || name.includes('\\')) return 'A name can’t have a slash in it.';
+  if (name.startsWith('.')) return 'A name can’t start with a dot.';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(name)) return 'A name can’t have control characters.';
+  if (!projectNameOf(name)) return 'A name needs a letter or a digit in it.';
+  return null;
+}
+
+function cleanName(raw: unknown): string {
+  const name = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+  const problem = nameProblem(name);
+  if (problem) throw new Error(problem);
+  return name;
+}
+
 function checkId(raw: unknown): string {
-  if (typeof raw !== 'string' || !ID.test(raw)) throw new Error('Not a server');
+  if (typeof raw !== 'string' || nameProblem(raw)) throw new Error('Not a server');
   if (!composeFile(raw)) throw new Error(`There’s no server called “${raw}”.`);
   return raw;
 }
@@ -245,53 +280,6 @@ function composeFile(id: string): string | null {
     if (fs.existsSync(file)) return file;
   }
   return null;
-}
-
-function defaultConfig(id: string): ServerConfig {
-  return { name: id, description: '', entry: null, autostart: true, network: 'local', created: Date.now() };
-}
-
-const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0 && (v as number) < 65536;
-
-/** A way in as server.json or a caller gives it, checked; null if it isn't one. */
-function entryOf(raw: unknown): ServerEntry | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const e = raw as Json;
-  if (typeof e.service !== 'string' || !e.service || !isPort(e.port)) return null;
-  if (e.hostPort !== undefined && e.hostPort !== null && !isPort(e.hostPort)) return null;
-  if (e.path !== undefined && (typeof e.path !== 'string' || !e.path.startsWith('/') || e.path.length > 512)) return null;
-  return {
-    service: e.service,
-    port: e.port,
-    ...(isPort(e.hostPort) ? { hostPort: e.hostPort } : {}),
-    web: e.web !== false,
-    ...(typeof e.path === 'string' && e.path !== '/' ? { path: e.path } : {}),
-  };
-}
-
-function readConfig(id: string): ServerConfig {
-  const fallback = defaultConfig(id);
-  let raw: Json;
-  try {
-    raw = JSON.parse(fs.readFileSync(path.join(serverDir(id), 'server.json'), 'utf8')) as Json;
-  } catch {
-    return fallback;
-  }
-  return {
-    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 64) : fallback.name,
-    description: typeof raw.description === 'string' ? raw.description.slice(0, 500) : '',
-    entry: entryOf(raw.entry),
-    autostart: raw.autostart !== false,
-    network: raw.network === 'lan' ? 'lan' : 'local',
-    created: typeof raw.created === 'number' ? raw.created : fallback.created,
-  };
-}
-
-async function writeConfig(id: string, config: ServerConfig): Promise<void> {
-  const file = path.join(serverDir(id), 'server.json');
-  const tmp = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`);
-  await fsp.rename(tmp, file);
 }
 
 /** compose.yaml as docker-compose reads it, with its .env, cached until either changes. */
@@ -316,6 +304,11 @@ function mtimeKey(id: string): string {
     .join('|');
 }
 
+/**
+ * Read a compose file in the server's folder as docker-compose does, with no
+ * project name given: compose.yaml's `name`, or the folder's, as Docker
+ * Compose makes it, so `docker compose` run in the folder is the same project.
+ */
 async function resolve(id: string, file = composeFile(id)): Promise<Resolved> {
   const key = mtimeKey(id);
   const cached = resolved.get(id);
@@ -326,7 +319,7 @@ async function resolve(id: string, file = composeFile(id)): Promise<Resolved> {
     result = { key, project: null, error: compose ? 'It has no compose file.' : null };
   } else {
     try {
-      const { stdout } = await run(compose, ['-p', id, '-f', path.basename(file), 'config', '--format', 'json'], { cwd: serverDir(id), env: composeEnv() });
+      const { stdout } = await run(compose, ['-f', path.basename(file), 'config', '--format', 'json'], { cwd: serverDir(id), env: composeEnv() });
       result = { key, project: JSON.parse(stdout) as Json, error: null };
     } catch (error) {
       result = { key, project: null, error: `${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}` };
@@ -336,9 +329,82 @@ async function resolve(id: string, file = composeFile(id)): Promise<Resolved> {
   return result;
 }
 
+/** Its compose project's name: what compose read, or what it would make of the folder's name. */
+function projectOf(id: string, project: Json | null): string {
+  return typeof project?.name === 'string' && project.name ? project.name : projectNameOf(id);
+}
+
 function services(project: Json | null): [string, Json][] {
   const s = project?.services;
   return s && typeof s === 'object' ? Object.entries(s as Record<string, Json>) : [];
+}
+
+// ---------------------------------------------------------------------------
+// What this computer keeps of each server: whether other devices may reach
+// it, what's been allowed of its compose file, and the firewall ports Din
+// opened for it. By folder name, in Din's state, never the server's folder.
+// ---------------------------------------------------------------------------
+
+interface Kept {
+  network?: ServerNetwork;
+  /** The hash of the risks the user allowed. */
+  approved?: string;
+  /** The ports Din let through the firewall for it. */
+  opened?: { protocol: 'tcp' | 'udp'; from: number; to: number }[];
+}
+
+function readKept(): Record<string, Kept> {
+  try {
+    const raw = JSON.parse(fs.readFileSync(KEPT, 'utf8')) as unknown;
+    return raw && typeof raw === 'object' ? (raw as Record<string, Kept>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeKept(all: Record<string, Kept>): Promise<void> {
+  await fsp.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+  const tmp = `${KEPT}.${process.pid}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
+  await fsp.rename(tmp, KEPT);
+}
+
+function kept(id: string): Kept {
+  return readKept()[id] ?? {};
+}
+
+async function keep(id: string, change: Partial<Kept> | null): Promise<void> {
+  const all = readKept();
+  if (change === null) delete all[id];
+  else all[id] = { ...all[id], ...change };
+  await writeKept(all);
+}
+
+/**
+ * What the first Servers kept in a server's own folder: server.json (its
+ * network carried over; the rest is the compose file's or systemd's now) and
+ * .din/, its old override.
+ */
+async function migrate(id: string): Promise<void> {
+  const dir = serverDir(id);
+  const old = path.join(dir, 'server.json');
+  if (fs.existsSync(old)) {
+    try {
+      const raw = JSON.parse(await fsp.readFile(old, 'utf8')) as Json;
+      if (raw.network === 'lan') await keep(id, { network: 'lan' });
+    } catch {
+      // Nothing worth keeping.
+    }
+    await fsp.rm(old, { force: true });
+  }
+  const oldOverride = path.join(dir, '.din');
+  if (!fs.existsSync(oldOverride)) return;
+  await fsp.rm(oldOverride, { recursive: true, force: true });
+  // Its unit ran compose with that override: written again, with Din's.
+  const t = tools();
+  if (t.podman && t.compose && fs.existsSync(path.join(UNIT_DIR, unitName(projectOf(id, (await resolve(id)).project))))) {
+    await writeUnit(id, { podman: t.podman, compose: t.compose }).catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -416,42 +482,41 @@ function risksHash(list: string[]): string {
   return createHash('sha256').update(list.join('\n')).digest('hex');
 }
 
-function readApprovals(): Record<string, string> {
-  try {
-    const raw = JSON.parse(fs.readFileSync(APPROVALS, 'utf8')) as unknown;
-    return raw && typeof raw === 'object' ? (raw as Record<string, string>) : {};
-  } catch {
-    return {};
-  }
-}
-
-async function writeApprovals(approvals: Record<string, string>): Promise<void> {
-  await fsp.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
-  const tmp = `${APPROVALS}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(approvals, null, 2), { mode: 0o600 });
-  await fsp.rename(tmp, APPROVALS);
-}
-
 function isApproved(id: string, list: string[]): boolean {
-  return list.length === 0 || readApprovals()[id] === risksHash(list);
+  return list.length === 0 || kept(id).approved === risksHash(list);
 }
 
 // ---------------------------------------------------------------------------
-// Ports: everything on 127.0.0.1, the way in where server.json says
+// Ports: what compose.yaml publishes, kept to 127.0.0.1 unless the server's
+// on the network
 // ---------------------------------------------------------------------------
 
 interface PortSpec {
+  service: string;
   target: number;
+  /** A port, a range (8000-8010), or empty for one Podman picks. */
   published: string;
   protocol: 'tcp' | 'udp';
 }
 
-function portSpecs(service: Json): PortSpec[] {
-  return (Array.isArray(service.ports) ? (service.ports as Json[]) : []).map((p) => ({
-    target: Number(p.target),
-    published: p.published === undefined || p.published === null ? '' : String(p.published),
-    protocol: p.protocol === 'udp' ? 'udp' : 'tcp',
-  }));
+function portSpecs(project: Json | null): PortSpec[] {
+  return services(project).flatMap(([service, s]) =>
+    (Array.isArray(s.ports) ? (s.ports as Json[]) : []).map((p) => ({
+      service,
+      target: Number(p.target),
+      published: p.published === undefined || p.published === null ? '' : String(p.published),
+      protocol: p.protocol === 'udp' ? ('udp' as const) : ('tcp' as const),
+    })),
+  );
+}
+
+/** The host ports a spec takes, when they're fixed. */
+function fixedRange(spec: PortSpec): { from: number; to: number } | null {
+  const m = /^(\d+)(?:-(\d+))?$/.exec(spec.published);
+  if (!m) return null;
+  const from = Number(m[1]);
+  const to = m[2] ? Number(m[2]) : from;
+  return from > 0 && to >= from && to < 65536 ? { from, to } : null;
 }
 
 function portInUse(port: number): Promise<boolean> {
@@ -462,88 +527,132 @@ function portInUse(port: number): Promise<boolean> {
   });
 }
 
-/** A port for a way in that compose.yaml doesn't publish: one no other server has, free now. */
-async function pickPort(id: string): Promise<number> {
+/** A port for a new server's image: free now, and no other server's compose file publishes it. */
+async function pickPort(): Promise<number> {
   const taken = new Set<number>();
   for (const other of await serverIds()) {
-    if (other === id) continue;
-    const port = readConfig(other).entry?.hostPort;
-    if (port) taken.add(port);
+    for (const spec of portSpecs((await resolve(other)).project)) {
+      const range = fixedRange(spec);
+      if (range) for (let p = range.from; p <= range.to; p++) taken.add(p);
+    }
   }
   for (let port = PICK_FROM; port <= PICK_TO; port++) {
     if (!taken.has(port) && !(await portInUse(port))) return port;
   }
-  throw new Error('There’s no free port for its way in.');
+  throw new Error('There’s no free port for it.');
 }
 
-/** Where the way in is published on this computer, once the override is written. */
-function entryHostPort(project: Json | null, entry: ServerEntry | null): number | null {
-  if (!entry) return null;
-  const service = services(project).find(([name]) => name === entry.service)?.[1];
-  const spec = service && portSpecs(service).find((p) => p.target === entry.port && p.protocol === 'tcp' && /^\d+$/.test(p.published));
-  return spec ? Number(spec.published) : (entry.hostPort ?? null);
+function overridePath(project: string): string {
+  return path.join(STATE_DIR, 'overrides', `${project}.yaml`);
 }
 
 /**
- * .din/override.yaml: each service's ports again (`!override`), published on
- * 127.0.0.1, the way in on 0.0.0.0 while the server's on the network, and
- * the way in published if compose.yaml doesn't.
+ * Its override: each service's ports again (`!override`), published on
+ * 127.0.0.1, or on every address while the server's on the network, whatever
+ * compose.yaml says. Merged after compose.yaml, so paths in compose.yaml are
+ * still its folder's.
  */
-function overrideYaml(project: Json | null, config: ServerConfig): string {
-  const lines = ['# Written by Din (electron/servers.mts) whenever the server starts. Change server.json, not this.', 'services:'];
-  let any = false;
-  const entry = config.entry;
-  const lanIp = config.network === 'lan' ? '0.0.0.0' : '127.0.0.1';
-  for (const [name, service] of services(project)) {
-    const specs = portSpecs(service);
-    const isEntryService = entry?.service === name;
-    const out: string[] = [];
-    let entryPublished = false;
-    for (const p of specs) {
-      const isWay = isEntryService && p.target === entry.port && p.protocol === 'tcp';
-      const ip = isWay ? lanIp : '127.0.0.1';
-      if (isWay && p.published) entryPublished = true;
-      out.push(`${ip}:${p.published}:${p.target}/${p.protocol}`);
-    }
-    if (isEntryService && !entryPublished && entry.hostPort) {
-      const at = out.findIndex((o) => o.endsWith(`::${entry.port}/tcp`));
-      if (at >= 0) out.splice(at, 1);
-      out.push(`${lanIp}:${entry.hostPort}:${entry.port}/tcp`);
-    }
-    if (!out.length) continue;
-    any = true;
-    lines.push(`  ${JSON.stringify(name)}:`, '    ports: !override');
-    for (const o of out) lines.push(`      - ${JSON.stringify(o)}`);
-  }
-  return any ? `${lines.join('\n')}\n` : `${lines[0]}\n{}\n`;
-}
-
-async function writeOverride(id: string): Promise<void> {
+async function writeOverride(id: string): Promise<string> {
   const { project, error } = await resolve(id);
   if (error) throw new Error(error);
-  let config = readConfig(id);
-  // A way in compose.yaml doesn't publish gets a port of its own, kept.
-  if (config.entry && !config.entry.hostPort) {
-    const published = entryHostPort(project, { ...config.entry, hostPort: undefined });
-    if (!published) {
-      config = { ...config, entry: { ...config.entry, hostPort: await pickPort(id) } };
-      await writeConfig(id, config);
-    }
+  const ip = kept(id).network === 'lan' ? '0.0.0.0' : '127.0.0.1';
+  const lines = ['# Written by Din (electron/servers.mts) whenever the server starts.', 'services:'];
+  const byService = new Map<string, string[]>();
+  for (const spec of portSpecs(project)) {
+    byService.set(spec.service, [...(byService.get(spec.service) ?? []), `${ip}:${spec.published}:${spec.target}/${spec.protocol}`]);
   }
-  const dir = path.join(serverDir(id), '.din');
-  await fsp.mkdir(dir, { recursive: true });
-  await fsp.writeFile(path.join(dir, 'override.yaml'), overrideYaml(project, config));
+  for (const [service, ports] of byService) {
+    lines.push(`  ${JSON.stringify(service)}:`, '    ports: !override');
+    for (const p of ports) lines.push(`      - ${JSON.stringify(p)}`);
+  }
+  if (!byService.size) lines[1] = 'services: {}';
+  const file = overridePath(projectOf(id, project));
+  await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await fsp.writeFile(file, `${lines.join('\n')}\n`);
+  return file;
 }
 
-function composeArgs(id: string): string[] {
-  return ['-p', id, '-f', path.basename(composeFile(id)!), '-f', path.join('.din', 'override.yaml')];
+async function composeArgs(id: string): Promise<string[]> {
+  const file = composeFile(id);
+  if (!file) throw new Error(`There’s no server called “${id}”.`);
+  const { project } = await resolve(id);
+  const override = overridePath(projectOf(id, project));
+  if (!fs.existsSync(override)) await writeOverride(id);
+  return ['-f', path.basename(file), '-f', override];
+}
+
+/** Let the server's fixed ports through the firewall while it's on the network, and close what Din opened for it otherwise. */
+async function syncFirewall(id: string, closeAll = false): Promise<void> {
+  const k = kept(id);
+  const want = new Map<string, { protocol: 'tcp' | 'udp'; from: number; to: number }>();
+  if (!closeAll && k.network === 'lan') {
+    for (const spec of portSpecs((await resolve(id)).project)) {
+      const range = fixedRange(spec);
+      if (range) want.set(`${spec.protocol}:${range.from}-${range.to}`, { protocol: spec.protocol, ...range });
+    }
+  }
+  const had = new Map((k.opened ?? []).map((r) => [`${r.protocol}:${r.from}-${r.to}`, r]));
+  for (const [key, rule] of had) if (!want.has(key)) await closePort({ ...rule, name: '' }).catch(() => {});
+  for (const [key, rule] of want) if (!had.has(key)) await openPort({ ...rule, name: `Server: ${id}`.slice(0, 64) });
+  if (!closeAll) await keep(id, { opened: [...want.values()] });
+}
+
+/** Whether a port on this computer answers HTTP, asked again after half a minute. */
+const webCache = new Map<number, { web: boolean; at: number }>();
+
+function answersHttp(port: number): Promise<boolean> {
+  const cached = webCache.get(port);
+  if (cached && Date.now() - cached.at < 30_000) return Promise.resolve(cached.web);
+  return new Promise((done) => {
+    const finish = (web: boolean) => {
+      webCache.set(port, { web, at: Date.now() });
+      done(web);
+    };
+    const req = http.request({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1500 }, (res) => {
+      res.resume();
+      finish(true);
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => finish(false));
+    req.end();
+  });
+}
+
+function lanAddress(): string | null {
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs ?? []) {
+      if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('10.88.') && !a.address.startsWith('10.89.')) return a.address;
+    }
+  }
+  return null;
+}
+
+/** The ports compose.yaml publishes, where each is on this computer, and whether it's a web page. */
+async function publishedPorts(project: Json | null, list: ServerContainer[], network: ServerNetwork): Promise<ServerPort[]> {
+  const lan = network === 'lan' ? lanAddress() : null;
+  return Promise.all(
+    portSpecs(project).map(async (spec) => {
+      const container = list.find((c) => c.service === spec.service && c.state === 'running');
+      const live = container?.ports.find((p) => p.containerPort === spec.target && p.protocol === spec.protocol);
+      const hostPort = live?.hostPort ?? fixedRange(spec)?.from ?? null;
+      const web = live && spec.protocol === 'tcp' ? await answersHttp(live.hostPort) : null;
+      const at = (host: string) => (hostPort ? (web ? `http://${host}:${hostPort}/` : `${host}:${hostPort}`) : null);
+      return {
+        service: spec.service,
+        containerPort: spec.target,
+        hostPort,
+        protocol: spec.protocol,
+        web,
+        url: at('localhost'),
+        lanUrl: lan ? at(lan) : null,
+      };
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
 // systemd units
 // ---------------------------------------------------------------------------
-
-const unitName = (id: string) => `din-server-${id}.service`;
 
 /** A value as systemd reads it in a unit: its specifiers escaped, quoted if it has spaces. */
 function unitValue(value: string): string {
@@ -617,14 +726,24 @@ async function ensureBase(t: { podman: string }): Promise<void> {
   }
 }
 
-async function writeUnit(id: string, t: { podman: string; compose: string }): Promise<void> {
+/** Its unit's name, by its compose project's, which is all characters a unit's name takes. */
+const unitName = (project: string) => `din-server-${project}.service`;
+
+/**
+ * Write its unit and override. A new unit is enabled unless `autostart` says
+ * otherwise; an existing one stays as it was, which is the setting.
+ */
+async function writeUnit(id: string, t: { podman: string; compose: string }, autostart?: boolean): Promise<string> {
   await ensureBase(t);
   await writeOverride(id);
-  const config = readConfig(id);
-  const compose = [unitValue(t.compose), ...composeArgs(id).map(unitValue)].join(' ');
+  const { project } = await resolve(id);
+  const name = projectOf(id, project);
+  const unitFile = path.join(UNIT_DIR, unitName(name));
+  const isNew = !fs.existsSync(unitFile);
+  const compose = [unitValue(t.compose), ...(await composeArgs(id)).map(unitValue)].join(' ');
   const text = [
     '[Unit]',
-    `Description=Din server: ${config.name.replace(/%/g, '%%')}`,
+    `Description=Din server: ${id.replace(/%/g, '%%')}`,
     `Requires=${SOCKET_UNIT}`,
     `After=${SOCKET_UNIT} network-online.target`,
     'Wants=network-online.target',
@@ -644,20 +763,21 @@ async function writeUnit(id: string, t: { podman: string; compose: string }): Pr
     'WantedBy=default.target',
     '',
   ].join('\n');
-  if (await writeIfChanged(path.join(UNIT_DIR, unitName(id)), text)) await systemctl('daemon-reload');
-  await systemctl(config.autostart ? 'enable' : 'disable', unitName(id)).catch(() => {});
+  if (await writeIfChanged(unitFile, text)) await systemctl('daemon-reload');
+  if (autostart !== undefined || isNew) await systemctl(autostart === false ? 'disable' : 'enable', unitName(name)).catch(() => {});
+  return name;
 }
 
 interface UnitState {
   active: string;
-  sub: string;
-  result: string;
+  enabled: boolean;
 }
 
-async function unitStates(ids: string[]): Promise<Map<string, UnitState>> {
+/** Its units' states, by compose project. */
+async function unitStates(projects: string[]): Promise<Map<string, UnitState>> {
   const states = new Map<string, UnitState>();
-  if (!ids.length || !tools().systemctl) return states;
-  const { stdout } = await systemctl('show', '-p', 'Id,ActiveState,SubState,Result', ...ids.map(unitName)).catch(() => ({ stdout: '' }));
+  if (!projects.length || !tools().systemctl) return states;
+  const { stdout } = await systemctl('show', '-p', 'Id,ActiveState,UnitFileState', ...projects.map(unitName)).catch(() => ({ stdout: '' }));
   for (const block of stdout.split('\n\n')) {
     const fields = Object.fromEntries(
       block
@@ -666,17 +786,17 @@ async function unitStates(ids: string[]): Promise<Map<string, UnitState>> {
         .filter((kv) => kv.length >= 2)
         .map(([k, ...v]) => [k, v.join('=')]),
     );
-    const id = /^din-server-(.+)\.service$/.exec(fields.Id ?? '')?.[1];
-    if (id) states.set(id, { active: fields.ActiveState ?? 'inactive', sub: fields.SubState ?? '', result: fields.Result ?? '' });
+    const project = /^din-server-(.+)\.service$/.exec(fields.Id ?? '')?.[1];
+    if (project) states.set(project, { active: fields.ActiveState ?? 'inactive', enabled: fields.UnitFileState === 'enabled' });
   }
   return states;
 }
 
 /** What went wrong bringing it up, from its unit's journal. */
-async function unitError(id: string): Promise<string> {
+async function unitError(project: string): Promise<string> {
   const journalctl = tools().journalctl;
   if (!journalctl) return 'It couldn’t be brought up.';
-  const { stdout } = await run(journalctl, ['--user', '-u', unitName(id), '-n', '12', '-o', 'cat', '--no-pager']).catch(() => ({ stdout: '' }));
+  const { stdout } = await run(journalctl, ['--user', '-u', unitName(project), '-n', '12', '-o', 'cat', '--no-pager']).catch(() => ({ stdout: '' }));
   const lines = stdout
     .split('\n')
     .map((l) => l.trim())
@@ -685,6 +805,11 @@ async function unitError(id: string): Promise<string> {
   const errors = lines.filter((l) => /error|denied|not found|failed|invalid|no such/i.test(l));
   const said = (errors.length ? errors : lines).slice(-3).map((l) => l.replace(/^Error response from daemon:\s*/, ''));
   return [...new Set(said)].join('\n') || 'It couldn’t be brought up.';
+}
+
+async function unitOf(id: string): Promise<{ project: string; unit: UnitState | undefined }> {
+  const project = projectOf(id, (await resolve(id)).project);
+  return { project, unit: (await unitStates([project])).get(project) };
 }
 
 // ---------------------------------------------------------------------------
@@ -713,7 +838,7 @@ async function containers(): Promise<Map<string, ServerContainer[]>> {
     const project = labels[PROJECT_LABEL];
     if (!project) continue;
     const status = String(c.Status ?? '');
-    const ports: ServerPort[] = (Array.isArray(c.Ports) ? (c.Ports as Json[]) : []).flatMap((p) => {
+    const ports: ContainerPort[] = (Array.isArray(c.Ports) ? (c.Ports as Json[]) : []).flatMap((p) => {
       const range = Number(p.range) || 1;
       return Array.from({ length: range }, (_, i) => ({
         hostIp: String(p.host_ip || '0.0.0.0'),
@@ -740,19 +865,6 @@ async function containers(): Promise<Map<string, ServerContainer[]>> {
   return byProject;
 }
 
-// ---------------------------------------------------------------------------
-// The list
-// ---------------------------------------------------------------------------
-
-async function serverIds(): Promise<string[]> {
-  const entries = await fsp.readdir(SERVERS_DIR, { withFileTypes: true }).catch(() => []);
-  return entries.filter((e) => e.isDirectory() && ID.test(e.name) && composeFile(e.name)).map((e) => e.name).sort();
-}
-
-const busy = new Map<string, 'updating' | 'removing'>();
-/** What went wrong with the last thing Din did to a server outside its unit (an update). */
-const lastErrors = new Map<string, string>();
-
 function stateOf(unit: UnitState | undefined, list: ServerContainer[]): { state: ServerState; containersStopped: boolean } {
   const up = list.filter((c) => c.state === 'running');
   const healthy = up.filter((c) => c.health !== 'unhealthy');
@@ -777,40 +889,40 @@ function stateOf(unit: UnitState | undefined, list: ServerContainer[]): { state:
   }
 }
 
-function urlFor(config: ServerConfig, port: number | null, host: string): string | null {
-  if (!config.entry || !port) return null;
-  return config.entry.web ? `http://${host}:${port}${config.entry.path ?? '/'}` : `${host}:${port}`;
+// ---------------------------------------------------------------------------
+// The list
+// ---------------------------------------------------------------------------
+
+async function serverIds(): Promise<string[]> {
+  const entries = await fsp.readdir(SERVERS_DIR, { withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((e) => e.isDirectory() && !nameProblem(e.name) && composeFile(e.name))
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b));
 }
 
-function lanAddress(): string | null {
-  for (const addrs of Object.values(os.networkInterfaces())) {
-    for (const a of addrs ?? []) {
-      if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('10.88.') && !a.address.startsWith('10.89.')) return a.address;
-    }
-  }
-  return null;
-}
+const busy = new Map<string, 'updating' | 'removing' | 'renaming'>();
+/** What went wrong with the last thing Din did to a server outside its unit (an update). */
+const lastErrors = new Map<string, string>();
 
-async function infoFor(id: string, unit: UnitState | undefined, list: ServerContainer[]): Promise<ServerInfo> {
-  const config = readConfig(id);
-  const { project, error: configError } = await resolve(id);
+async function infoFor(id: string, project: Json | null, configError: string | null, unit: UnitState | undefined, list: ServerContainer[], clash: string | null): Promise<ServerInfo> {
   const found = risks(id, project);
+  const name = projectOf(id, project);
   const { state, containersStopped } = stateOf(unit, list);
-  let error: string | null = configError ?? lastErrors.get(id) ?? null;
-  if (!error && state === 'failed') error = containersStopped ? 'Its containers stopped.' : await unitError(id);
-  const running = list.find((c) => c.service === config.entry?.service && c.state === 'running');
-  const published = running?.ports.find((p) => p.containerPort === config.entry?.port && p.protocol === 'tcp')?.hostPort ?? entryHostPort(project, config.entry);
-  const lan = config.network === 'lan' ? lanAddress() : null;
+  let error: string | null = configError ?? (clash ? `“${clash}” has the same compose project name (${name}): rename one, or give one a name: in its compose file.` : null) ?? lastErrors.get(id) ?? null;
+  if (!error && state === 'failed') error = containersStopped ? 'Its containers stopped.' : await unitError(name);
+  const network = kept(id).network === 'lan' ? 'lan' : 'local';
   return {
     id,
     dir: serverDir(id),
-    config,
+    project: name,
     state,
     busy: busy.get(id) ?? null,
     containers: list,
-    services: services(project).map(([name]) => name),
-    url: urlFor(config, published, 'localhost'),
-    lanUrl: lan ? urlFor(config, published, lan) : null,
+    services: services(project).map(([s]) => s),
+    ports: await publishedPorts(project, list, network),
+    network,
+    autostart: unit?.enabled ?? false,
     risks: found,
     approved: isApproved(id, found),
     error,
@@ -819,13 +931,22 @@ async function infoFor(id: string, unit: UnitState | undefined, list: ServerCont
 
 async function list(): Promise<ServerInfo[]> {
   const ids = await serverIds();
-  const [units, byProject] = await Promise.all([unitStates(ids), containers()]);
-  return Promise.all(ids.map((id) => infoFor(id, units.get(id), byProject.get(id) ?? [])));
+  await Promise.all(ids.map((id) => migrate(id)));
+  const read = await Promise.all(ids.map(async (id) => ({ id, ...(await resolve(id)) })));
+  const projects = read.map((r) => projectOf(r.id, r.project));
+  const [units, byProject] = await Promise.all([unitStates([...new Set(projects)]), containers()]);
+  return Promise.all(
+    read.map((r, i) => {
+      const clash = read.find((other, j) => j < i && projects[j] === projects[i])?.id ?? null;
+      return infoFor(r.id, r.project, r.error, units.get(projects[i]), clash ? [] : (byProject.get(projects[i]) ?? []), clash);
+    }),
+  );
 }
 
 async function info(id: string): Promise<ServerInfo> {
-  const [units, byProject] = await Promise.all([unitStates([id]), containers()]);
-  return infoFor(id, units.get(id), byProject.get(id) ?? []);
+  const found = (await list()).find((s) => s.id === id);
+  if (!found) throw new Error(`There’s no server called “${id}”.`);
+  return found;
 }
 
 // Pushed while something's changing (starting, stopping, updating), and for
@@ -862,37 +983,41 @@ function changed(): void {
 // Actions
 // ---------------------------------------------------------------------------
 
-async function assertApproved(id: string): Promise<void> {
+async function assertRunnable(id: string): Promise<void> {
   const { project, error } = await resolve(id);
   if (error) throw new Error(error);
+  const name = projectOf(id, project);
+  const clash = (await serverIds()).find((other) => other !== id && projectOf(other, resolved.get(other)?.project ?? null) === name);
+  if (clash) throw new Error(`“${clash}” has the same compose project name (${name}): rename one, or give one a name: in its compose file.`);
   const found = risks(id, project);
   if (!isApproved(id, found)) throw new Error(`It needs your approval first: ${found.join('; ')}.`);
 }
 
-async function start(id: string): Promise<ServerInfo> {
+async function start(id: string, autostart?: boolean): Promise<ServerInfo> {
   const t = await ready();
-  await assertApproved(id);
+  await assertRunnable(id);
   lastErrors.delete(id);
-  await writeUnit(id, t);
+  const name = await writeUnit(id, t, autostart);
+  await syncFirewall(id);
   // Without waiting: pulling images can take a while, and the list shows it starting.
-  await systemctl('start', '--no-block', unitName(id));
+  await systemctl('start', '--no-block', unitName(name));
   changed();
   return info(id);
 }
 
 async function stop(id: string): Promise<ServerInfo> {
-  await ready();
+  const t = await ready();
   lastErrors.delete(id);
-  await systemctl('stop', '--no-block', unitName(id));
+  const { project, unit } = await unitOf(id);
+  await systemctl('stop', '--no-block', unitName(project)).catch(() => {});
   // A failed unit stays failed after stopping; this server is stopped.
-  await systemctl('reset-failed', unitName(id)).catch(() => {});
+  await systemctl('reset-failed', unitName(project)).catch(() => {});
   // Containers brought up some other way (docker compose up by hand) stop too.
-  const units = await unitStates([id]);
-  if (units.get(id)?.active !== 'active' && units.get(id)?.active !== 'deactivating') {
-    const t = await ready();
-    if (fs.existsSync(path.join(serverDir(id), '.din', 'override.yaml'))) {
-      void run(t.compose, [...composeArgs(id), 'stop'], { cwd: serverDir(id), env: composeEnv(), timeout: 5 * 60_000 }).catch(() => {}).finally(changed);
-    }
+  if (unit?.active !== 'active' && unit?.active !== 'deactivating') {
+    void composeArgs(id)
+      .then((args) => run(t.compose, [...args, 'stop'], { cwd: serverDir(id), env: composeEnv(), timeout: 5 * 60_000 }))
+      .catch(() => {})
+      .finally(changed);
   }
   changed();
   return info(id);
@@ -900,26 +1025,28 @@ async function stop(id: string): Promise<ServerInfo> {
 
 async function restart(id: string): Promise<ServerInfo> {
   const t = await ready();
-  await assertApproved(id);
+  await assertRunnable(id);
   lastErrors.delete(id);
-  await writeUnit(id, t);
-  await systemctl('restart', '--no-block', unitName(id));
+  const name = await writeUnit(id, t);
+  await syncFirewall(id);
+  await systemctl('restart', '--no-block', unitName(name));
   changed();
   return info(id);
 }
 
 /** Bring a running server up again with what changed (its ports, its compose file), recreating only that. */
 async function reapply(id: string): Promise<void> {
-  const units = await unitStates([id]);
-  if (units.get(id)?.active !== 'active') return;
+  const { unit } = await unitOf(id);
+  await writeOverride(id);
+  if (unit?.active !== 'active') return;
   const t = await ready();
   await writeUnit(id, t);
-  await run(t.compose, [...composeArgs(id), 'up', '-d', '--remove-orphans'], { cwd: serverDir(id), env: composeEnv(), timeout: LONG_MS });
+  await run(t.compose, [...(await composeArgs(id)), 'up', '-d', '--remove-orphans'], { cwd: serverDir(id), env: composeEnv(), timeout: LONG_MS });
 }
 
 async function update(id: string): Promise<ServerInfo> {
   const t = await ready();
-  await assertApproved(id);
+  await assertRunnable(id);
   if (busy.has(id)) throw new Error('Din is already doing something to it.');
   busy.set(id, 'updating');
   lastErrors.delete(id);
@@ -928,9 +1055,10 @@ async function update(id: string): Promise<ServerInfo> {
     try {
       await writeUnit(id, t);
       const { project } = await resolve(id);
+      const args = await composeArgs(id);
       const env = { cwd: serverDir(id), env: composeEnv(), timeout: LONG_MS };
-      await run(t.compose, [...composeArgs(id), 'pull', '--ignore-buildable'], env);
-      if (services(project).some(([, s]) => s.build)) await run(t.compose, [...composeArgs(id), 'build', '--pull'], env);
+      await run(t.compose, [...args, 'pull', '--ignore-buildable'], env);
+      if (services(project).some(([, s]) => s.build)) await run(t.compose, [...args, 'build', '--pull'], env);
       await reapply(id);
     } catch (error) {
       lastErrors.set(id, `Updating it failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -942,71 +1070,96 @@ async function update(id: string): Promise<ServerInfo> {
   return info(id);
 }
 
-function cleanName(raw: unknown): string {
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('A server needs a name.');
-  const name = raw.replace(/\s+/g, ' ').trim();
-  if (name.length > 64) throw new Error('A name is at most 64 characters.');
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(name)) throw new Error('A name can’t have control characters.');
-  return name;
-}
-
-/** The firewall rule for a server's way in, while it's on the network. */
-function firewallRule(config: ServerConfig, port: number | null) {
-  return port ? { protocol: 'tcp' as const, from: port, to: port, name: `Server: ${config.name}`.slice(0, 64) } : null;
+/**
+ * Rename a server: its folder. Its compose project is named after the folder
+ * unless compose.yaml names it, so its containers are taken down under the
+ * old name and brought up under the new; named volumes would be left behind
+ * under the old one, so a server with them keeps its project's name by
+ * saying so in compose.yaml first.
+ */
+async function rename(id: string, to: string): Promise<string> {
+  if (to === id) return id;
+  if (fs.existsSync(serverDir(to)) && to.toLowerCase() !== id.toLowerCase()) throw new Error(`There’s already a server called “${to}”.`);
+  const t = await ready();
+  const { project: model } = await resolve(id);
+  const before = projectOf(id, model);
+  const explicit = typeof model?.name === 'string' && model.name !== projectNameOf(id);
+  const after = explicit ? before : projectNameOf(to);
+  const volumes = Object.values((model?.volumes as Record<string, Json> | undefined) ?? {}).filter((v) => v?.external !== true);
+  if (after !== before && volumes.length) {
+    throw new Error(`Its volumes are named after its compose project (${before}). Add “name: ${before}” at the top of its compose file to keep them, then rename it.`);
+  }
+  if (busy.has(id)) throw new Error('Din is already doing something to it.');
+  busy.set(id, 'renaming');
+  changed();
+  try {
+    const { unit } = await unitOf(id);
+    const wasUp = unit?.active === 'active' || unit?.active === 'activating';
+    const wasEnabled = unit?.enabled ?? false;
+    const unitFile = path.join(UNIT_DIR, unitName(before));
+    if (after !== before) {
+      await systemctl('disable', '--now', unitName(before)).catch(() => {});
+      await systemctl('reset-failed', unitName(before)).catch(() => {});
+      await run(t.compose, [...(await composeArgs(id)), 'down', '--remove-orphans'], { cwd: serverDir(id), env: composeEnv(), timeout: 10 * 60_000 }).catch(() => {});
+      await fsp.rm(overridePath(before), { force: true });
+    } else {
+      await systemctl('disable', unitName(before)).catch(() => {});
+    }
+    if (fs.existsSync(unitFile)) {
+      await fsp.rm(unitFile, { force: true });
+      await systemctl('daemon-reload').catch(() => {});
+    }
+    // Through a name of its own, so a change of case renames on any filesystem.
+    const step = path.join(SERVERS_DIR, `.renaming-${process.pid}-${Date.now()}`);
+    await fsp.rename(serverDir(id), step);
+    await fsp.rename(step, serverDir(to));
+    const all = readKept();
+    if (all[id]) {
+      all[to] = all[id];
+      delete all[id];
+      await writeKept(all);
+    }
+    resolved.delete(id);
+    lastErrors.delete(id);
+    await syncFirewall(to, true);
+    await keep(to, { opened: [] });
+    if (wasEnabled || wasUp) {
+      const name = await writeUnit(to, t, wasEnabled);
+      await syncFirewall(to);
+      if (wasUp) await systemctl('start', '--no-block', unitName(name));
+    }
+    return to;
+  } finally {
+    busy.delete(id);
+    changed();
+  }
 }
 
 async function configure(id: string, raw: unknown): Promise<ServerInfo> {
   if (!raw || typeof raw !== 'object') throw new Error('Nothing to change');
   const patch = raw as Json;
-  const before = readConfig(id);
-  const next: ServerConfig = { ...before };
-  if ('name' in patch) next.name = cleanName(patch.name);
-  if ('description' in patch) {
-    if (typeof patch.description !== 'string' || patch.description.length > 500) throw new Error('A description is at most 500 characters.');
-    next.description = patch.description.trim();
+  if ('network' in patch && patch.network !== 'local' && patch.network !== 'lan') throw new Error('The network is local or lan.');
+  if ('autostart' in patch && typeof patch.autostart !== 'boolean') throw new Error('Starting with the computer is on or off.');
+  let current = id;
+  if ('name' in patch) current = await rename(id, cleanName(patch.name));
+  if ('network' in patch && patch.network !== (kept(current).network ?? 'local')) {
+    await keep(current, { network: patch.network as ServerNetwork });
+    await reapply(current);
+    await syncFirewall(current);
   }
-  if ('autostart' in patch) next.autostart = patch.autostart === true;
-  if ('network' in patch) {
-    if (patch.network !== 'local' && patch.network !== 'lan') throw new Error('The network is local or lan.');
-    next.network = patch.network;
-  }
-  if ('entry' in patch) {
-    if (patch.entry === null) next.entry = null;
-    else if (entryOf(patch.entry)) next.entry = entryOf(patch.entry);
-    else throw new Error('A way in is a service, the port it serves on, and whether it’s a web page.');
-    const { project } = await resolve(id);
-    if (next.entry && !services(project).some(([name]) => name === next.entry!.service)) throw new Error(`It has no service called “${next.entry.service}”.`);
-  }
-  if (next.network === 'lan' && !next.entry) throw new Error('Choose its way in before putting it on the network.');
-  await writeConfig(id, next);
-
-  const portsChanged = JSON.stringify(before.entry) !== JSON.stringify(next.entry) || before.network !== next.network;
-  if (portsChanged) await writeOverride(id);
-  const { project } = await resolve(id);
-  const oldRule = before.network === 'lan' ? firewallRule(before, entryHostPort(project, before.entry)) : null;
-  const newRule = next.network === 'lan' ? firewallRule(next, entryHostPort(project, readConfig(id).entry)) : null;
-  if (JSON.stringify(oldRule) !== JSON.stringify(newRule)) {
-    if (oldRule) await closePort(oldRule).catch(() => {});
-    if (newRule) await openPort(newRule);
-  }
-  if (portsChanged) await reapply(id);
-  else if (before.autostart !== next.autostart || before.name !== next.name) {
-    const t = tools();
-    if (fs.existsSync(path.join(UNIT_DIR, unitName(id))) && t.podman && t.compose) await writeUnit(id, { podman: t.podman, compose: t.compose });
+  if ('autostart' in patch) {
+    const t = await ready();
+    await writeUnit(current, t, patch.autostart === true);
   }
   changed();
-  return info(id);
+  return info(current);
 }
 
 async function approve(id: string): Promise<ServerInfo> {
   const { project, error } = await resolve(id);
   if (error) throw new Error(error);
   const found = risks(id, project);
-  const approvals = readApprovals();
-  if (found.length) approvals[id] = risksHash(found);
-  else delete approvals[id];
-  await writeApprovals(approvals);
+  await keep(id, { approved: found.length ? risksHash(found) : undefined });
   changed();
   return info(id);
 }
@@ -1025,13 +1178,20 @@ async function saveCompose(id: string, text: unknown): Promise<ServerInfo> {
   try {
     const check = await resolve(id, candidate);
     if (check.error) throw new Error(check.error.split(candidate).join(path.basename(file)).split(path.basename(candidate)).join(path.basename(file)));
+    const { unit } = await unitOf(id);
+    if (unit && unit.active !== 'inactive' && unit.active !== 'failed' && projectOf(id, check.project) !== projectOf(id, (await resolve(id)).project)) {
+      throw new Error('That changes its compose project’s name: stop it first.');
+    }
     await fsp.rename(candidate, file);
   } finally {
     await fsp.rm(candidate, { force: true });
   }
   resolved.delete(id);
   const { project } = await resolve(id);
-  if (isApproved(id, risks(id, project))) await reapply(id);
+  if (isApproved(id, risks(id, project))) {
+    await reapply(id);
+    await syncFirewall(id);
+  }
   changed();
   return info(id);
 }
@@ -1051,22 +1211,21 @@ async function logs(id: string, raw: unknown): Promise<string> {
   const t = await ready();
   const options = (raw && typeof raw === 'object' ? raw : {}) as ServerLogOptions;
   const tail = Math.min(5000, Math.max(1, Number.isInteger(options.tail) ? options.tail! : 200));
-  const args = [...composeArgs(id), 'logs', '--no-color', '--tail', String(tail)];
+  await ensureBase(t);
+  const args = [...(await composeArgs(id)), 'logs', '--no-color', '--tail', String(tail)];
   if (options.service !== undefined) {
     const { project } = await resolve(id);
     if (typeof options.service !== 'string' || !services(project).some(([name]) => name === options.service)) throw new Error('It has no such service.');
     args.push(options.service);
   }
-  await ensureBase(t);
-  if (!fs.existsSync(path.join(serverDir(id), '.din', 'override.yaml'))) await writeOverride(id);
   const { stdout, stderr } = await run(t.compose, args, { cwd: serverDir(id), env: composeEnv(), timeout: QUICK_MS });
   const out = stdout || stderr;
   // What went wrong starting it, which its containers' logs don't have.
-  const units = await unitStates([id]);
-  if (units.get(id)?.active === 'failed' || units.get(id)?.active === 'activating') {
+  const { project, unit } = await unitOf(id);
+  if (unit?.active === 'failed' || unit?.active === 'activating') {
     const journalctl = t.journalctl;
     if (journalctl) {
-      const { stdout: journal } = await run(journalctl, ['--user', '-u', unitName(id), '-n', String(Math.min(tail, 200)), '-o', 'short-iso', '--no-pager']).catch(() => ({ stdout: '' }));
+      const { stdout: journal } = await run(journalctl, ['--user', '-u', unitName(project), '-n', String(Math.min(tail, 200)), '-o', 'short-iso', '--no-pager']).catch(() => ({ stdout: '' }));
       return [journal.trim(), out.trim()].filter(Boolean).join('\n\n');
     }
   }
@@ -1083,7 +1242,8 @@ function parseSize(text: string): number {
 
 async function stats(id: string): Promise<ServerStats[]> {
   const t = await ready();
-  const list = ((await containers()).get(id) ?? []).filter((c) => c.state === 'running');
+  const project = projectOf(id, (await resolve(id)).project);
+  const list = ((await containers()).get(project) ?? []).filter((c) => c.state === 'running');
   if (!list.length) return [];
   const { stdout } = await run(t.podman, ['stats', '--no-stream', '--format', 'json', ...list.map((c) => c.id)]).catch(() => ({ stdout: '[]' }));
   let raw: Json[];
@@ -1113,28 +1273,23 @@ async function remove(id: string): Promise<void> {
   busy.set(id, 'removing');
   changed();
   try {
-    const config = readConfig(id);
-    const { project } = await resolve(id);
-    const unit = path.join(UNIT_DIR, unitName(id));
-    await systemctl('disable', '--now', unitName(id)).catch(() => {});
-    await systemctl('reset-failed', unitName(id)).catch(() => {});
+    const { project: model } = await resolve(id);
+    const project = projectOf(id, model);
+    const unit = path.join(UNIT_DIR, unitName(project));
+    await systemctl('disable', '--now', unitName(project)).catch(() => {});
+    await systemctl('reset-failed', unitName(project)).catch(() => {});
     if (fs.existsSync(unit)) {
       await fsp.rm(unit, { force: true });
       await systemctl('daemon-reload').catch(() => {});
     }
-    if (project) {
+    if (model) {
       await ensureBase(t);
-      if (!fs.existsSync(path.join(serverDir(id), '.din', 'override.yaml'))) await writeOverride(id).catch(() => {});
-      await run(t.compose, [...composeArgs(id), 'down', '--volumes', '--remove-orphans', '--rmi', 'local'], { cwd: serverDir(id), env: composeEnv(), timeout: 10 * 60_000 }).catch(() => {});
+      await run(t.compose, [...(await composeArgs(id)), 'down', '--volumes', '--remove-orphans', '--rmi', 'local'], { cwd: serverDir(id), env: composeEnv(), timeout: 10 * 60_000 }).catch(() => {});
     }
-    const rule = config.network === 'lan' ? firewallRule(config, entryHostPort(project, config.entry)) : null;
-    if (rule) await closePort(rule).catch(() => {});
+    await syncFirewall(id, true);
+    await fsp.rm(overridePath(project), { force: true });
     await trash(serverDir(id));
-    const approvals = readApprovals();
-    if (approvals[id]) {
-      delete approvals[id];
-      await writeApprovals(approvals);
-    }
+    await keep(id, null);
     resolved.delete(id);
     lastErrors.delete(id);
   } finally {
@@ -1150,9 +1305,13 @@ async function remove(id: string): Promise<void> {
 const IMAGE = /^[a-z0-9][a-z0-9._\-/:@]{0,254}$/i;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
-function imageCompose(raw: Json): string {
+async function imageCompose(raw: Json): Promise<string> {
   if (typeof raw.image !== 'string' || !IMAGE.test(raw.image)) throw new Error('That isn’t an image name, like docker.io/library/nginx or ghcr.io/owner/app:latest.');
   const lines = ['services:', '  app:', `    image: ${JSON.stringify(raw.image)}`, '    restart: unless-stopped'];
+  if (raw.port !== undefined) {
+    if (!Number.isInteger(raw.port) || (raw.port as number) < 1 || (raw.port as number) > 65535) throw new Error('A port is a number from 1 to 65535.');
+    lines.push('    ports:', `      - ${JSON.stringify(`${await pickPort()}:${raw.port as number}`)}`);
+  }
   const volumes = Array.isArray(raw.volumes) ? raw.volumes : [];
   if (volumes.length) {
     lines.push('    volumes:');
@@ -1173,74 +1332,38 @@ function imageCompose(raw: Json): string {
   return `${lines.join('\n')}\n`;
 }
 
-async function freeId(name: string): Promise<string> {
-  const base = (name
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36)
-    .replace(/-+$/, '')) || 'server';
-  for (let n = 1; n < 100; n++) {
-    const id = n === 1 ? base : `${base}-${n}`;
-    if (!fs.existsSync(serverDir(id))) return id;
-  }
-  throw new Error('There are too many servers by that name.');
-}
-
 async function create(raw: unknown): Promise<ServerInfo> {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid server');
   const input = raw as Json;
   await ready();
-  const name = cleanName(input.name);
-  const description = typeof input.description === 'string' ? input.description.trim().slice(0, 500) : '';
+  const id = cleanName(input.name);
+  if (fs.existsSync(serverDir(id))) throw new Error(`There’s already a server called “${id}”.`);
+  const clash = (await serverIds()).find((other) => projectNameOf(other) === projectNameOf(id));
+  if (clash) throw new Error(`“${clash}” would have the same compose project name (${projectNameOf(id)}): choose another name.`);
   let compose: string;
-  let entry: ServerEntry | null = null;
   if (typeof input.compose === 'string') {
     if (!input.compose.trim()) throw new Error('A compose file can’t be empty.');
     if (input.compose.length > MAX_COMPOSE) throw new Error('That compose file is too big.');
     compose = input.compose.endsWith('\n') ? input.compose : `${input.compose}\n`;
-    if (input.entry !== undefined && input.entry !== null) {
-      entry = entryOf(input.entry);
-      if (!entry) throw new Error('A way in is a service, the port it serves on, and whether it’s a web page.');
-    }
   } else {
-    compose = imageCompose(input);
-    if (input.port !== undefined) {
-      if (!Number.isInteger(input.port) || (input.port as number) < 1 || (input.port as number) > 65535) throw new Error('A port is a number from 1 to 65535.');
-      entry = { service: 'app', port: input.port as number, web: input.web !== false };
-    }
+    compose = await imageCompose(input);
   }
 
   await fsp.mkdir(SERVERS_DIR, { recursive: true });
-  const id = await freeId(name);
   const dir = serverDir(id);
   await fsp.mkdir(dir);
   try {
     await fsp.mkdir(path.join(dir, 'data'));
     await fsp.writeFile(path.join(dir, 'compose.yaml'), compose);
-    const { project, error } = await resolve(id);
+    const { error } = await resolve(id);
     if (error) throw new Error(error);
-    // A way in when none was given: the first port compose.yaml publishes.
-    if (!entry) {
-      for (const [service, s] of services(project)) {
-        const p = portSpecs(s).find((spec) => spec.protocol === 'tcp' && spec.target);
-        if (p) {
-          entry = { service, port: p.target, web: true };
-          break;
-        }
-      }
-    }
-    if (entry && !services(project).some(([n]) => n === entry!.service)) throw new Error(`It has no service called “${entry.service}”.`);
-    await writeConfig(id, { name, description, entry, autostart: input.autostart !== false, network: 'local', created: Date.now() });
   } catch (error) {
     await fsp.rm(dir, { recursive: true, force: true });
     resolved.delete(id);
     throw error;
   }
   const { project } = await resolve(id);
-  if (isApproved(id, risks(id, project))) return start(id);
+  if (isApproved(id, risks(id, project))) return start(id, input.autostart !== false);
   changed();
   return info(id);
 }

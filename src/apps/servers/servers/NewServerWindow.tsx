@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { cleanServersError, type ServersStatus } from '@/lib/servers';
+import { cleanServersError, serverNameProblem, type ServersStatus } from '@/lib/servers';
 import { FormWindow, PillButton, SegmentedControl } from '@/shared/appChrome';
 import { appLink } from '@/shared/launch';
 import { useBridge } from './bridge';
@@ -19,15 +19,6 @@ const COMPOSE_EXAMPLE = `services:
     ports: ["8080:80"]
     volumes: ["./data/site:/usr/share/nginx/html:ro"]
 `;
-
-/** `web:8080`, `web:8080/admin`, or nothing. */
-function parseEntry(text: string, web: boolean) {
-  const t = text.trim();
-  if (!t) return { entry: undefined };
-  const m = /^([A-Za-z0-9][A-Za-z0-9_.-]*):(\d{1,5})(\/.*)?$/.exec(t);
-  if (!m || Number(m[2]) < 1 || Number(m[2]) > 65535) return { error: 'Its way in is a service and the port it serves on, like web:8080.' };
-  return { entry: { service: m[1], port: Number(m[2]), web, ...(m[3] && m[3] !== '/' ? { path: m[3] } : {}) } };
-}
 
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -49,8 +40,6 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
   const [port, setPort] = useState('');
   const [keep, setKeep] = useState('');
   const [compose, setCompose] = useState(COMPOSE_EXAMPLE);
-  const [entry, setEntry] = useState('');
-  const [web, setWeb] = useState(true);
   const [autostart, setAutostart] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -68,12 +57,12 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
       const p = port.trim() ? Number(port) : undefined;
       if (p !== undefined && (!Number.isInteger(p) || p < 1 || p > 65535)) return setError('The port is a number from 1 to 65535.');
       const volumes = keep.split(',').map((v) => v.trim()).filter(Boolean);
-      server = { name, image: image.trim(), port: p, web, volumes, autostart };
+      server = { name, image: image.trim(), port: p, volumes, autostart };
     } else {
-      const parsed = parseEntry(entry, web);
-      if ('error' in parsed) return setError(parsed.error ?? null);
-      server = { name, compose, entry: parsed.entry, autostart };
+      server = { name, compose, autostart };
     }
+    const problem = serverNameProblem(name);
+    if (problem) return setError(problem);
     setSaving(true);
     try {
       const made = await bridge.create(server);
@@ -137,7 +126,7 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
         </Field>
       ) : (
         <>
-          <Field id="name" label="Name">
+          <Field id="name" label="Name" hint="It’s the server’s folder in Servers.">
             <Input id="name" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === 'image' ? 'Jellyfin' : 'My Website'} maxLength={64} />
           </Field>
           {mode === 'image' ? (
@@ -145,7 +134,7 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
               <Field id="image" label="Image" hint="From Docker Hub, GitHub’s registry or any other.">
                 <Input id="image" value={image} onChange={(e) => setImage(e.target.value)} placeholder="docker.io/jellyfin/jellyfin:latest" spellCheck={false} className="font-mono" />
               </Field>
-              <Field id="port" label="Port it serves on" hint="Inside its container, as its documentation says. Din gives it a port on this computer.">
+              <Field id="port" label="Port it serves on" hint="Inside its container, as its documentation says. Din publishes it on a free port here.">
                 <Input id="port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="8096" className="w-32 font-mono" />
               </Field>
               <Field id="keep" label="Folders to keep" hint="Paths in the container whose files are kept in the server’s data folder, by commas.">
@@ -154,18 +143,11 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
             </>
           ) : (
             <>
-              <Field id="compose" label="compose.yaml" hint="Paths in it are from the server’s own folder. Ports are kept to this computer until you choose otherwise.">
+              <Field id="compose" label="compose.yaml" hint="Paths in it are from the server’s own folder. The ports it publishes are how it’s reached, kept to this computer until you choose otherwise.">
                 <Textarea id="compose" rows={12} value={compose} onChange={(e) => setCompose(e.target.value)} spellCheck={false} className="min-h-64 font-mono text-xs" />
-              </Field>
-              <Field id="entry" label="Way in" hint="The service and port people use, like web:80. Left empty, it’s the first port the file publishes.">
-                <Input id="entry" value={entry} onChange={(e) => setEntry(e.target.value)} placeholder="web:80" spellCheck={false} className="w-48 font-mono" />
               </Field>
             </>
           )}
-          <label className="flex items-center gap-3 text-sm">
-            <Switch checked={web} onCheckedChange={setWeb} />
-            It’s a web page
-          </label>
           <label className="flex items-center gap-3 text-sm">
             <Switch checked={autostart} onCheckedChange={setAutostart} />
             Start when the computer starts

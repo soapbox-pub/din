@@ -72,8 +72,8 @@ const INTENTS: Record<string, StartKind | AttachKind> = {
       description: 'From Servers: a new server',
       text: [
         'The user asked, in Din’s Servers app, for a server: a service that keeps running on this computer. What they want is their message below.',
-        `Servers live in ${directory}, the folder you’re working in, each a compose project in a folder of its own, run by rootless Podman under the user’s systemd.`,
-        'Load the servers skill before you start: it explains the folder, server.json and its way in, the rules a compose file is checked against, and the din servers commands that start it and show how it’s getting on.',
+        `Servers live in ${directory}, the folder you’re working in, each a folder of its own with a compose file, run by rootless Podman under the user’s systemd.`,
+        'Load the servers skill before you start: it explains the folder and its compose file, how its ports are reached, the rules a compose file is checked against, and the din servers commands that start it and show how it’s getting on.',
         'Ask the user only what you can’t sensibly choose yourself, and tell them its address once it’s running.',
       ].join('\n'),
     }),

@@ -1,10 +1,10 @@
 import type { ComponentType } from 'react';
-import { ArrowUpRight, FileCode, FolderOpen, Play, RefreshCw, RotateCcw, Settings, ShieldCheck, Square, Trash2 } from 'lucide-react';
-import type { ServerInfo } from '@/lib/servers';
+import { ArrowUpRight, FileCode, FolderOpen, Play, RefreshCw, Pencil, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
+import { webPort, type ServerInfo } from '@/lib/servers';
 import type { MenuItem } from '@/sdk';
 import { isUp, needsApproval } from './bridge';
 
-export type ServerAction = 'open' | 'start' | 'stop' | 'restart' | 'update' | 'approve' | 'compose' | 'settings' | 'showInFiles' | 'remove';
+export type ServerAction = 'open' | 'start' | 'stop' | 'restart' | 'update' | 'approve' | 'compose' | 'rename' | 'showInFiles' | 'remove';
 
 export interface ActionItem {
   id: ServerAction;
@@ -21,7 +21,7 @@ export function serverActions(server: ServerInfo): ActionItem[][] {
   const approval = needsApproval(server);
   return [
     [
-      { id: 'open', label: server.config.entry?.web === false ? 'Copy Address' : 'Open in Browser', icon: ArrowUpRight, enabled: !!server.url && up },
+      { id: 'open', label: 'Open in Browser', icon: ArrowUpRight, enabled: up && !!webPort(server) },
     ],
     [
       up
@@ -34,7 +34,7 @@ export function serverActions(server: ServerInfo): ActionItem[][] {
     ],
     [
       { id: 'compose', label: 'Edit Compose File…', icon: FileCode, enabled: !server.busy },
-      { id: 'settings', label: 'Settings…', icon: Settings, enabled: !server.busy },
+      { id: 'rename', label: 'Rename…', icon: Pencil, enabled: !server.busy },
       { id: 'showInFiles', label: 'Show in Files', icon: FolderOpen, enabled: true },
     ],
     [{ id: 'remove', label: 'Remove…', icon: Trash2, enabled: server.busy !== 'removing', destructive: true }],

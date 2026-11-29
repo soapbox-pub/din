@@ -11,10 +11,12 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cleanFsError, parentPath } from '@/lib/fs';
-import { cleanServersError, serverStateLabel, type ServerInfo, type ServersBridge, type ServersStatus } from '@/lib/servers';
+import { cleanServersError, serverNameProblem, serverStateLabel, webPort, type ServerInfo, type ServersBridge, type ServersStatus } from '@/lib/servers';
 import { cn } from '@/lib/utils';
 import type { MenuItem } from '@/sdk';
 import { useDin, useMenuBar, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
@@ -30,7 +32,6 @@ import { isUp, needsApproval, useBridge, useServers, useServersStatus } from './
 import { ComposeWindow } from './servers/ComposeWindow';
 import { NewServerWindow } from './servers/NewServerWindow';
 import { Overview } from './servers/Overview';
-import { SettingsWindow } from './servers/SettingsWindow';
 import { Sidebar, StateDot } from './servers/Sidebar';
 import { openServerWindow, useServerWindowMessages, type ServerWindow } from './servers/windows';
 
@@ -44,7 +45,7 @@ const SELECTED_KEY = 'servers:selected';
  * restarting, and start with the computer.
  */
 function windowKind({ params }: Launch): ServerWindow | null {
-  if ((params.window === 'compose' || params.window === 'settings') && typeof params.server === 'string') return { window: params.window, server: params.server };
+  if (params.window === 'compose' && typeof params.server === 'string') return { window: 'compose', server: params.server };
   if (params.window === 'new') return { window: 'new' };
   return null;
 }
@@ -62,7 +63,7 @@ export function Servers() {
   const bridge = useBridge();
   const { data: status } = useServersStatus();
   const [kind] = useState(() => windowKind(windowLaunch()));
-  useWindowTitle(kind?.window === 'new' ? 'New Server' : kind?.window === 'compose' ? 'Compose File' : kind?.window === 'settings' ? 'Settings' : 'Servers');
+  useWindowTitle(kind?.window === 'new' ? 'New Server' : kind?.window === 'compose' ? 'Compose File' : 'Servers');
 
   let body: React.ReactNode;
   if (!bridge) {
@@ -106,12 +107,12 @@ export function Servers() {
   );
 }
 
-/** A window Servers opened beside its own: a new server, a compose file, or a server's settings. */
+/** A window Servers opened beside its own: a new server, or a compose file. */
 function FormWindowFor({ kind, status }: { kind: ServerWindow; status: ServersStatus }) {
   const { data: servers, isLoading } = useServers();
   if (kind.window === 'new') return <NewServerWindow status={status} />;
   const server = servers?.find((s) => s.id === kind.server);
-  if (server) return kind.window === 'compose' ? <ComposeWindow key={server.id} server={server} /> : <SettingsWindow key={server.id} server={server} />;
+  if (server) return <ComposeWindow key={server.id} server={server} />;
   return (
     <div className="flex h-full w-full flex-col text-foreground">
       <TitleBar />
@@ -122,14 +123,10 @@ function FormWindowFor({ kind, status }: { kind: ServerWindow; status: ServersSt
   );
 }
 
-/** Open a server's way in: a web page in the browser, else its address copied. */
+/** Open a server in the browser: the first of its ports that's a web page. */
 function openWayIn(server: ServerInfo): void {
-  if (!server.url) return;
-  if (server.config.entry?.web === false) {
-    void navigator.clipboard.writeText(server.url).then(() => toast(`Copied ${server.url}`));
-    return;
-  }
-  void window.open(server.url);
+  const port = webPort(server);
+  if (port?.url) void window.open(port.url);
 }
 
 function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus }) {
@@ -141,6 +138,7 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
   const [removing, setRemoving] = useState<ServerInfo | null>(null);
   const [approving, setApproving] = useState<ServerInfo | null>(null);
   const [opening, setOpening] = useState<ServerInfo | null>(null);
+  const [renaming, setRenaming] = useState<ServerInfo | null>(null);
 
   const server = servers.find((s) => s.id === chosen) ?? servers[0] ?? null;
   const select = (id: string) => {
@@ -188,8 +186,8 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
           return setApproving(target);
         case 'compose':
           return openServerWindow({ window: 'compose', server: id });
-        case 'settings':
-          return openServerWindow({ window: 'settings', server: id });
+        case 'rename':
+          return setRenaming(target);
         case 'showInFiles':
           // Files opens at a folder it's handed, not one named in its params.
           return void din.files.fromPath(parentPath(target.dir)).then(
@@ -204,7 +202,7 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
   );
 
   const setNetwork = (target: ServerInfo, network: 'local' | 'lan') => {
-    if (network === target.config.network) return;
+    if (network === target.network) return;
     if (network === 'lan') setOpening(target);
     else void busy(target.id, () => bridge.configure(target.id, { network }));
   };
@@ -273,15 +271,15 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
                 <RotateCcw {...toolIcon} />
               </ToolButton>
               <ToolButton
-                label={server.config.entry?.web === false ? 'Copy Address' : 'Open in Browser'}
+                label="Open in Browser"
                 onClick={() => act(server, 'open')}
-                disabled={!server.url || !up}
+                disabled={!webPort(server) || !up}
               >
                 <ArrowUpRight {...toolIcon} />
               </ToolButton>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <ToolButton label={`Actions for ${server.config.name}`}>
+                  <ToolButton label={`Actions for ${server.id}`}>
                     <MoreHorizontal {...toolIcon} />
                   </ToolButton>
                 </DropdownMenuTrigger>
@@ -294,7 +292,7 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
                 <Plus {...toolIcon} />
               </ToolButton>
               <div className="ml-2 flex min-w-0 items-center gap-2">
-                <h1 className="truncate text-sm font-semibold @3xl/servers:sr-only">{server.config.name}</h1>
+                <h1 className="truncate text-sm font-semibold @3xl/servers:sr-only">{server.id}</h1>
                 <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <StateDot server={server} />
                   {serverStateLabel(server)}
@@ -336,7 +334,7 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
       <AlertDialog open={!!approving} onOpenChange={(o) => !o && setApproving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Let “{approving?.config.name}” run with more access?</AlertDialogTitle>
+            <AlertDialogTitle>Let “{approving?.id}” run with more access?</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 <p>Its compose file asks for what servers don’t get by themselves:</p>
@@ -369,9 +367,9 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
       <AlertDialog open={!!opening} onOpenChange={(o) => !o && setOpening(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Let other devices reach “{opening?.config.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>Let other devices reach “{opening?.id}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its way in is opened to your network and let through the firewall. Anything on the network can then reach it, and so can the internet if this computer is reachable from it.
+              The ports its compose file publishes are opened to your network and let through the firewall. Anything on the network can then reach them, and so can the internet if this computer is reachable from it.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -381,10 +379,23 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
         </AlertDialogContent>
       </AlertDialog>
 
+      {renaming && (
+        <RenameDialog
+          server={renaming}
+          onClose={() => setRenaming(null)}
+          onRename={(name) =>
+            busy(renaming.id, async () => {
+              const next = await bridge.configure(renaming.id, { name });
+              select(next.id);
+            })
+          }
+        />
+      )}
+
       <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove “{removing?.config.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>Remove “{removing?.id}”?</AlertDialogTitle>
             <AlertDialogDescription>
               Its containers and their volumes are deleted. Its folder, with what it keeps in data/, goes to the Trash.
             </AlertDialogDescription>
@@ -401,6 +412,39 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+/** Naming a server anew: its folder's renamed, and it's brought up again under its new name if it was running. */
+function RenameDialog({ server, onClose, onRename }: { server: ServerInfo; onClose: () => void; onRename: (name: string) => Promise<void> }) {
+  const [name, setName] = useState(server.id);
+  const problem = name.trim() === server.id ? null : serverNameProblem(name);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (problem || name.trim() === server.id) return onClose();
+    void onRename(name.trim()).finally(onClose);
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={submit} className="space-y-4">
+          <DialogHeader>
+            <DialogTitle>Rename “{server.id}”</DialogTitle>
+            <DialogDescription>Its folder in Servers is renamed. If it’s running, it’s brought up again under the new name.</DialogDescription>
+          </DialogHeader>
+          <Input autoFocus aria-label="Name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={!!problem} />
+          {problem && <p className="text-sm text-destructive">{problem}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!!problem || !name.trim()}>
+              Rename
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

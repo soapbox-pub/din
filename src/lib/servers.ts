@@ -4,11 +4,15 @@
  * Podman under the user's systemd, so they start with the computer and go on
  * with Din closed or restarted.
  *
- * A server's folder holds its `compose.yaml` (what runs: one container or
- * several, from images or built from a Containerfile beside it), `.env`
- * (its secrets, which `secret` fills in), `data/` (where its containers keep
- * what they store, by convention) and `server.json`, Din's own description
- * of it (`ServerConfig`). Din adds `.din/` with what it generates.
+ * A server is nothing but its folder: `compose.yaml` (what runs: one
+ * container or several, from images or built from a Containerfile beside
+ * it), `.env` (its secrets, which `secret` fills in) and whatever its
+ * containers keep there (`data/`, by convention). The folder's name is the
+ * server's name, and gives its compose project its name as Docker Compose
+ * does. The ports it publishes are how it's reached. What's this computer's
+ * to decide (whether other devices may reach it, what's been allowed of its
+ * compose file) Din keeps in its own state; whether it starts with the
+ * computer is whether its unit is enabled.
  *
  * The desktop reaches it as `window.dinos.servers` (for `din servers`), the
  * Servers app as `din.system.servers` (the `servers` permission).
@@ -27,8 +31,8 @@ export type ServerState =
   /** It couldn't be brought up (`error` says why). */
   | 'failed';
 
-export interface ServerPort {
-  /** Where it's published on this computer: 127.0.0.1, or 0.0.0.0 for the network. */
+/** A port a container has published, as Podman reports it. */
+export interface ContainerPort {
   hostIp: string;
   hostPort: number;
   containerPort: number;
@@ -48,53 +52,44 @@ export interface ServerContainer {
   status: string;
   /** Its health check's verdict, where it has one. */
   health: 'healthy' | 'unhealthy' | 'starting' | null;
-  ports: ServerPort[];
+  ports: ContainerPort[];
   startedAt: number | null;
 }
 
-/** The way into a server: the port of one of its services that people use. */
-export interface ServerEntry {
+/** A port compose.yaml publishes: how the server is reached. */
+export interface ServerPort {
   service: string;
-  /** The port inside the container. */
-  port: number;
-  /** The port on this computer it's published on; Din picks one if it's left out. */
-  hostPort?: number;
-  /** Whether it's a web page (opened in the browser), or some other protocol (a game, a relay over TCP). */
-  web: boolean;
-  /** Where on it to open, for a web page: `/admin`. */
-  path?: string;
+  containerPort: number;
+  /** On this computer; null where compose.yaml leaves it to Podman and nothing's running to say which. */
+  hostPort: number | null;
+  protocol: 'tcp' | 'udp';
+  /** Whether it answers HTTP, asked of it while it runs; null when that can't be told (it isn't up, or it's UDP). */
+  web: boolean | null;
+  /** How to reach it here: http://localhost:8080/, or localhost:25565. */
+  url: string | null;
+  /** How other devices reach it, while the server's on the network. */
+  lanUrl: string | null;
 }
 
-/** Who can reach a server's way in: this computer alone, or other devices on the network too. */
+/** Who can reach a server's ports: this computer alone, or other devices on the network too. */
 export type ServerNetwork = 'local' | 'lan';
 
-/** server.json: what Din knows of a server besides its compose file. */
-export interface ServerConfig {
-  name: string;
-  /** What it is, in a line. */
-  description: string;
-  entry: ServerEntry | null;
-  /** Whether it starts when the computer does. */
-  autostart: boolean;
-  network: ServerNetwork;
-  created: number;
-}
-
 export interface ServerInfo {
-  /** Its folder's name in ~/Servers, and its compose project's. */
+  /** Its folder's name in ~/Servers, which is its name. */
   id: string;
   dir: string;
-  config: ServerConfig;
+  /** Its compose project's name: compose.yaml's `name`, or the folder's, as Docker Compose makes it. */
+  project: string;
   state: ServerState;
   /** What Din is doing to it, beyond starting and stopping it. */
-  busy: 'updating' | 'removing' | null;
+  busy: 'updating' | 'removing' | 'renaming' | null;
   containers: ServerContainer[];
   /** The services compose.yaml has, whether or not they're running. */
   services: string[];
-  /** Its way in, on this computer: http://localhost:8080/, or localhost:25565. */
-  url: string | null;
-  /** Its way in from other devices, while it's on the network. */
-  lanUrl: string | null;
+  ports: ServerPort[];
+  network: ServerNetwork;
+  /** Whether it starts with the computer (its unit is enabled). */
+  autostart: boolean;
   /**
    * What compose.yaml asks for that a server doesn't get without the user's
    * say-so (a privileged container, a folder outside its own, the host's
@@ -132,21 +127,26 @@ export interface ServerStats {
   pids: number;
 }
 
-/** A new server: a compose file as it is, or one image Din writes one for. */
+/** A new server, by its folder's name: a compose file as it is, or one image Din writes one for. */
 export type NewServer =
-  | { name: string; description?: string; compose: string; entry?: ServerEntry | null; autostart?: boolean }
+  | { name: string; compose: string; autostart?: boolean }
   | {
       name: string;
-      description?: string;
       image: string;
-      /** The port it serves on inside the container, its way in. */
+      /** The port it serves on inside the container, published on a free port here. */
       port?: number;
-      web?: boolean;
       /** Folders in the container kept in the server's data/ folder: `/config`. */
       volumes?: string[];
       environment?: Record<string, string>;
       autostart?: boolean;
     };
+
+/** What can be changed of a server: its name (its folder's, so a rename), starting with the computer, and its network. */
+export interface ServerPatch {
+  name?: string;
+  autostart?: boolean;
+  network?: ServerNetwork;
+}
 
 export interface ServerLogOptions {
   /** One service's, else all of them. */
@@ -166,8 +166,8 @@ export interface ServersBridge {
   restart(id: string): Promise<ServerInfo>;
   /** Pull its images again, rebuild what it builds, and recreate what changed. */
   update(id: string): Promise<ServerInfo>;
-  /** Change what server.json says; a running server is brought up again for a new way in or network. */
-  configure(id: string, patch: Partial<Omit<ServerConfig, 'created'>>): Promise<ServerInfo>;
+  /** Rename it (its folder), start it with the computer or not, or change who can reach it; resolves with it as it is after. */
+  configure(id: string, patch: ServerPatch): Promise<ServerInfo>;
   /** Allow what its compose file asks for (`risks`), as it asks for it now. */
   approve(id: string): Promise<ServerInfo>;
   /** Its compose file's text. */
@@ -215,18 +215,37 @@ export const SERVER_STATE_LABELS: Record<ServerState, string> = {
 export function serverStateLabel(server: Pick<ServerInfo, 'state' | 'busy' | 'risks' | 'approved'>): string {
   if (server.busy === 'updating') return 'Updating…';
   if (server.busy === 'removing') return 'Removing…';
+  if (server.busy === 'renaming') return 'Renaming…';
   if (server.state === 'stopped' && server.risks.length && !server.approved) return 'Needs your approval';
   return SERVER_STATE_LABELS[server.state];
 }
 
-/** A folder name for a server's name: “My Relay” is my-relay. */
-export function serverId(name: string): string {
-  return name
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+/** The port to open a server at: the first that answers HTTP. */
+export function webPort(server: Pick<ServerInfo, 'ports'>): ServerPort | null {
+  return server.ports.find((p) => p.web && p.url) ?? null;
+}
+
+/** Why a folder name can't be a server's, or null if it can. */
+export function serverNameProblem(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return 'A server needs a name.';
+  if (trimmed.length > 64) return 'A name is at most 64 characters.';
+  if (trimmed.includes('/')) return 'A name can’t have a slash in it.';
+  if (trimmed.startsWith('.')) return 'A name can’t start with a dot.';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return 'A name can’t have control characters.';
+  if (!composeProjectName(trimmed)) return 'A name needs a letter or a digit in it.';
+  return null;
+}
+
+/**
+ * The compose project name Docker Compose makes of a folder's name:
+ * lowercased, with everything but letters, digits, `-` and `_` dropped, and
+ * no `-` or `_` to start (compose-go's NormalizeProjectName).
+ */
+export function composeProjectName(folder: string): string {
+  return folder
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/, '');
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[-_]+/, '');
 }

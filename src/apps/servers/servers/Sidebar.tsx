@@ -53,8 +53,8 @@ export function Sidebar({
               <ContextMenuTrigger asChild>
                 <SidebarRow
                   icon={Server}
-                  label={server.config.name}
-                  title={`${server.config.name}: ${serverStateLabel(server)}`}
+                  label={server.id}
+                  title={`${server.id}: ${serverStateLabel(server)}`}
                   selected={server.id === selected}
                   onClick={() => onSelect(server.id)}
                   trailing={<StateDot server={server} className="mr-1" />}
