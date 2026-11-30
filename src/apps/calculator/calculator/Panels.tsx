@@ -25,13 +25,8 @@ export function CalculatorPanel({ kind }: { kind: ToolWindow }) {
   const { line, state } = useCalculator(params);
   useWindowTitle(TOOL_WINDOWS[kind].title);
   useEscapeCloses();
-  if (!line.connected) {
-    return (
-      <Frame kind={kind}>
-        <PanelNote>This window lost the calculator it was opened from. Close it and open it again there.</PanelNote>
-      </Frame>
-    );
-  }
+  // Opened on no line, it's closing (useCalculator).
+  if (!line.connected) return <Frame kind={kind}>{null}</Frame>;
   switch (kind) {
     case 'mode':
       return state ? <ModePanel mode={state.mode} onChange={(mode) => line.post({ type: 'mode', mode })} /> : <Frame kind={kind}>{null}</Frame>;

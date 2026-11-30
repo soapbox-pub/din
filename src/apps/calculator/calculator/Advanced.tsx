@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { BookOpen, Calculator as CalculatorIcon, ChevronDown, Grid2x2, Keyboard, LineChart, ListOrdered, Settings2, Table2, Variable } from 'lucide-react';
 import {
   DropdownMenu,
@@ -417,6 +417,10 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
     }
   });
   useEffect(() => toolLine.post({ type: 'state', mode: state.mode, vars: state.vars }), [toolLine, state.mode, state.vars, asked]);
+  // Gone (the basic calculator shown instead): its panels go too, never
+  // left open on nothing. A layout effect's cleanup, as it runs before the
+  // line's own (a passive effect's) closes it.
+  useLayoutEffect(() => () => toolLine.post({ type: 'close' }), [toolLine]);
   const openTool = (kind: ToolWindow) => toolLine.open({ window: kind }, TOOL_WINDOWS[kind].size);
 
   const onKeyDown = (e: React.KeyboardEvent) => {

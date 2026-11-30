@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParentLine } from '@/shared/childWindows';
 import type { Mode } from './state';
 
@@ -19,7 +19,13 @@ export const TOOL_WINDOWS: Record<ToolWindow, { title: string; size: { width: nu
   matrix: { title: 'New Matrix', size: { width: 520, height: 520 } },
 };
 
-export type ToTool = { type: 'state'; mode: Mode; vars: Record<string, string> };
+export type ToTool =
+  | { type: 'state'; mode: Mode; vars: Record<string, string> }
+  /** The advanced calculator is going away: close. */
+  | { type: 'close' };
+
+/** How long a panel waits for its calculator to answer `ready` before closing. */
+const ANSWER_WITHIN_MS = 1000;
 
 export type FromTool =
   | { type: 'ready' }
@@ -35,12 +41,30 @@ export function toolWindowOf(params: Record<string, unknown>): ToolWindow | null
   return w === 'mode' || w === 'catalog' || w === 'vars' || w === 'matrix' ? w : null;
 }
 
-/** In a panel: the calculator's line, and its mode and variables once it's said them. */
+/**
+ * In a panel: the calculator's line, and its mode and variables once it's
+ * said them. A panel is never left open on nothing: it closes when the
+ * calculator says so, when it wasn't opened on a line, and when no
+ * calculator answers its `ready` within a second.
+ */
 export function useCalculator(params: Record<string, unknown>) {
-  const [state, setState] = useState<ToTool | null>(null);
+  const [state, setState] = useState<Extract<ToTool, { type: 'state' }> | null>(null);
+  const answered = useRef(false);
   const line = useParentLine<FromTool, ToTool>(params, (message) => {
-    if (message.type === 'state') setState(message);
+    if (message.type === 'close') return window.close();
+    answered.current = true;
+    setState(message);
   });
-  useEffect(() => line.post({ type: 'ready' }), [line]);
+  useEffect(() => {
+    if (!line.connected) {
+      window.close();
+      return;
+    }
+    line.post({ type: 'ready' });
+    const timer = setTimeout(() => {
+      if (!answered.current) window.close();
+    }, ANSWER_WITHIN_MS);
+    return () => clearTimeout(timer);
+  }, [line]);
   return { line, state };
 }
