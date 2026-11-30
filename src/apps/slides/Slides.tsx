@@ -19,8 +19,6 @@ import {
   TitleBar,
   ViewButton,
   ZoomSlider,
-  OfficeButton,
-  Field,
   type BackstagePage,
   type PickedColor,
   type RibbonTab,
@@ -28,6 +26,7 @@ import {
 import { FIELD } from '@/shared/office/accent';
 import { extOfPath, imageSize, OpcPackage } from '@/shared/office/ooxml';
 import { useOfficeFile } from '@/shared/office/useOfficeFile';
+import { useOfficeWindows } from '@/shared/office/officeWindows';
 import { Canvas, type Editing, type InsertTool } from './slides/Canvas';
 import { readChart } from './slides/chartData';
 import { FitIcon, NormalViewIcon, NotesIcon, PlayIcon, SorterIcon } from './slides/icons';
@@ -85,7 +84,8 @@ import { DesignSwatch } from './slides/Ribbon';
 import { SlideImage } from './slides/render';
 import { fontName, inheritChain, layoutCtx, resolvePara, resolveRun, slideCtx, textChain } from './slides/resolve';
 import { SlideShow } from './slides/Show';
-import { HeaderFooterDialog } from './slides/HeaderFooter';
+import type { FindQuery } from './slides/FindReplace';
+import type { SlidesWindows } from './slides/windows';
 import { cellLook } from './slides/table';
 import { DEFAULT_TABLE_STYLE } from './slides/tableStyles';
 import { applyPara, applyRun, changeCaseIn, editorLook, growFont, selectedText } from './slides/textEdit';
@@ -181,7 +181,7 @@ export function Slides() {
   const [fitZoom, setFitZoom] = useState(0.6);
   const [show, setShow] = useState<number | null>(null);
   const [focusArea, setFocusArea] = useState<'thumbs' | 'canvas'>('canvas');
-  const [dialog, setDialog] = useState<null | 'find' | 'replace' | 'zoom' | 'footer'>(null);
+  const [dialog, setDialog] = useState<null | 'zoom'>(null);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [gridlines, setGridlines] = useState(false);
   const [colors, setColors] = useState({ font: 'C00000', fill: '4472C4', line: '000000' });
@@ -828,15 +828,19 @@ export function Slides() {
   };
 
   // ---- Find and replace ---------------------------------------------------------------
+  // In a window of its own (slides/FindReplace.tsx), each answering what to say there.
 
-  const [findText, setFindText] = useState('');
-  const [replaceText, setReplaceText] = useState('');
-  const [matchCase, setMatchCase] = useState(false);
   const findPos = useRef<{ slide: number; shape: number; offset: number }>({ slide: 0, shape: -1, offset: 0 });
+  /** What was last looked for: looking for something else starts again from this slide. */
+  const lastFind = useRef<FindQuery | null>(null);
+  const notFound = (q: string) => `We couldn’t find what you were looking for: “${q}”.`;
 
-  const findNext = (): boolean => {
-    if (!findText) return false;
-    const needle = matchCase ? findText : findText.toLowerCase();
+  const findNext = (f: FindQuery): string | null => {
+    const { q, matchCase } = f;
+    if (!q) return null;
+    if (lastFind.current?.q !== q || lastFind.current.matchCase !== matchCase) findPos.current = { slide: slideIndex, shape: -1, offset: 0 };
+    lastFind.current = f;
+    const needle = matchCase ? q : q.toLowerCase();
     const n = deck.slides.length;
     const start = findPos.current;
     for (let k = 0; k <= n; k++) {
@@ -856,19 +860,18 @@ export function Slides() {
           setSel([shape.uid]);
           setEditing(null);
           requestAnimationFrame(() => startEditing({ uid: shape.uid, start: { range: { from: at, to: at + needle.length } } }));
-          return true;
+          return null;
         }
       }
     }
-    setMessage(`We couldn’t find what you were looking for: “${findText}”.`);
-    return false;
+    return notFound(q);
   };
 
-  const replaceAll = () => {
-    if (!findText) return;
+  const replaceAll = ({ q, matchCase }: FindQuery, replaceText: string): string | null => {
+    if (!q) return null;
     let count = 0;
     const flags = matchCase ? 'g' : 'gi';
-    const re = new RegExp(findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
     const fix = (t: TextBody): TextBody => ({
       ...t,
       paras: t.paras.map((p) => ({
@@ -886,19 +889,37 @@ export function Slides() {
     const slides = deck.slides.map((s) => ({ ...s, shapes: s.shapes.map((x) => shapeText(x, fix)) }));
     setEditing(null);
     if (count) setSlides(slides, 'Replace All');
-    setMessage(count ? `All done. We made ${count} replacement${count === 1 ? '' : 's'}.` : `We couldn’t find what you were looking for: “${findText}”.`);
+    return count ? `All done. We made ${count} replacement${count === 1 ? '' : 's'}.` : notFound(q);
   };
 
-  const replaceOne = () => {
+  const replaceOne = (f: FindQuery, replaceText: string): Promise<string | null> => {
     if (ed && !ed.isDestroyed) {
       const sel = selectedText(ed);
-      if (matchCase ? sel === findText : sel.toLowerCase() === findText.toLowerCase()) {
+      if (f.matchCase ? sel === f.q : sel.toLowerCase() === f.q.toLowerCase()) {
         ed.commands.insertContent(replaceText);
-        findPos.current = { ...findPos.current, offset: findPos.current.offset - findText.length + replaceText.length };
+        findPos.current = { ...findPos.current, offset: findPos.current.offset - f.q.length + replaceText.length };
       }
     }
-    setTimeout(findNext, 0);
+    return new Promise((resolve) => setTimeout(() => resolve(findNext(f)), 0));
   };
+
+  // ---- Dialog windows ------------------------------------------------------------------
+
+  const windows = useOfficeWindows<SlidesWindows>({
+    find: {
+      size: { width: 460, height: 280 },
+      state: () => null,
+      act: (a) => (a.op === 'find' ? findNext(a) : a.op === 'replace' ? replaceOne(a, a.r) : replaceAll(a, a.r)),
+    },
+    footer: {
+      size: { width: 480, height: 390 },
+      state: () => (slide ? footerSettings(slide) : null),
+      act: ({ choice, all }) => {
+        const idx = selectedSlides();
+        setSlides(deck.slides.map((s, i) => (all || idx.includes(i) ? applyFooter(deck, s, choice) : s)), 'Header and Footer');
+      },
+    },
+  });
 
   // ---- Design ----------------------------------------------------------------------
 
@@ -1028,7 +1049,7 @@ export function Slides() {
       const t = newTable(id, rows, cols, { x: (deck.w - w) / 2, y: deck.h * 0.25, w, h: 0 }, DEFAULT_TABLE_STYLE);
       commitSlide({ ...slide, shapes: [...slide.shapes, t] }, 'Insert Table', [t.uid]);
     },
-    headerFooter: () => setDialog('footer'),
+    headerFooter: () => windows.open('footer'),
     slideNumber: () => {
       if (ed && !ed.isDestroyed) {
         ed.commands.insertContent({ type: 'field', attrs: { type: 'slidenum', id: '{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}', text: String(slideIndex + 1), props: {} } });
@@ -1087,8 +1108,8 @@ export function Slides() {
         'Arrows',
       ),
     quickStyle,
-    find: () => setDialog('find'),
-    replace: () => setDialog('replace'),
+    find: () => windows.open('find', { mode: 'find' }),
+    replace: () => windows.open('find', { mode: 'replace' }),
     selectAll: () => slide && setSel(slide.shapes.map((s) => s.uid)),
     design: applyDesign,
     colors: (name) => {
@@ -1219,7 +1240,7 @@ export function Slides() {
     }
     if (mod && (k === 'f' || k === 'h')) {
       handled();
-      setDialog(k === 'f' ? 'find' : 'replace');
+      windows.open('find', { mode: k === 'f' ? 'find' : 'replace' });
       return;
     }
     if (editing) {
@@ -1468,9 +1489,7 @@ export function Slides() {
         canUndo={hist.index > 0 && !editing}
         canRedo={hist.index < hist.entries.length - 1 && !editing}
         search={{ placeholder: 'Search', onSearch: (q) => {
-          setFindText(q);
-          findPos.current = { slide: slideIndex, shape: -1, offset: 0 };
-          setDialog('find');
+          windows.open('find', { mode: 'find', find: q });
         } }}
       />
       <RibbonTabs tabs={tabs} active={activeTab} onSelect={setTab} onFile={() => setBackstage('home')} collapsed={collapsed} onToggleCollapsed={() => setCollapsed((c) => !c)} />
@@ -1659,63 +1678,7 @@ export function Slides() {
         </ContextMenu>
       )}
 
-      {dialog === 'find' || dialog === 'replace' ? (
-        <OfficeDialog
-          title={dialog === 'find' ? 'Find' : 'Replace'}
-          onCancel={() => setDialog(null)}
-          width={420}
-          footer={
-            <>
-              <OfficeButton primary onClick={() => findNext()}>Find Next</OfficeButton>
-              {dialog === 'replace' && <OfficeButton onClick={replaceOne}>Replace</OfficeButton>}
-              {dialog === 'replace' && <OfficeButton onClick={replaceAll}>Replace All</OfficeButton>}
-              {dialog === 'find' && <OfficeButton onClick={() => setDialog('replace')}>Replace…</OfficeButton>}
-              <OfficeButton onClick={() => setDialog(null)}>Close</OfficeButton>
-            </>
-          }
-        >
-          <div className="space-y-2">
-            <Field label="Find what:">
-              <input
-                autoFocus
-                value={findText}
-                onChange={(e) => {
-                  setFindText(e.target.value);
-                  findPos.current = { slide: slideIndex, shape: -1, offset: 0 };
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    findNext();
-                  }
-                }}
-                className={`${FIELD} w-64`}
-              />
-            </Field>
-            {dialog === 'replace' && (
-              <Field label="Replace with:">
-                <input value={replaceText} onChange={(e) => setReplaceText(e.target.value)} className={`${FIELD} w-64`} />
-              </Field>
-            )}
-            <label className="flex items-center gap-2 text-[13px]">
-              <input type="checkbox" checked={matchCase} onChange={(e) => setMatchCase(e.target.checked)} className="accent-[#c43e1c]" /> Match case
-            </label>
-          </div>
-        </OfficeDialog>
-      ) : null}
 
-      {dialog === 'footer' && slide && (
-        <HeaderFooterDialog
-          initial={footerSettings(slide)}
-          onCancel={() => setDialog(null)}
-          onApply={(c, all) => {
-            const idx = selectedSlides();
-            setSlides(deck.slides.map((s, i) => (all || idx.includes(i) ? applyFooter(deck, s, c) : s)), 'Header and Footer');
-            setDialog(null);
-          }}
-        />
-      )}
 
       {dialog === 'zoom' && <ZoomDialog zoom={Math.round(effZoom * 100)} onCancel={() => setDialog(null)} onOk={(z) => { setZoom(z === null ? null : z / 100); setDialog(null); }} />}
 
