@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Din } from '@/sdk/din';
 import { appLink } from './launch';
 
@@ -60,4 +60,89 @@ export function childChannel<T>(name: string) {
       }, []);
     },
   };
+}
+
+// ---- a private line between a window and its child windows ----
+
+/** The launch param a child window finds its line to the window that opened it by. */
+const LINE_PARAM = 'line';
+
+const lineName = (line: string) => `din-child-line:${line}`;
+
+/**
+ * A window's line to the child windows it opens (a document's Format Cells,
+ * its Find and Replace): `open` opens one on it, `post` tells them all, and
+ * `onMessage` hears what they say. Private to this window and its children:
+ * another window of the app, on another document, hears none of it.
+ * `ToChild` is what this window says, `ToParent` what its children do.
+ */
+export function useChildLine<ToChild, ToParent>(onMessage: (message: ToParent) => void) {
+  const [line] = useState(() => crypto.randomUUID());
+  const latest = useRef(onMessage);
+  useEffect(() => {
+    latest.current = onMessage;
+  });
+  const channel = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    const c = new BroadcastChannel(lineName(line));
+    c.onmessage = (e: MessageEvent<{ from: 'child'; message: ToParent }>) => {
+      if (e.data?.from === 'child') latest.current(e.data.message);
+    };
+    channel.current = c;
+    return () => {
+      c.close();
+      channel.current = null;
+    };
+  }, [line]);
+  return useMemo(
+    () => ({
+      /** Open a child window of this one on this line. */
+      open(params: ChildWindowParams, size: ChildWindowSize): void {
+        openChildWindow({ ...params, [LINE_PARAM]: line }, size);
+      },
+      /** Tell this window's children. */
+      post(message: ToChild): void {
+        channel.current?.postMessage({ from: 'parent', message });
+      },
+    }),
+    [line],
+  );
+}
+
+/**
+ * A child window's line to the window that opened it (`useChildLine`'s
+ * `open`): `post` tells it, `onMessage` hears what it says. `connected` is
+ * false in a window that wasn't opened on a line (restored on its own, or
+ * opened some other way), which should then say so and offer to close.
+ * `ToParent` is what this window says, `ToChild` what its parent does.
+ */
+export function useParentLine<ToParent, ToChild>(params: Record<string, unknown> | undefined, onMessage?: (message: ToChild) => void) {
+  const line = typeof params?.[LINE_PARAM] === 'string' ? (params[LINE_PARAM] as string) : null;
+  const latest = useRef(onMessage);
+  useEffect(() => {
+    latest.current = onMessage;
+  });
+  const channel = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (!line) return;
+    const c = new BroadcastChannel(lineName(line));
+    c.onmessage = (e: MessageEvent<{ from: 'parent'; message: ToChild }>) => {
+      if (e.data?.from === 'parent') latest.current?.(e.data.message);
+    };
+    channel.current = c;
+    return () => {
+      c.close();
+      channel.current = null;
+    };
+  }, [line]);
+  return useMemo(
+    () => ({
+      connected: line !== null,
+      /** Tell the window that opened this one. */
+      post(message: ToParent): void {
+        channel.current?.postMessage({ from: 'child', message });
+      },
+    }),
+    [line],
+  );
 }
