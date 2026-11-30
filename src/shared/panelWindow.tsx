@@ -1,6 +1,6 @@
-import { useId, type ComponentProps, type ComponentType, type ReactNode, type Ref } from 'react';
+import { useLayoutEffect, useId, type ComponentProps, type ComponentType, type ReactNode, type Ref } from 'react';
 import { ArrowLeft, ChevronRight, X } from 'lucide-react';
-import { WindowControls, WindowDragRegion } from '@/sdk/react';
+import { useDin, WindowControls, WindowDragRegion } from '@/sdk/react';
 import { cn } from '@/lib/utils';
 import { ContentPane, PillButton } from './appChrome';
 import { focusRing } from './appChromeStyles';
@@ -71,6 +71,17 @@ export interface PanelWindowProps {
 }
 
 /**
+ * In an app's window, the window's title bar is the panel's own: an app
+ * whose manifest has the desktop draw its frame (`standard`) would
+ * otherwise show two.
+ */
+function OwnTitleBar() {
+  const din = useDin();
+  useLayoutEffect(() => din.window.setChrome({ frame: 'custom' }), [din]);
+  return null;
+}
+
+/**
  * A window of its own for a form, settings or details, as App Info is
  * (see the top of this file).
  */
@@ -89,6 +100,8 @@ export function PanelWindow({
   bare,
   children,
 }: PanelWindowProps) {
+  // An app's (the region is window.din's); the desktop's draw their own header.
+  const ownTitleBar = Region === WindowDragRegion ? <OwnTitleBar /> : null;
   const column = bare ? children : (
     <div key={pageKey} className={cn('mx-auto flex w-full flex-col gap-4 [&>*]:shrink-0', WIDTHS[width], look === 'mac' ? 'p-4' : 'px-4 py-3', className)}>
       {description && <p className={cn('px-1', look === 'mac' ? 'text-sm text-muted-foreground' : 'text-[13px] text-[#1b1b1b]')}>{description}</p>}
@@ -99,6 +112,7 @@ export function PanelWindow({
   if (look === 'windows') {
     return (
       <PanelLookContext.Provider value="windows">
+        {ownTitleBar}
         <div
           className="flex h-full w-full flex-col bg-[linear-gradient(#cddff3,#b4cbe8_28px,#c3d6ee)] px-1.5 pb-1.5 text-[13px] text-[#1b1b1b] [color-scheme:light]"
           style={{ fontFamily: "'Inter Variable', 'Segoe UI', system-ui, sans-serif" }}
@@ -125,6 +139,7 @@ export function PanelWindow({
 
   return (
     <PanelLookContext.Provider value="mac">
+      {ownTitleBar}
       <div className="flex h-full w-full flex-col text-foreground">
         {/* As App Info's and Settings': the title bar is the window's
             frosted frame, and the content sits in it on a solid, rounded pane. */}
