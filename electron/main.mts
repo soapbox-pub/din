@@ -272,12 +272,17 @@ protocol.registerSchemesAsPrivileged([
     // Built-in apps (electron/din-apps.mts): an origin of their own each,
     // secure, fetchable and streamable, but none of the desktop's app:. A
     // service worker each, for work done while no window is open
-    // (electron/din-app-workers.mts).
+    // (electron/din-app-workers.mts). CORS-enabled for the sandboxed frames
+    // apps show strangers' files in (src/frames), an opaque origin that loads
+    // Din's built modules from the app's own: din-apps.mts answers such a
+    // request, and no other cross-origin one, so one app still can't read
+    // another's files.
     scheme: DIN_SCHEME,
     privileges: {
       standard: true,
       secure: true,
       supportFetchAPI: true,
+      corsEnabled: true,
       stream: true,
       allowServiceWorkers: true,
       codeCache: true,

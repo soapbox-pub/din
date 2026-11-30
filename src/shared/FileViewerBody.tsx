@@ -1,7 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileArchive, Folder } from 'lucide-react';
-import { cn } from '@/lib/utils';
 import { cleanFsError, fileUrl, formatBytes, getFsBridge } from '@/lib/fs';
 import {
   fileCategory,
@@ -17,6 +16,7 @@ import { useFileContent } from '@/hooks/useFileSystem';
 import { Skeleton } from '@/components/ui/skeleton';
 import { FeatureInstallButton } from '@/shared/FeatureInstall';
 import { FileIcon } from '@/shared/FileIcon';
+import { IsolatedFileView, type IsolatedKind } from '@/shared/IsolatedFileView';
 import { decodeText, encodeText, isUtf16, type TextEncoding } from '@/shared/textEncoding';
 
 /** Cap for text reads; bigger files show read-only, truncated. */
@@ -24,11 +24,7 @@ const TEXT_MAX_BYTES = 1024 * 1024;
 /** Never render more text than this (keeps the DOM responsive). */
 const TEXT_MAX_CHARS = 512 * 1024;
 
-/** pdf.js is big: it's loaded the first time a PDF is shown. */
-const PdfView = lazy(() => import('@/shared/PdfView'));
-/** So is three.js: it's loaded the first time a 3D model is shown. */
-const ModelView = lazy(() => import('@/shared/model/ModelView'));
-/** The cursor converter too: the first time a cursor theme is shown. */
+/** The cursor converter is big: it's loaded the first time a cursor theme is shown. */
 const CursorThemeView = lazy(() => import('@/shared/CursorThemeView').then((m) => ({ default: m.CursorThemeView })));
 
 export interface FileViewerBodyProps {
@@ -68,37 +64,32 @@ export function FileViewerBody({
   // where it was (the page, the zoom, the time) rather than starting over.
   const url = base && `${base}${mtimeMs ? `?v=${Math.floor(mtimeMs)}` : ''}`;
 
-  if (isViewableImage(name)) return url ? <ImageView key={base} url={url} name={name} /> : null;
-  if (isPlayableVideo(name)) {
-    if (!url) return <div className="h-full bg-black" />;
-    return (
-      <div className="grid h-full place-items-center bg-black">
-        <MediaPlayer key={base} kind="video" url={url} className="max-h-full max-w-full" />
-      </div>
-    );
-  }
-  if (isPlayableAudio(name)) {
+  // What decodes the file runs in the file viewer's sandboxed frame, never
+  // here (IsolatedFileView). One frame, told each file in turn, so stepping
+  // through a folder doesn't load it again.
+  const isolated: IsolatedKind | null = isViewableImage(name)
+    ? 'image'
+    : isPlayableVideo(name)
+      ? 'video'
+      : isPlayableAudio(name)
+        ? 'audio'
+        : category === 'pdf'
+          ? 'pdf'
+          : isViewableModel(name)
+            ? 'model'
+            : null;
+  if (isolated === 'audio') {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-6 p-6">
         <FileIcon path={path} name={name} kind="file" size={size} mtimeMs={mtimeMs} px={96} />
         <p className="max-w-full truncate text-lg font-medium text-foreground">{name}</p>
-        {url && <MediaPlayer key={base} kind="audio" url={url} className="w-full max-w-md" />}
+        {url && base && <IsolatedFileView kind="audio" url={url} name={name} viewKey={base} className="h-16 w-full max-w-md" />}
       </div>
     );
   }
-  if (category === 'pdf') {
-    return (
-      <Suspense fallback={null}>
-        {url && <PdfView key={base} url={url} />}
-      </Suspense>
-    );
-  }
-  if (isViewableModel(name)) {
-    return (
-      <Suspense fallback={null}>
-        {url && <ModelView key={url} url={url} name={name} />}
-      </Suspense>
-    );
+  if (isolated) {
+    if (!url || !base) return isolated === 'video' ? <div className="h-full bg-black" /> : null;
+    return <IsolatedFileView kind={isolated} url={url} name={name} viewKey={base} />;
   }
   if (isCursorTheme(name)) {
     return (
@@ -136,114 +127,6 @@ function useFileUrl(path: string | null): string | null {
     };
   }, [path]);
   return got && got.path === path ? got.url : null;
-}
-
-/** Each press of + or - zooms by this factor. */
-const ZOOM_STEP = 1.25;
-const MIN_ZOOM = 0.05;
-const MAX_ZOOM = 32;
-/** Padding around the picture when fit to the window (Tailwind p-4). */
-const FIT_PADDING = 16;
-
-function ImageView({ url, name }: { url: string; name: string }) {
-  // Fit to the window (null), or a scale of the picture's own size. Click
-  // switches between fit and actual size; + and - zoom in and out, 0 fits.
-  const [zoom, setZoom] = useState<number | null>(null);
-  // A version that fails (caught half-written) is replaced by the next.
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const failed = failedUrl === url;
-  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  // The point of the picture at the middle of the view, as fractions of the
-  // scrolled area, kept there across a zoom.
-  const anchor = useRef<{ x: number; y: number } | null>(null);
-
-  const zoomTo = useCallback((next: (current: number) => number | null) => {
-    const scroller = scrollRef.current;
-    if (!scroller || !natural) return;
-    anchor.current = {
-      x: (scroller.scrollLeft + scroller.clientWidth / 2) / scroller.scrollWidth,
-      y: (scroller.scrollTop + scroller.clientHeight / 2) / scroller.scrollHeight,
-    };
-    setZoom((z) => {
-      // Zooming from fit starts at the scale fit was showing.
-      const current = z ?? Math.min(
-        (scroller.clientWidth - 2 * FIT_PADDING) / natural.width,
-        (scroller.clientHeight - 2 * FIT_PADDING) / natural.height,
-      );
-      const value = next(current);
-      return value === null ? null : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
-    });
-  }, [natural]);
-
-  useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    const a = anchor.current;
-    anchor.current = null;
-    if (!scroller || !a) return;
-    scroller.scrollLeft = a.x * scroller.scrollWidth - scroller.clientWidth / 2;
-    scroller.scrollTop = a.y * scroller.scrollHeight - scroller.clientHeight / 2;
-  }, [zoom]);
-
-  // The keys arrive wherever focus sits around the picture (the Preview
-  // window keeps it on its own root), so listen on the document and take
-  // the ones aimed at an element holding this view.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const scroller = scrollRef.current;
-      const target = e.target;
-      if (!scroller || !(target instanceof Element) || e.altKey || e.metaKey) return;
-      if (!target.contains(scroller) && !scroller.contains(target)) return;
-      if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
-      let step: ((z: number) => number | null) | undefined;
-      if (e.key === '+' || e.key === '=') step = (z) => z * ZOOM_STEP;
-      else if (e.key === '-' || e.key === '_') step = (z) => z / ZOOM_STEP;
-      else if (e.key === '0') step = () => null;
-      if (!step) return;
-      e.preventDefault();
-      zoomTo(step);
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [zoomTo]);
-
-  if (failed) {
-    return (
-      <p className="grid h-full place-items-center p-6 text-sm text-muted-foreground">
-        This image can’t be shown.
-      </p>
-    );
-  }
-  return (
-    <div className="relative h-full">
-      <div
-        ref={scrollRef}
-        className={cn(
-          'h-full overflow-auto bg-[repeating-conic-gradient(var(--color-muted)_0_25%,transparent_0_50%)] bg-[length:16px_16px]',
-          zoom === null ? 'cursor-zoom-in p-4' : 'cursor-zoom-out',
-        )}
-        onClick={() => zoomTo(() => (zoom === null ? 1 : null))}
-      >
-        <div className={cn(zoom === null ? 'size-full' : 'grid min-h-full w-max min-w-full place-items-center')}>
-          <img
-            key={url}
-            src={url}
-            alt={name}
-            draggable={false}
-            onLoad={(e) => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
-            onError={() => setFailedUrl(url)}
-            style={zoom !== null && natural ? { width: natural.width * zoom, height: natural.height * zoom } : undefined}
-            className={cn(zoom === null ? 'size-full object-contain' : 'max-w-none')}
-          />
-        </div>
-      </div>
-      {zoom !== null && (
-        <span className="pointer-events-none absolute right-3 bottom-3 rounded-md bg-background/80 px-2 py-0.5 text-xs tabular-nums text-foreground shadow-sm backdrop-blur">
-          {Math.round(zoom * 100)}%
-        </span>
-      )}
-    </div>
-  );
 }
 
 function ArchiveView({ path, mtimeMs, onExtract }: { path: string; mtimeMs: number | null; onExtract?: () => void }) {
@@ -550,49 +433,6 @@ function TextEditor({
         </button>
       </div>
     </div>
-  );
-}
-
-/**
- * A video or a song that plays from where it was when its file changes:
- * at once while it's paused, and once it's paused or ends while playing,
- * so a change never cuts it off. Only the first version plays by itself.
- */
-function MediaPlayer({ kind, url, className }: { kind: 'video' | 'audio'; url: string; className?: string }) {
-  const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null);
-  const [src, setSrc] = useState(url);
-  const [first] = useState(url);
-  const resumeAt = useRef<number | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || url === src) return;
-    const swap = () => {
-      resumeAt.current = el.ended ? null : el.currentTime;
-      setSrc(url);
-    };
-    if (el.paused || el.ended) {
-      swap();
-      return;
-    }
-    el.addEventListener('pause', swap, { once: true });
-    return () => el.removeEventListener('pause', swap);
-  }, [url, src]);
-
-  const Tag = kind;
-  return (
-    <Tag
-      ref={ref}
-      src={src}
-      controls
-      autoPlay={src === first}
-      onLoadedMetadata={(e) => {
-        const at = resumeAt.current;
-        resumeAt.current = null;
-        if (at !== null) e.currentTarget.currentTime = Math.min(at, e.currentTarget.duration || at);
-      }}
-      className={className}
-    />
   );
 }
 

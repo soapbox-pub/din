@@ -42,6 +42,13 @@ function dinApps(): Plugin {
     ? fs.readdirSync(appsDir).filter((id) => fs.existsSync(path.join(appsDir, id, "index.html")))
     : [];
   const workers = pages.filter((id) => fs.existsSync(path.join(appsDir, id, "sw.ts")));
+  // Frames apps show strangers' files in (src/frames/<name>/index.html,
+  // src/shared/IsolatedFileView.tsx): pages any app loads from its own
+  // origin, sandboxed.
+  const framesDir = path.resolve(__dirname, "src/frames");
+  const frames = fs.existsSync(framesDir)
+    ? fs.readdirSync(framesDir).filter((name) => fs.existsSync(path.join(framesDir, name, "index.html")))
+    : [];
   return {
     name: "din-apps",
     config: () => ({
@@ -51,6 +58,7 @@ function dinApps(): Plugin {
             main: path.resolve(__dirname, "index.html"),
             ...Object.fromEntries(pages.map((id) => [`app-${id}`, path.join(appsDir, id, "index.html")])),
             ...Object.fromEntries(workers.map((id) => [`appsw-${id}`, path.join(appsDir, id, "sw.ts")])),
+            ...Object.fromEntries(frames.map((name) => [`frame-${name}`, path.join(framesDir, name, "index.html")])),
           },
           output: {
             entryFileNames: (chunk: { name: string }) =>
@@ -70,6 +78,8 @@ function dinApps(): Plugin {
         // A profiling build is served from localhost too (scripts/perf-profile.mjs), framing its apps the same way.
         if (!ctx.server && !PROFILE_BUILD) return { html, tags };
         if (app) return { html: ctx.server ? html.replace("connect-src ", "connect-src ws://localhost:* ") : html, tags };
+        // A frame (src/frames) needs the HMR client's socket in development, and nothing else.
+        if (ctx.path.startsWith("/src/frames/")) return ctx.server ? html.replace("connect-src ", "connect-src ws://localhost:* ") : html;
         return html.replace("frame-src ", "frame-src http://*.localhost:* ");
       },
     },

@@ -76,9 +76,10 @@ export default defineConfig(
   },
   {
     // Built-in apps and the code they share run in their own documents and
-    // reach the desktop only through window.din (docs/din/README.md).
+    // reach the desktop only through window.din (docs/din/README.md); the
+    // frames they show strangers' files in (src/frames) reach nothing at all.
     name: "app/apps",
-    files: ["src/apps/**/*.{ts,tsx}", "src/shared/**/*.{ts,tsx}", "src/sdk/**/*.{ts,tsx}"],
+    files: ["src/apps/**/*.{ts,tsx}", "src/shared/**/*.{ts,tsx}", "src/sdk/**/*.{ts,tsx}", "src/frames/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": ["error", {
         paths: [{ name: "electron", message: "Electron IPC belongs to the preloads: apps use window.din." }],
@@ -184,9 +185,10 @@ export default defineConfig(
     },
   },
   {
-    // A widget is one page with nothing to link: no web manifest or Open Graph.
+    // A widget is one page with nothing to link: no web manifest or Open
+    // Graph. Nor is a frame apps show strangers' files in (src/frames).
     name: "app/widgets-html",
-    files: ["src/widgets/**/*.html"],
+    files: ["src/widgets/**/*.html", "src/frames/**/*.html"],
     rules: {
       "@html-eslint/require-open-graph-protocol": "off",
       "custom/require-webmanifest": "off",

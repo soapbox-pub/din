@@ -223,6 +223,18 @@ is cheap: when the desktop grants `fs`, main gives the window a URL base
 (`din-file://<token>`) that serves any path but Din's own profile, for as
 long as the grant lasts.
 
+### Thumbnails and previews
+
+An app never decodes a picture or a video that isn't Din's own
+([security-model.md](../security-model.md#strangers-files)). Any `din-file:`
+URL takes `?thumb=<px>`: the picture, or a frame of the video, decoded in
+main's sandboxed image decoder, as a PNG no more than `px` (up to 4096) on
+its longest side (`decodedImageUrl(url, px)` in `src/lib/fs.ts`), and
+`?icon`, a program's own icon (an AppImage's, an `.exe`'s) made the same
+way. A full preview goes in `IsolatedFileView` (`src/shared`), which
+frames `src/frames/file-viewer` from the app's origin, sandboxed; the
+app's CSP needs `'self'` in `frame-src`.
+
 ## Uploading to Blossom
 
 `din.files.upload(handle)`, for apps with `nostr`, puts a file the app

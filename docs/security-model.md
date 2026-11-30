@@ -201,9 +201,53 @@ main gain over today, where every app could read the whole home folder.
 - The apps' session grants only clipboard, fullscreen and pointer lock;
   every other permission request is refused without a prompt.
 - Apps can't frame `app://` and can't fetch it: the apps' session has no
-  `app:` handler at all, and Chromium allows cross-origin requests only on
-  http(s)-like schemes, so one `din://` app can't fetch another's files
-  either.
+  `app:` handler at all. `din:` is CORS-enabled, for the sandboxed frames
+  below, but `electron/din-apps.mts` answers a cross-origin request only
+  from an opaque origin (`Origin: null`), and only with Din's built files,
+  which every app loads from its own origin anyway; another app's origin
+  gets no CORS header, so one `din://` app can't read another's files, and
+  an app the `din` command runs from a folder is never answered so.
+
+## Strangers' files
+
+A file built to exploit a bug in an image, video, font or PDF decoder (as
+libwebp's was in 2023) gets whatever the process that decodes it holds. So
+nothing with powers decodes a picture, a video, a PDF or a 3D model that
+isn't Din's own:
+
+- **Main** never decodes one (no `nativeImage.createFromBuffer`,
+  `createFromPath` or `createFromDataURL` on what came from elsewhere).
+  `electron/image-decoder.mts` does it in a hidden, sandboxed window with no
+  Node, in an in-memory session that cancels every request but its own
+  page, `blob:` pictures and the videos it's handed, and refuses every
+  permission. It sends back a width, a height and that many pixels, which
+  main checks and makes a NativeImage of with `createFromBitmap`, so what's
+  shown is a PNG or JPEG Din encoded: programs' icons, senders' pictures and
+  BIMI logos, MMS pictures, web pages' notification icons and favicons, box
+  art, extensions' toolbar icons, the boot screen's wallpaper.
+- **Thumbnails and small pictures** of files come the same way:
+  `din-file:` URLs take `?thumb=<px>` (`decodedImageUrl()` in
+  `src/lib/fs.ts`) and `?icon`, and Mail's picture attachments
+  `mail.attachmentPreview`. The desktop, Files, the file picker, the share
+  sheet and the Assistant show those PNGs, never the file.
+- **Full previews** (Files' Quick Look, Preview, the Assistant's file pane)
+  are drawn in `src/frames/file-viewer`, a page of Din's build that the app
+  frames from its own origin with `sandbox="allow-scripts"`
+  (`src/shared/IsolatedFileView.tsx`): an opaque origin, which Chromium
+  gives a process of its own, with no `window.din` and a CSP that loads
+  only Din's scripts and the file. A picture, a video or a song streams
+  from its `din-file:` URL; a PDF's or a model's bytes are handed over. The
+  frame posts back only keys it didn't use.
+- **An email** is drawn in a frame of the same kind (`sandbox="allow-scripts"`,
+  never `allow-same-origin`), whose one script, `public/mail-message-frame.js`,
+  tells Mail its height and its link clicks.
+- **Archives** are listed for a preview only with the archive tools in
+  bubblewrap's sandbox; where it can't run, the listing is refused.
+
+What's left decodes in a process with powers: the desktop's pictures from
+the web (Nostr avatars, media artwork from pages, `img-src https:`), the
+cursor-theme preview (Files, Preview), and media an app plays as its job
+(Media Player).
 
 ## Hangs and crashes
 

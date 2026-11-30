@@ -497,13 +497,29 @@ function notFound(): Response {
   return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } });
 }
 
+/**
+ * A request from an opaque origin (a sandboxed frame of Din's own build in
+ * an app's window, src/frames) may read the answer: Din's built files are
+ * the same in every app, and any app reads them from its own origin anyway.
+ * Another app's origin is never answered so (no header, so CORS refuses
+ * it), and an app the `din` command runs from a folder never.
+ */
 async function serve(request: Request): Promise<Response> {
+  const appId = appIdOf(request.url);
+  const launched = options && appId ? options.serveLaunched(appId, request) : null;
+  if (launched) return launched;
+  const response = await serveBuilt(request);
+  if (request.headers.get('origin') !== 'null' || !response.ok) return response;
+  const headers = new Headers(response.headers);
+  headers.set('access-control-allow-origin', '*');
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function serveBuilt(request: Request): Promise<Response> {
   const opts = options;
   const url = new URL(request.url);
   const appId = appIdOf(request.url);
   if (!opts || !appId) return notFound();
-  const launched = opts.serveLaunched(appId, request);
-  if (launched) return launched;
   const pathname = decodeURIComponent(url.pathname);
 
   if (opts.devUrl) {

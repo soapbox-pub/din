@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>File</title>
+        <meta name="description" content="A file's picture, video, song, PDF or 3D model, in a sandboxed frame of its own.">
+        <!--
+            The file viewer's frame (src/shared/IsolatedFileView.tsx): shown from
+            an app's origin with sandbox="allow-scripts", an opaque origin, where
+            'self' matches nothing, so Din's own scripts and styles are named by
+            their scheme. It loads nothing else but the file it's given: its
+            din-file: URL, or blob: URLs of its bytes.
+        -->
+        <meta http-equiv="content-security-policy" content="default-src 'none'; script-src din: 'wasm-unsafe-eval'; style-src din: 'unsafe-inline'; font-src din: data:; img-src din: din-file: blob: data:; media-src din-file: blob:; connect-src din: blob: data:; base-uri 'none'; form-action 'none'">
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="./main.tsx"></script>
+    </body>
+</html>
