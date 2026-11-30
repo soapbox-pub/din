@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { Check, Loader2, MoreHorizontal, Pencil, Plus, Radio, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { cleanCaptureError, type CaptureBridge, type Destination, type DestinationService } from '@/lib/capture';
 import { cn } from '@/lib/utils';
+import { useDin, useWindowTitle } from '@/sdk/react';
+import { useParentLine } from '@/shared/childWindows';
+import { windowLaunch } from '@/shared/launch';
+import { PanelButton, PanelError, PanelField, PanelGroup, PanelNote, PanelRow, PanelWindow } from '@/shared/panelWindow';
+import type { GoLiveToStudio, StudioToGoLive } from './goLiveLine';
 import { Segmented } from './Segmented';
 
 interface Service {
@@ -73,7 +75,7 @@ function DestinationForm({
   capture: CaptureBridge;
   editing: Destination | null;
   onSaved: (destination: Destination) => void;
-  onCancel: (() => void) | null;
+  onCancel: () => void;
 }) {
   const [service, setService] = useState<DestinationService>(editing?.service ?? 'youtube');
   const [server, setServer] = useState(editing?.server ?? SERVICES.youtube.server);
@@ -124,43 +126,41 @@ function DestinationForm({
         segments={(Object.keys(SERVICES) as DestinationService[]).map((s) => ({ value: s, label: SERVICES[s].name }))}
         className="self-start"
       />
-      <p className="text-sm text-muted-foreground">{SERVICES[service].help}</p>
-      {!fixed && (
-        <div className="grid gap-1.5">
-          <Label htmlFor="studio-server">Server</Label>
-          <Input id="studio-server" value={server} onChange={(e) => setServer(e.target.value)} placeholder="rtmps://…" autoComplete="off" spellCheck={false} />
-        </div>
-      )}
-      <div className="grid gap-1.5">
-        <Label htmlFor="studio-key">Stream key</Label>
-        <Input
-          id="studio-key"
-          type="password"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          placeholder={editing?.hasKey ? 'Saved; paste a new one to change it' : 'Paste the stream key'}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <p className="text-xs text-muted-foreground">Kept on this computer in your keyring, and only ever sent to {SERVICES[service].name === 'Custom' ? 'that server' : SERVICES[service].name}.</p>
-      </div>
-      {service === 'custom' && (
-        <div className="grid gap-1.5">
-          <Label htmlFor="studio-name">Name</Label>
-          <Input id="studio-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="zap.stream, Restream…" />
-        </div>
-      )}
-      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-      <div className="flex justify-end gap-2">
-        {onCancel && (
-          <Button type="button" variant="ghost" onClick={onCancel}>
-            Cancel
-          </Button>
+      <PanelGroup label="Place to stream" note={SERVICES[service].help}>
+        {!fixed && (
+          <PanelField id="studio-server" label="Server">
+            <Input id="studio-server" value={server} onChange={(e) => setServer(e.target.value)} placeholder="rtmps://…" autoComplete="off" spellCheck={false} />
+          </PanelField>
         )}
-        <Button type="submit" disabled={saving || !server.trim() || (needsKey && !key.trim())}>
-          {saving && <Loader2 className="size-4 animate-spin" aria-hidden />}
+        <PanelField
+          id="studio-key"
+          label="Stream key"
+          hint={`Kept on this computer in your keyring, and only ever sent to ${SERVICES[service].name === 'Custom' ? 'that server' : SERVICES[service].name}.`}
+        >
+          <Input
+            id="studio-key"
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder={editing?.hasKey ? 'Saved; paste a new one to change it' : 'Paste the stream key'}
+            autoComplete="off"
+            spellCheck={false}
+            autoFocus
+          />
+        </PanelField>
+        {service === 'custom' && (
+          <PanelField id="studio-name" label="Name">
+            <Input id="studio-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="zap.stream, Restream…" />
+          </PanelField>
+        )}
+      </PanelGroup>
+      {error && <PanelError>{error}</PanelError>}
+      <div className="flex justify-end gap-2">
+        <PanelButton onClick={onCancel}>Cancel</PanelButton>
+        <PanelButton type="submit" variant="primary" disabled={saving || !server.trim() || (needsKey && !key.trim())}>
+          {saving && <Loader2 className="size-4.5 animate-spin" aria-hidden />}
           {editing ? 'Save' : 'Add'}
-        </Button>
+        </PanelButton>
       </div>
     </form>
   );
@@ -244,36 +244,34 @@ function DestinationRow({
   );
 }
 
-/** Where to stream, and going live. */
-export function GoLiveDialog({
-  open,
-  onOpenChange,
-  capture,
-  selected,
-  onSelect,
-  recordWhileLive,
-  onRecordWhileLive,
-  recording,
-  onGoLive,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  capture: CaptureBridge;
-  selected: string;
-  onSelect: (id: string) => void;
-  recordWhileLive: boolean;
-  onRecordWhileLive: (on: boolean) => void;
-  /** A take is already being recorded. */
-  recording: boolean;
-  onGoLive: (destination: string) => Promise<void>;
-}) {
+/**
+ * Go Live, in a window of its own beside Studio (`window: 'go-live'`, see
+ * goLiveLine.ts): where to stream, the places to stream kept and changed
+ * here, and Go Live, which Studio does with its picture and microphone and
+ * which closes this once the stream's under way.
+ */
+export function GoLiveWindow() {
+  const din = useDin();
+  const capture = din.system.capture;
+  const [params] = useState(() => windowLaunch().params);
+  const [studio, setStudio] = useState<Extract<StudioToGoLive, { type: 'state' }> | null>(null);
   const [destinations, setDestinations] = useState<Destination[] | null>(null);
   const [form, setForm] = useState<{ editing: Destination | null } | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Mounted as it opens, so each opening starts fresh.
+  const line = useParentLine<GoLiveToStudio, StudioToGoLive>(params, (message) => {
+    if (message.type === 'state') setStudio(message);
+    else if (message.type === 'went') window.close();
+    else {
+      setStarting(false);
+      setError(message.error);
+    }
+  });
+  useEffect(() => line.post({ type: 'ready' }), [line]);
+
   useEffect(() => {
+    if (!capture) return;
     let live = true;
     capture.destinations().then((list) => live && setDestinations(list), () => live && setDestinations([]));
     return () => {
@@ -282,95 +280,131 @@ export function GoLiveDialog({
   }, [capture]);
 
   const list = destinations ?? [];
-  const chosen = list.find((d) => d.id === selected) ?? list[0];
+  const chosen = list.find((d) => d.id === studio?.selected) ?? list[0];
   const showForm = form !== null || (destinations !== null && list.length === 0);
+  const title = showForm ? (form?.editing ? `Edit ${form.editing.name}` : 'Add a Place to Stream') : 'Go Live';
+  useWindowTitle(title);
 
-  const go = async () => {
+  const select = (id: string) => {
+    setStudio((s) => s && { ...s, selected: id });
+    line.post({ type: 'select', destination: id });
+  };
+
+  const go = () => {
     if (!chosen) return;
     setStarting(true);
     setError(null);
-    try {
-      onSelect(chosen.id);
-      await onGoLive(chosen.id);
-      onOpenChange(false);
-    } catch (e) {
-      setError(cleanCaptureError(e));
-    } finally {
-      setStarting(false);
-    }
+    select(chosen.id);
+    line.post({ type: 'go', destination: chosen.id });
   };
 
   const remove = async (d: Destination) => {
-    await capture.removeDestination(d.id).catch(() => {});
+    await capture?.removeDestination(d.id).catch(() => {});
     setDestinations((all) => (all ?? []).filter((x) => x.id !== d.id));
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{showForm ? (form?.editing ? `Edit ${form.editing.name}` : 'Add a place to stream') : 'Go Live'}</DialogTitle>
-          <DialogDescription>
-            {showForm ? 'Studio streams what you see in its picture, with your microphone.' : 'Stream what you see in Studio’s picture, with your microphone.'}
-          </DialogDescription>
-        </DialogHeader>
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || starting) return;
+    e.preventDefault();
+    if (form !== null && list.length > 0) setForm(null);
+    else window.close();
+  };
 
-        {destinations === null ? (
-          <div className="grid h-24 place-items-center">
-            <Loader2 className="size-5 animate-spin text-muted-foreground" aria-label="Loading" />
-          </div>
-        ) : showForm ? (
-          <DestinationForm
-            capture={capture}
-            editing={form?.editing ?? null}
-            onCancel={list.length > 0 ? () => setForm(null) : null}
-            onSaved={(saved) => {
-              setDestinations((all) => {
-                const rest = (all ?? []).filter((d) => d.id !== saved.id);
-                return [...rest, saved];
-              });
-              onSelect(saved.id);
-              setForm(null);
-            }}
-          />
-        ) : (
+  const description = showForm ? 'Studio streams what you see in its picture, with your microphone.' : 'Stream what you see in Studio’s picture, with your microphone.';
+
+  if (!capture || !line.connected) {
+    return (
+      <PanelWindow title="Go Live" icon="/icons/apps/studio.png" footer={<PanelButton onClick={() => window.close()}>Close</PanelButton>}>
+        <PanelNote>{capture ? 'Open Go Live from Studio’s window.' : 'Going live isn’t available here.'}</PanelNote>
+      </PanelWindow>
+    );
+  }
+
+  return (
+    <PanelWindow
+      title={title}
+      icon="/icons/apps/studio.png"
+      description={description}
+      onKeyDown={onKeyDown}
+      pageKey={showForm ? 'form' : 'list'}
+      footer={
+        !showForm &&
+        destinations !== null && (
           <>
-            <div role="radiogroup" aria-label="Destination" className="flex flex-col gap-2">
+            <PanelButton onClick={() => window.close()}>Cancel</PanelButton>
+            <PanelButton
+              onClick={go}
+              disabled={!chosen || starting || (!chosen.hasKey && chosen.service !== 'custom')}
+              className="border-transparent bg-red-600 text-white hover:bg-red-700"
+            >
+              {starting ? <Loader2 className="size-4.5 animate-spin" aria-hidden /> : <Radio className="size-4.5" strokeWidth={1.75} aria-hidden />}
+              Go Live{chosen ? ` on ${chosen.name}` : ''}
+            </PanelButton>
+          </>
+        )
+      }
+    >
+      {destinations === null ? (
+        <div className="grid h-24 place-items-center">
+          <Loader2 className="size-5 animate-spin text-muted-foreground" aria-label="Loading" />
+        </div>
+      ) : showForm ? (
+        <DestinationForm
+          key={form?.editing?.id ?? 'new'}
+          capture={capture}
+          editing={form?.editing ?? null}
+          onCancel={list.length > 0 ? () => setForm(null) : () => window.close()}
+          onSaved={(saved) => {
+            setDestinations((all) => {
+              const rest = (all ?? []).filter((d) => d.id !== saved.id);
+              return [...rest, saved];
+            });
+            select(saved.id);
+            setForm(null);
+          }}
+        />
+      ) : (
+        <>
+          <PanelGroup heading="Where to stream">
+            <div role="radiogroup" aria-label="Destination" className="flex flex-col gap-0.5 p-1.5">
               {list.map((d) => (
                 <DestinationRow
                   key={d.id}
                   destination={d}
                   selected={d.id === chosen?.id}
-                  onSelect={() => onSelect(d.id)}
+                  onSelect={() => select(d.id)}
                   onEdit={() => setForm({ editing: d })}
                   onRemove={() => void remove(d)}
                 />
               ))}
             </div>
-            <Button variant="ghost" className="self-start" onClick={() => setForm({ editing: null })}>
-              <Plus className="size-4.5" strokeWidth={1.75} aria-hidden />
-              Add a place to stream
-            </Button>
-            <div className="flex items-center justify-between gap-4 rounded-xl bg-card px-4 py-3 clay">
-              <Label htmlFor="studio-record-live" className="flex-1 text-sm font-normal">
-                Save a take of the stream too
-                {recording && <span className="block text-xs text-muted-foreground">A take is already being recorded.</span>}
-              </Label>
-              <Switch id="studio-record-live" checked={recordWhileLive && !recording} disabled={recording} onCheckedChange={onRecordWhileLive} />
-            </div>
-            {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-            <DialogFooter>
-              <Button variant="ghost" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button onClick={() => void go()} disabled={!chosen || starting || (!chosen.hasKey && chosen.service !== 'custom')} className="bg-red-600 text-white hover:bg-red-700">
-                {starting ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Radio className="size-4.5" strokeWidth={1.75} aria-hidden />}
-                Go Live{chosen ? ` on ${chosen.name}` : ''}
-              </Button>
-            </DialogFooter>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+          </PanelGroup>
+          <div>
+            <PanelButton size="sm" onClick={() => setForm({ editing: null })}>
+              <Plus className="size-4" strokeWidth={1.75} aria-hidden />
+              Add a Place to Stream
+            </PanelButton>
+          </div>
+          <PanelGroup label="Recording">
+            <PanelRow
+              label="Save a take of the stream too"
+              detail={studio?.recording ? 'A take is already being recorded.' : undefined}
+              htmlFor="studio-record-live"
+            >
+              <Switch
+                id="studio-record-live"
+                checked={!!studio?.recordWhileLive && !studio.recording}
+                disabled={!studio || studio.recording}
+                onCheckedChange={(on) => {
+                  setStudio((s) => s && { ...s, recordWhileLive: on });
+                  line.post({ type: 'recordWhileLive', on });
+                }}
+              />
+            </PanelRow>
+          </PanelGroup>
+          {error && <PanelError>{error}</PanelError>}
+        </>
+      )}
+    </PanelWindow>
   );
 }

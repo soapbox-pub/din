@@ -14,6 +14,7 @@ import { cleanCaptureError, type CaptureRect, type CaptureStatus, type LiveStatu
 import { SidebarTitleIcon, ToolButton } from '@/shared/appChrome';
 import { FeatureInstallButton } from '@/shared/FeatureInstall';
 import { toolIcon } from '@/shared/appChromeStyles';
+import { useChildLine } from '@/shared/childWindows';
 import { canOpenApp, onLaunch, wasReopened, windowLaunch, type Launch } from '@/shared/launch';
 import { useCloseGuard, useDin, useDocumentVisible, useMenuBar, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
 import { AudioMixer } from './engine/audio';
@@ -25,7 +26,7 @@ import { useStudioSettings } from './settings';
 import { formatTime } from './format';
 import { forgetFileUrl, useProjects, type ItemAction, type ProjectAction } from './takes';
 import { Controls, type Phase } from './ui/Controls';
-import { GoLiveDialog } from './ui/GoLive';
+import { GO_LIVE_SIZE, GO_LIVE_WINDOW, type GoLiveToStudio, type StudioToGoLive } from './ui/goLiveLine';
 import { MakeView } from './ui/MakeView';
 import { ProjectPanel } from './ui/ProjectPanel';
 import { ProjectSwitcher } from './ui/ProjectSwitcher';
@@ -119,7 +120,6 @@ export function Studio() {
   useEffect(() => {
     showProjectRef.current = showProject;
   }, [showProject]);
-  const [goLiveOpen, setGoLiveOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renamingProject, setRenamingProject] = useState(false);
   const [trashing, setTrashing] = useState<{ item: ProjectItem } | { project: ProjectInfo } | null>(null);
@@ -462,6 +462,32 @@ export function Studio() {
     [capture, cam.stream, mixer, phase, program, scr.stream, settings.aspect, settings.recordWhileLive, startTake],
   );
 
+  // Go Live is a window of its own, on a line to this one: it says where,
+  // and this one streams (ui/GoLive.tsx).
+  const toGoLive = useRef<(message: StudioToGoLive) => void>(() => {});
+  const goLiveState = useCallback(
+    (): StudioToGoLive => ({ type: 'state', selected: settings.destination, recordWhileLive: settings.recordWhileLive, recording: phase !== 'idle' }),
+    [settings.destination, settings.recordWhileLive, phase],
+  );
+  const goLiveLine = useChildLine<StudioToGoLive, GoLiveToStudio>((message) => {
+    if (message.type === 'ready') toGoLive.current(goLiveState());
+    else if (message.type === 'select') update({ destination: message.destination });
+    else if (message.type === 'recordWhileLive') update({ recordWhileLive: message.on });
+    else {
+      goLive(message.destination).then(
+        () => toGoLive.current({ type: 'went' }),
+        (e: unknown) => toGoLive.current({ type: 'failed', error: cleanCaptureError(e) }),
+      );
+    }
+  });
+  useEffect(() => {
+    toGoLive.current = goLiveLine.post;
+    goLiveLine.post(goLiveState());
+  }, [goLiveLine, goLiveState]);
+  const openGoLive = useCallback(() => {
+    if (capture) goLiveLine.open(GO_LIVE_WINDOW, GO_LIVE_SIZE);
+  }, [capture, goLiveLine]);
+
   const endLive = useCallback(async () => {
     const s = sender.current;
     sender.current = null;
@@ -481,9 +507,9 @@ export function Studio() {
 
   // ---- asked from outside ----
   const handled = useRef<unknown>(null);
-  const latest = useRef({ record, stop, mark, update, phase, live, settings });
+  const latest = useRef({ record, stop, mark, update, phase, live, settings, openGoLive });
   useEffect(() => {
-    latest.current = { record, stop, mark, update, phase, live, settings };
+    latest.current = { record, stop, mark, update, phase, live, settings, openGoLive };
   });
   const perform = useCallback((a: Action | null) => {
     if (!a || a.nonce === undefined || handled.current === a.nonce) return;
@@ -510,7 +536,7 @@ export function Studio() {
       setShowProject(true);
     } else if (a.action === 'live' && !l.live) {
       if (a.destination) l.update({ destination: a.destination });
-      setGoLiveOpen(true);
+      l.openGoLive();
     }
   }, []);
   useEffect(() => perform(actionOf(windowLaunch(), wasReopened())), [perform]);
@@ -757,7 +783,7 @@ export function Studio() {
       else if (id === 'stop') void stop();
       else if (id === 'mark') mark('highlight');
       else if (id === 'retake') mark('retake');
-      else if (id === 'go-live') setGoLiveOpen(true);
+      else if (id === 'go-live') openGoLive();
       else if (id === 'end-live') void endLive();
       else if (id === 'project') setShowProject((s) => !s);
       else if (id === 'new-project') void newProject();
@@ -929,7 +955,7 @@ export function Studio() {
                 onMark={mark}
                 live={live}
                 canGoLive={!!status?.ffmpeg}
-                onGoLive={() => setGoLiveOpen(true)}
+                onGoLive={openGoLive}
                 onEndLive={() => void endLive()}
               />
             </div>
@@ -959,20 +985,6 @@ export function Studio() {
           />
         )}
       </div>
-
-      {capture && goLiveOpen && (
-        <GoLiveDialog
-          open
-          onOpenChange={setGoLiveOpen}
-          capture={capture}
-          selected={settings.destination}
-          onSelect={(destination) => update({ destination })}
-          recordWhileLive={settings.recordWhileLive}
-          onRecordWhileLive={(recordWhileLive) => update({ recordWhileLive })}
-          recording={phase !== 'idle'}
-          onGoLive={goLive}
-        />
-      )}
 
       <AlertDialog open={trashing !== null} onOpenChange={(open) => !open && setTrashing(null)}>
         <AlertDialogContent>
