@@ -13,7 +13,8 @@ import { ToolButton } from '@/shared/appChrome';
 import { BreakError, Cas } from './cas';
 import { ViewSwitch } from './Basic';
 import { catalogEntry, HOME_MENUS, insertText } from './catalog';
-import { CatalogDialog, MatrixDialog, ModeDialog, VarsDialog } from './Dialogs';
+import { useChildLine } from '@/shared/childWindows';
+import { TOOL_WINDOWS, type FromTool, type ToTool, type ToolWindow } from './toolWindows';
 import { identifiers, parse, ParseError, unparen, type Node } from './expr';
 import { Data } from './Data';
 import { Graph } from './Graph';
@@ -140,7 +141,6 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
     stateRef.current = state;
   }, [state]);
   const [screen, setScreen] = useState<Screen>('home');
-  const [dialog, setDialog] = useState<'mode' | 'catalog' | 'vars' | 'matrix' | null>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   // The worker starts on first use, so StrictMode's extra render costs nothing.
   const [cas] = useState(() => new Cas(sessionSetup));
@@ -394,6 +394,31 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
     await refreshVariables();
   };
 
+  // Mode, the Catalog, Variables and New Matrix are windows of their own,
+  // on this window's line (toolWindows.ts): told the mode and variables as
+  // they change, they say what to type, try, delete or set.
+  const [asked, setAsked] = useState(0);
+  const toolLine = useChildLine<ToTool, FromTool>((message) => {
+    switch (message.type) {
+      case 'ready':
+        return setAsked((n) => n + 1);
+      case 'insert':
+        if (message.home && screen === 'table') setScreen('home');
+        requestAnimationFrame(() => insert(message.text));
+        return;
+      case 'try':
+        setScreen('home');
+        void evaluate(message.example, false);
+        return;
+      case 'delete':
+        return void deleteVars(message.names);
+      case 'mode':
+        return setMode(message.mode);
+    }
+  });
+  useEffect(() => toolLine.post({ type: 'state', mode: state.mode, vars: state.vars }), [toolLine, state.mode, state.vars, asked]);
+  const openTool = (kind: ToolWindow) => toolLine.open({ window: kind }, TOOL_WINDOWS[kind].size);
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     const fkey = /^F([1-6])$/.exec(e.key);
     if (fkey && screen === 'home' && !e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -444,9 +469,9 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
             <DropdownMenu open={openMenu === 'F1'} onOpenChange={(open) => setOpenMenu(open ? 'F1' : null)}>
               <MenuTrigger fkey="F1" label="Tools" />
               <DropdownMenuContent align="start">
-                <DropdownMenuItem onSelect={() => setDialog('matrix')}>New matrix…</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setDialog('catalog')}>Catalog…</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setDialog('vars')}>Variables…</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openTool('matrix')}>New matrix…</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openTool('catalog')}>Catalog…</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openTool('vars')}>Variables…</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => void evaluate('NewProb', false)}>
                   NewProb <DropdownMenuShortcut>clears a–z</DropdownMenuShortcut>
@@ -478,16 +503,16 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
         )}
 
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <IconButton label="Catalog" onClick={() => setDialog('catalog')}>
+          <IconButton label="Catalog" onClick={() => openTool('catalog')}>
             <BookOpen className="size-4" aria-hidden />
           </IconButton>
-          <IconButton label="Variables" onClick={() => setDialog('vars')}>
+          <IconButton label="Variables" onClick={() => openTool('vars')}>
             <Variable className="size-4" aria-hidden />
           </IconButton>
-          <IconButton label="New matrix" onClick={() => setDialog('matrix')}>
+          <IconButton label="New matrix" onClick={() => openTool('matrix')}>
             <Grid2x2 className="size-4" aria-hidden />
           </IconButton>
-          <IconButton label="Mode" onClick={() => setDialog('mode')}>
+          <IconButton label="Mode" onClick={() => openTool('mode')}>
             <Settings2 className="size-4" aria-hidden />
           </IconButton>
           <IconButton label={state.keypad ? 'Hide keypad' : 'Show keypad'} pressed={state.keypad} onClick={() => update((s) => ({ keypad: !s.keypad }))}>
@@ -587,41 +612,6 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
             />
           </div>
         )}
-        {dialog === 'mode' && <ModeDialog mode={mode} onChange={setMode} onClose={() => setDialog(null)} />}
-        {dialog === 'catalog' && (
-          <CatalogDialog
-            onInsert={(text) => {
-              if (screen === 'table') setScreen('home');
-              requestAnimationFrame(() => insert(text));
-            }}
-            onTry={(example) => {
-              setScreen('home');
-              void evaluate(example, false);
-            }}
-            onClose={() => setDialog(null)}
-          />
-        )}
-        {dialog === 'vars' && (
-          <VarsDialog
-            vars={state.vars}
-            format={mode.digits}
-            onInsert={(name) => {
-              insert(name);
-              setDialog(null);
-            }}
-            onDelete={(names) => void deleteVars(names)}
-            onClose={() => setDialog(null)}
-          />
-        )}
-        {dialog === 'matrix' && (
-          <MatrixDialog
-            onInsert={(text) => {
-              if (screen === 'table') setScreen('home');
-              requestAnimationFrame(() => insert(text));
-            }}
-            onClose={() => setDialog(null)}
-          />
-        )}
       </div>
 
       <div className="flex h-7 shrink-0 items-center gap-1 border-t border-border/60 bg-muted/40 px-2 font-mono text-[0.7rem] tracking-wide text-muted-foreground">
@@ -641,7 +631,7 @@ export function Advanced({ onView }: { onView: (view: CalculatorView) => void })
           onClick={() => setMode({ ...mode, graph: GRAPH_ORDER[(GRAPH_ORDER.indexOf(mode.graph) + 1) % GRAPH_ORDER.length] })}
         />
         <StatusToggle label={mode.complex === 'real' ? 'REAL' : 'a+bi'} title="Complex format" onClick={() => setMode({ ...mode, complex: mode.complex === 'real' ? 'rectangular' : 'real' })} />
-        <StatusToggle label={`${mode.digits.mode.toUpperCase()} ${mode.digits.digits}`} title="Display digits" onClick={() => setDialog('mode')} />
+        <StatusToggle label={`${mode.digits.mode.toUpperCase()} ${mode.digits.digits}`} title="Display digits" onClick={() => openTool('mode')} />
         <span className="ml-auto flex items-center gap-2">
           {busy ? (
             <button type="button" onClick={() => breakNow()} className="rounded px-1.5 font-semibold text-foreground hover:bg-foreground/10" title="Stop (Esc)">

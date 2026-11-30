@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { useDin } from '@/sdk/react';
 import { Basic } from './calculator/Basic';
 import { loadBasicState, saveBasicState, type CalculatorView } from './calculator/state';
+import type { ToolWindow } from './calculator/toolWindows';
 
 /**
  * The advanced calculator, loaded the first time it's shown: its graphs,
@@ -9,6 +10,18 @@ import { loadBasicState, saveBasicState, type CalculatorView } from './calculato
  * a window showing the basic calculator doesn't need.
  */
 const Advanced = lazy(() => import('./calculator/Advanced').then((m) => ({ default: m.Advanced })));
+
+/** The advanced calculator's panels (Mode, Catalog, Variables, New Matrix), each a window of its own. */
+const Panel = lazy(() => import('./calculator/Panels').then((m) => ({ default: m.CalculatorPanel })));
+
+/** A window of the advanced calculator's panels, opened from its window (calculator/toolWindows.ts). */
+export function CalculatorPanelWindow({ kind }: { kind: ToolWindow }) {
+  return (
+    <Suspense>
+      <Panel kind={kind} />
+    </Suspense>
+  );
+}
 
 /** The window size each calculator opens at. */
 const VIEW_SIZES: Record<CalculatorView, { width: number; height: number }> = {

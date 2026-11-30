@@ -1,4 +1,9 @@
 import { startApp } from '@/sdk/start';
-import { Calculator } from './Calculator';
+import { windowLaunch } from '@/shared/launch';
+import { Calculator, CalculatorPanelWindow } from './Calculator';
+import { toolWindowOf } from './calculator/toolWindows';
 
-void startApp(() => <Calculator />);
+void startApp(() => {
+  const panel = toolWindowOf(windowLaunch().params);
+  return panel ? <CalculatorPanelWindow kind={panel} /> : <Calculator />;
+});
