@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
-import { BaseWindow, BrowserWindow, nativeImage } from 'electron'
+import { BaseWindow, BrowserWindow } from 'electron'
 
 export interface TabContents extends Electron.WebContents {
   favicon?: string
@@ -105,12 +105,6 @@ export const getIconPath = (
     const iconPath = matchSize(icons, iconSize, resizeType)
     return iconPath
   }
-}
-
-export const getIconImage = (extension: Electron.Extension) => {
-  const iconPath = getIconPath(extension)
-  const iconAbsolutePath = iconPath && resolveExtensionPath(extension, iconPath)
-  return iconAbsolutePath ? nativeImage.createFromPath(iconAbsolutePath) : undefined
 }
 
 const escapePattern = (pattern: string) => pattern.replace(/[\\^$+?.()|[\]{}]/g, '\\$&')

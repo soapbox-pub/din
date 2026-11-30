@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { localFileUrl } from '@/lib/fs';
+import { decodedImageUrl, localFileUrl } from '@/lib/fs';
 import type { TabAudioState } from '@/lib/tabAudio';
 
 /**
@@ -221,12 +221,15 @@ export function controlMedia(id: string, action: MediaAction): void {
   void window.dinos?.media?.control(id, action).catch(() => {});
 }
 
-/** An artwork URL the shell can load: native apps' file:// art goes through din-file. */
+/**
+ * An artwork URL the shell can load: native apps' file:// art goes through
+ * din-file, decoded in main's sandbox (a song's cover is anyone's picture).
+ */
 export function artworkSrc(artwork: string | null): string | null {
   if (!artwork) return null;
   if (artwork.startsWith('file://')) {
     try {
-      return localFileUrl(decodeURIComponent(new URL(artwork).pathname));
+      return decodedImageUrl(localFileUrl(decodeURIComponent(new URL(artwork).pathname)), 512);
     } catch {
       return null;
     }

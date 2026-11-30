@@ -4,7 +4,7 @@ import { Dialog as DialogPrimitive } from 'radix-ui';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { secretName } from '@/lib/assistant';
-import { fileUrl } from '@/lib/fs';
+import { decodedImageUrl, fileUrl } from '@/lib/fs';
 import { cn } from '@/lib/utils';
 import { AUDIO_NAME, pathOfFileUri } from '@/shared/assistant/attachedFiles';
 import { useAssistantHost } from '@/shared/assistant/host';
@@ -25,7 +25,8 @@ function useAttachmentImage(file: { uri?: string; mime?: string; data?: string; 
     if (!local) return;
     let live = true;
     fileUrl(local).then(
-      (url) => live && setLoaded({ path: local, url }),
+      // Decoded in main's sandbox: an attached file may be anyone's.
+      (url) => live && setLoaded({ path: local, url: decodedImageUrl(url, 2048) }),
       () => {},
     );
     return () => {

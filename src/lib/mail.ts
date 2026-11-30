@@ -428,6 +428,12 @@ export interface MailBridge {
    */
   conversation(accountId: string, options: { messageIds: string[]; threadId?: string | null; since?: number }): Promise<ConversationMessage[]>;
   attachment(accountId: string, path: string, uid: number, index: number): Promise<MailAttachment>;
+  /**
+   * A picture attachment as a PNG no more than `px` on its longest side,
+   * decoded in main's sandbox and made again from its pixels, for showing:
+   * Mail never decodes a sender's picture itself.
+   */
+  attachmentPreview(accountId: string, path: string, uid: number, index: number, px: number): Promise<Uint8Array>;
   setFlags(accountId: string, path: string, uids: number[], flags: { seen?: boolean; flagged?: boolean }): Promise<void>;
   /** The account's labels, and how it keeps them. */
   labels(accountId: string): Promise<MailLabels>;

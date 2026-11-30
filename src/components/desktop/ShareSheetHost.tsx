@@ -7,7 +7,7 @@ import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { toast } from '@/hooks/useToast';
 import { setFileClipboard } from '@/lib/fileClipboard';
-import { getFsBridge, localFileUrl } from '@/lib/fs';
+import { decodedImageUrl, getFsBridge, localFileUrl } from '@/lib/fs';
 import {
   alternativeSample,
   deliverAlternative,
@@ -253,7 +253,7 @@ function ShareSheet({ request }: { request: ShareRequest }) {
 function Preview({ data, from }: { data: ShareData; from: string | null }) {
   const [broken, setBroken] = useState(false);
   const first = data.files[0];
-  const picture = data.files.length === 1 && first.type.startsWith('image/') && getFsBridge() && !broken ? localFileUrl(first.path) : null;
+  const picture = data.files.length === 1 && first.type.startsWith('image/') && getFsBridge() && !broken ? decodedImageUrl(localFileUrl(first.path), 96) : null;
   const Icon = data.files.length > 1 ? Files : data.files.length === 1 ? FileText : data.url ? Link2 : Type;
   let host: string | null = null;
   if (data.url) {

@@ -20,7 +20,7 @@ import { useAppContext } from '@/hooks/useAppContext';
 import { useToast } from '@/hooks/useToast';
 import { DESKTOP_ICON_SIZES, type Rect } from '@/lib/desktopIcons';
 import { dockTakes } from '@/lib/dockDrop';
-import { cleanFsError, localFileUrl } from '@/lib/fs';
+import { cleanFsError, decodedImageUrl, localFileUrl } from '@/lib/fs';
 import { uploadWindowParams } from '@/lib/blossomUpload';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { entryApp } from '@/lib/openPath';
@@ -415,7 +415,7 @@ function IconImage({ icon, px }: { icon: DesktopIcon; px: number }) {
       );
     }
     if (icon.entry.icon?.startsWith('/')) {
-      return <img src={localFileUrl(icon.entry.icon)} alt="" draggable={false} className={cn('object-contain', shadow)} style={{ width: px, height: px }} />;
+      return <img src={decodedImageUrl(localFileUrl(icon.entry.icon), px * 2)} alt="" draggable={false} className={cn('object-contain', shadow)} style={{ width: px, height: px }} />;
     }
   }
   return (

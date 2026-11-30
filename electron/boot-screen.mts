@@ -13,8 +13,9 @@
 
 import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
-import { ipcMain, nativeImage, net } from 'electron';
+import { ipcMain, net } from 'electron';
 import { LOCAL_FILE_SCHEME } from './files.mts';
+import { decodeImage } from './image-decoder.mts';
 
 const HELPER = process.env.DIN_BOOT_SCREEN;
 
@@ -42,18 +43,15 @@ async function wallpaperBytes(url: URL): Promise<Buffer> {
 async function wallpaperPng(url: URL): Promise<Buffer> {
   const bytes = await wallpaperBytes(url);
   if (bytes.length > MAX_FETCH_BYTES) throw new Error('The wallpaper is too big');
-  let image = nativeImage.createFromBuffer(bytes);
-  if (image.isEmpty()) throw new Error("The wallpaper isn't an image Din can read");
+  // A wallpaper may be anyone's picture (a download, a page's): decoded in
+  // the image decoder's sandbox, the boot screen gets a PNG made from its pixels.
+  const image = await decodeImage(bytes, { max: MAX_WIDTH }).catch(() => null);
+  if (!image || image.isEmpty()) throw new Error("The wallpaper isn't an image Din can read");
   const { width, height } = image.getSize();
-  const factor = Math.min(1, MAX_WIDTH / width, MAX_HEIGHT / height);
-  if (factor < 1) {
-    image = image.resize({
-      width: Math.round(width * factor),
-      height: Math.round(height * factor),
-      quality: 'best',
-    });
-  }
-  return image.toPNG();
+  const factor = Math.min(1, MAX_HEIGHT / height);
+  if (factor >= 1) return image.toPNG();
+  // Shrinking pixels already decoded parses nothing of the file's.
+  return image.resize({ width: Math.round(width * factor), height: Math.round(height * factor), quality: 'best' }).toPNG();
 }
 
 function runHelper(helper: string, hour12: boolean, png: Buffer | null): Promise<void> {

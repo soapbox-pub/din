@@ -11,7 +11,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
-import { cleanFsError, fileUrl, getFsBridge } from '@/lib/fs';
+import { cleanFsError, decodedImageUrl, fileUrl, getFsBridge } from '@/lib/fs';
 import { sanitizeNavigationUrl } from '@/lib/sanitizeUrl';
 import { cn } from '@/lib/utils';
 import { useAssistantHost } from '@/shared/assistant/host';
@@ -122,7 +122,8 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    fileUrl(path).then((u) => live && setUrl(u), () => {});
+    // Decoded in main's sandbox: the picture may be anyone's.
+    fileUrl(path).then((u) => live && setUrl(decodedImageUrl(u, 2048)), () => {});
     return () => {
       live = false;
     };

@@ -16,7 +16,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { ipcMain, nativeImage, protocol } from 'electron';
+import { ipcMain, protocol } from 'electron';
+import { decodeImage, MAX_DECODE_BYTES, videoFrame } from './image-decoder.mts';
 import { programInfo } from './pe-icon.mts';
 import { canInstall } from './system-packages.mts';
 import { CommandError, runCommand, which } from './system.mts';
@@ -1397,19 +1398,16 @@ async function readIconFile(file: string): Promise<AppImageIcon | null> {
     if (!stats.isFile() || stats.size === 0 || stats.size > MAX_APPIMAGE_ICON_BYTES) return null;
     const data = await handle.readFile();
     if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-      const image = nativeImage.createFromBuffer(data);
-      if (image.isEmpty()) return null;
-      const { width, height } = image.getSize();
-      if (Math.max(width, height) <= APPIMAGE_ICON_PX) return { data, type: 'image/png' };
-      const scale = APPIMAGE_ICON_PX / Math.max(width, height);
-      const small = image.resize({
-        width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale)),
-        quality: 'best',
-      });
-      return small.isEmpty() ? null : { data: small.toPNG(), type: 'image/png' };
+      // The AppImage's bytes: decoded in the sandbox, and a PNG made again
+      // from the pixels is what's shown.
+      const image = await decodeImage(data, { max: APPIMAGE_ICON_PX, type: 'image/png' }).catch(() => null);
+      return image && !image.isEmpty() ? { data: image.toPNG(), type: 'image/png' } : null;
     }
-    if (/<svg[\s>]/.test(data.subarray(0, 4096).toString('utf8'))) return { data, type: 'image/svg+xml' };
+    if (/<svg[\s>]/.test(data.subarray(0, 4096).toString('utf8'))) {
+      // Drawn in the sandbox too: whatever shows the icon parses no SVG of the program's.
+      const image = await decodeImage(data, { max: APPIMAGE_ICON_PX, type: 'image/svg+xml' }).catch(() => null);
+      return image && !image.isEmpty() ? { data: image.toPNG(), type: 'image/png' } : null;
+    }
     return null;
   } finally {
     await handle.close();
@@ -1533,6 +1531,9 @@ async function exeIcon(file: string): Promise<AppImageIcon | null> {
   return icon && { data: icon, type: 'image/png' };
 }
 
+/** The biggest thumbnail ?thumb makes (a wallpaper's, a preview's). */
+const THUMB_MAX_PX = 4096;
+
 /** Content types for what the shell renders inline. */
 const MIME: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
@@ -1626,6 +1627,29 @@ export async function serveLocalFile(request: Request, file: string, cors: Recor
     }
 
     const ext = path.extname(file).slice(1).toLowerCase();
+
+    // <url>?thumb=<px>: a picture's or a video's thumbnail, decoded in the
+    // image decoder's sandbox (image-decoder.mts) and sent as a PNG made
+    // from its pixels, so what shows it never decodes the file itself.
+    const thumb = new URL(request.url).searchParams.get('thumb');
+    if (thumb !== null) {
+      const px = Number(thumb);
+      const type = MIME[ext] ?? '';
+      if (!Number.isInteger(px) || px < 1 || px > THUMB_MAX_PX) return new Response(null, { status: 400, headers: cors });
+      if (!type.startsWith('image/') && !type.startsWith('video/')) return new Response(null, { status: 415, headers: cors });
+      if (type.startsWith('image/') && size > MAX_DECODE_BYTES) return new Response(null, { status: 413, headers: cors });
+      let png: Buffer;
+      try {
+        const image = type.startsWith('video/') ? await videoFrame(file, { max: px }) : await decodeImage(await fsp.readFile(file), { max: px, type });
+        if (image.isEmpty()) throw new Error('Empty');
+        png = image.toPNG();
+      } catch {
+        return new Response(null, { status: 422, headers: cors });
+      }
+      const headers = { ...cors, ...safety, 'content-type': 'image/png', 'cache-control': 'no-cache', 'content-length': String(png.length) };
+      return new Response(request.method === 'HEAD' ? null : new Uint8Array(png), { status: 200, headers });
+    }
+
     const headers: Record<string, string> = {
       ...cors,
       'content-type': (page ? PAGE_MIME : MIME)[ext] ?? 'application/octet-stream',

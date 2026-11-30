@@ -726,7 +726,7 @@ export class MapConnection implements PhoneConnection {
       return message;
     }
     this.fetchFailures.delete(handle);
-    const mms = parseMms(whole);
+    const mms = await parseMms(whole);
     const sender = outgoing ? null : mms.from[0]?.address || listedOther || null;
     // Received by the phone, and to one number: that number is the phone's own.
     if (!outgoing && mms.to.length === 1 && sender && digits(mms.to[0].address) !== digits(sender)) this.learnOwn(mms.to[0].address);

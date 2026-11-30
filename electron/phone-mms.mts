@@ -16,14 +16,12 @@
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
-import { nativeImage } from 'electron';
+import { decodeImage } from './image-decoder.mts';
 import { androidBody } from './phone-vcard.mts';
 
 /** A picture's longest side, as kept. */
 const THUMB_PX = 720;
 const THUMB_QUALITY = 78;
-/** Pictures nativeImage can't decode (GIF, WebP) are kept whole up to this. */
-const RAW_MAX = 400_000;
 
 export interface MmsAddress {
   name: string;
@@ -123,7 +121,7 @@ function param(value: string, name: string): string | null {
 }
 
 /** A bMessage the phone sent for an MMS (Get with attachments). */
-export function parseMms(bmessage: string): ParsedMms {
+export async function parseMms(bmessage: string): Promise<ParsedMms> {
   const { headers, body } = splitHeaders(msgPart(bmessage));
   const result: ParsedMms = {
     from: parseAddressList(headers.get('from')),
@@ -149,7 +147,7 @@ export function parseMms(bmessage: string): ParsedMms {
       if (partType === 'text/plain') texts.push(data.toString('utf8'));
       else if (partType === 'application/smil') continue;
       else if (partType.startsWith('image/')) {
-        const image = thumbnail(data, partType);
+        const image = await thumbnail(data, partType);
         if (image) result.images.push(image);
         else result.others.push(partType);
       } else result.others.push(partType);
@@ -163,17 +161,16 @@ export function parseMms(bmessage: string): ParsedMms {
   return result;
 }
 
-/** A picture as a small JPEG data: URL; GIFs and WebPs, which nativeImage can't read, as they are if they're small. */
-export function thumbnail(data: Buffer, mime: string): string | null {
-  const image = nativeImage.createFromBuffer(data);
-  if (!image.isEmpty()) {
-    const { width, height } = image.getSize();
-    const scale = Math.min(1, THUMB_PX / Math.max(width, height));
-    const small = scale < 1 ? image.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : image;
-    return `data:image/jpeg;base64,${small.toJPEG(THUMB_QUALITY).toString('base64')}`;
-  }
-  if (/^image\/(gif|webp|png|jpeg)$/.test(mime) && data.length <= RAW_MAX) return `data:${mime};base64,${data.toString('base64')}`;
-  return null;
+/**
+ * A picture as a small JPEG data: URL, or null. Anyone with the number can
+ * send one, so it's decoded in the image decoder's sandbox, and what's kept
+ * and shown is a JPEG made again from its pixels (an animated GIF's first
+ * frame), never the sender's bytes.
+ */
+export async function thumbnail(data: Buffer, mime: string): Promise<string | null> {
+  const image = await decodeImage(data, { max: THUMB_PX, type: mime }).catch(() => null);
+  if (!image || image.isEmpty()) return null;
+  return `data:image/jpeg;base64,${image.toJPEG(THUMB_QUALITY).toString('base64')}`;
 }
 
 /**

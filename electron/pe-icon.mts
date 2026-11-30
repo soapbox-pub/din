@@ -11,11 +11,14 @@
 // checked against what was read before it's used, as the file may be anything.
 //
 // An icon is a PNG (Vista's 256px ones) or a DIB, a bitmap without its file
-// header; DIBs are decoded here and made PNGs, so whatever shows the icon
-// needs no ICO support.
+// header; DIBs are decoded here, by this file's own bounds-checked code, and
+// PNGs in the image decoder's sandbox (image-decoder.mts), and both are made
+// PNGs again from their pixels, so whatever shows the icon needs no ICO
+// support and never decodes the program's own bytes.
 
 import fs from 'node:fs';
 import { nativeImage } from 'electron';
+import { decodeImage } from './image-decoder.mts';
 
 /** The largest icon kept: the largest a file's icon is drawn. */
 const ICON_PX = 256;
@@ -190,7 +193,7 @@ async function bestIcon(resources: Resources): Promise<Buffer | null> {
   images.sort((a, b) => iconScore(b) - iconScore(a));
   for (const image of images) {
     const data = await resources.data(RT_ICON, image.id, MAX_ICON_BYTES);
-    const png = data && iconToPng(data);
+    const png = data && (await iconToPng(data));
     if (png) return png;
   }
   return null;
@@ -233,26 +236,25 @@ export async function icoFileIcon(file: string): Promise<Buffer | null> {
   }
   images.sort((a, b) => iconScore(b) - iconScore(a));
   for (const image of images) {
-    const png = iconToPng(data.subarray(image.offset, image.offset + image.size));
+    const png = await iconToPng(data.subarray(image.offset, image.offset + image.size));
     if (png) return png;
   }
   return null;
 }
 
-/** An RT_ICON's image as a PNG no bigger than ICON_PX, or null. */
-function iconToPng(data: Buffer): Buffer | null {
+/**
+ * An RT_ICON's image as a PNG no bigger than ICON_PX, or null. A PNG is the
+ * program's own bytes, so it's decoded in the image decoder's sandbox, never
+ * here, and what's sent on is a PNG made again from its pixels.
+ */
+async function iconToPng(data: Buffer): Promise<Buffer | null> {
   if (data.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    const image = nativeImage.createFromBuffer(data);
-    if (image.isEmpty()) return null;
-    const { width, height } = image.getSize();
-    if (Math.max(width, height) <= ICON_PX) return data;
-    const scale = ICON_PX / Math.max(width, height);
-    const small = image.resize({
-      width: Math.max(1, Math.round(width * scale)),
-      height: Math.max(1, Math.round(height * scale)),
-      quality: 'best',
-    });
-    return small.isEmpty() ? null : small.toPNG();
+    try {
+      const image = await decodeImage(data, { max: ICON_PX, type: 'image/png' });
+      return image.isEmpty() ? null : image.toPNG();
+    } catch {
+      return null;
+    }
   }
   const bitmap = decodeDib(data);
   if (!bitmap) return null;

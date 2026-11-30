@@ -198,6 +198,7 @@ import { CommandError, runCommand, watchCommand } from './system.mts';
 import { becomeWindowsDesktop, isWindows, isWindowsShell, windowsPower } from './windows-shell.mts';
 import { argsForDin, drives, isComputerRoot, isWindowsHidden } from './windows-paths.mts';
 import { LOCAL_FILE_SCHEME, registerFileOpsHandlers, registerLocalFileProtocol } from './files.mts';
+import { DECODE_SCHEME } from './image-decoder.mts';
 import { registerProjectHandlers } from './project.mts';
 import { startWatchdog } from './watchdog.mts';
 import { startSealing } from './sealing.mts';
@@ -363,6 +364,17 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+  {
+    // A video the image decoder takes a frame from (electron/image-decoder.mts),
+    // in its own session only: streamable so it can seek.
+    scheme: DECODE_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
       corsEnabled: true,
       stream: true,
     },

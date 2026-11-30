@@ -1,22 +1,24 @@
 import { fileUrl } from '@/lib/fs';
-import { extensionOf, hasOwnIcon, isPlayableVideo, isViewableImage } from '@/lib/fileTypes';
+import { hasOwnIcon, isPlayableVideo, isViewableImage } from '@/lib/fileTypes';
 
 /**
- * Thumbnails for the Files app: small WebP renditions of images and video
- * frames, and programs' own icons (AppImages', .exes'), made in the renderer from din-file: URLs
- * and cached as object URLs
- * for the session. Decoding is the expensive part, so only a few run at
- * once, and a thumbnail scrolled out of view before its turn is skipped.
+ * Thumbnails for the Files app and the desktop: small renditions of
+ * pictures and video frames, and programs' own icons (AppImages', .exes'),
+ * cached as object URLs for the session. None is decoded here: main decodes
+ * the file in the image decoder's sandbox (electron/image-decoder.mts) and
+ * sends a PNG made from its pixels (din-file: URLs' ?thumb and ?icon), so a
+ * file built to break a decoder never reaches the desktop's or an app's
+ * process. Only a few are made at once, and a thumbnail scrolled out of view
+ * before its turn is skipped.
  */
 
 /** Longest edge of a thumbnail, in px (enough for the largest grid zoom on HiDPI). */
 const THUMB_SIZE = 256;
-/** Images bigger than this aren't worth decoding for an icon. */
+/** Pictures bigger than this aren't worth decoding for an icon. */
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 /** Thumbnails kept before the oldest are dropped. */
 const CACHE_LIMIT = 1500;
 const CONCURRENCY = 3;
-const VIDEO_TIMEOUT_MS = 10_000;
 
 interface ThumbSource {
   path: string;
@@ -40,33 +42,24 @@ function pump(): void {
   }
 }
 
-/** Draw a bitmap (or video frame) scaled to fit THUMB_SIZE, as a WebP blob URL. */
-async function encode(source: CanvasImageSource, width: number, height: number): Promise<string | null> {
-  if (!width || !height) return null;
-  const scale = Math.min(1, THUMB_SIZE / Math.max(width, height));
-  const w = Math.max(1, Math.round(width * scale));
-  const h = Math.max(1, Math.round(height * scale));
-  const canvas = new OffscreenCanvas(w, h);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(source, 0, 0, w, h);
-  const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
-  return URL.createObjectURL(blob);
+/** The file's URL with `key` (and its value) in its query. */
+async function withQuery(path: string, key: string, value = ''): Promise<string> {
+  const url = new URL(await fileUrl(path));
+  url.searchParams.set(key, value);
+  return url.href;
 }
 
-async function imageThumb(src: ThumbSource): Promise<string | null> {
-  if (src.size !== null && src.size > MAX_IMAGE_BYTES) return null;
-  // SVGs are vectors: the file itself is the best thumbnail.
-  if (extensionOf(src.path) === 'svg') return fileUrl(src.path);
-  const response = await fetch(await fileUrl(src.path));
+/** What main made for `url`, as an object URL, or null. */
+async function made(url: string): Promise<string | null> {
+  const response = await fetch(url);
   if (!response.ok) return null;
-  const bitmap = await createImageBitmap(await response.blob());
-  try {
-    return await encode(bitmap, bitmap.width, bitmap.height);
-  } finally {
-    bitmap.close();
-  }
+  return URL.createObjectURL(await response.blob());
+}
+
+/** A picture's or a video's thumbnail, decoded in main's sandbox (?thumb). */
+async function mediaThumb(src: ThumbSource, image: boolean): Promise<string | null> {
+  if (image && src.size !== null && src.size > MAX_IMAGE_BYTES) return null;
+  return made(await withQuery(src.path, 'thumb', String(THUMB_SIZE)));
 }
 
 /**
@@ -74,38 +67,7 @@ async function imageThumb(src: ThumbSource): Promise<string | null> {
  * of it at `?icon`, already small enough to show as it is.
  */
 async function ownIcon(src: ThumbSource): Promise<string | null> {
-  const response = await fetch(`${await fileUrl(src.path)}?icon`);
-  if (!response.ok) return null;
-  return URL.createObjectURL(await response.blob());
-}
-
-function videoThumb(src: ThumbSource): Promise<string | null> {
-  return new Promise((resolve) => {
-    const video = document.createElement('video');
-    let done = false;
-    const finish = (url: string | null) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      video.removeAttribute('src');
-      video.load();
-      resolve(url);
-    };
-    const timer = setTimeout(() => finish(null), VIDEO_TIMEOUT_MS);
-    video.muted = true;
-    video.preload = 'metadata';
-    // CORS-clean, so the frame can be read back off the canvas.
-    video.crossOrigin = 'anonymous';
-    video.onloadedmetadata = () => {
-      const d = Number.isFinite(video.duration) ? video.duration : 0;
-      video.currentTime = Math.min(d * 0.1, 30);
-    };
-    video.onseeked = () => {
-      encode(video, video.videoWidth, video.videoHeight).then(finish, () => finish(null));
-    };
-    video.onerror = () => finish(null);
-    fileUrl(src.path).then((url) => (video.src = url), () => finish(null));
-  });
+  return made(await withQuery(src.path, 'icon'));
 }
 
 /**
@@ -132,7 +94,7 @@ export function getThumbnail(src: ThumbSource, wanted: () => boolean): Promise<s
         return false;
       },
       run: () =>
-        (isImage ? imageThumb(src) : isIcon ? ownIcon(src) : videoThumb(src))
+        (isIcon && !isImage ? ownIcon(src) : mediaThumb(src, isImage))
           .catch(() => null)
           .then(resolve),
     });

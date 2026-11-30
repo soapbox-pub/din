@@ -59,7 +59,11 @@ function useSaveAttachment(item: Item) {
   );
 }
 
-/** A picture sent as an attachment, shown below the message as Apple Mail does. */
+/**
+ * A picture sent as an attachment, shown below the message as Apple Mail
+ * does. The sender's bytes are decoded in main's sandbox, never here: what's
+ * shown is a PNG made from their pixels (an animated one shows still).
+ */
 function ImagePreview({ item, a }: { item: Item; a: MailAttachmentInfo }) {
   const mail = useMail();
   const [url, setUrl] = useState<string | null>(null);
@@ -67,9 +71,9 @@ function ImagePreview({ item, a }: { item: Item; a: MailAttachmentInfo }) {
     if (!mail || a.size > 15 * 1024 * 1024) return;
     let made: string | null = null;
     let gone = false;
-    void mail.attachment(item.accountId, item.path, item.uid, a.index).then((f) => {
+    void mail.attachmentPreview(item.accountId, item.path, item.uid, a.index, 1600).then((png) => {
       if (gone) return;
-      made = URL.createObjectURL(new Blob([f.content as BlobPart], { type: f.contentType }));
+      made = URL.createObjectURL(new Blob([png as BlobPart], { type: 'image/png' }));
       setUrl(made);
     }).catch(() => {});
     return () => {

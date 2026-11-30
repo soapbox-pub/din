@@ -38,7 +38,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { app, ipcMain, nativeImage, net } from 'electron';
+import { app, ipcMain, net } from 'electron';
+import { decodeImage, MAX_DECODE_BYTES } from './image-decoder.mts';
 import type { Game, GameSystem, GamesChange, GamesLibrary, GamesStatus, PlayOptions, RunningGame } from '../src/lib/games.ts';
 import { ArtIndex, scanSystem, systemFolders, type ScannedGame, type ScannedSystem } from './game-library.mts';
 import { regionPreference } from './game-names.mts';
@@ -536,11 +537,11 @@ async function dockIcon(def: SystemDef, game: ScannedGame): Promise<string | nul
   try {
     const response = await net.fetch(url);
     if (!response.ok) return null;
-    const image = nativeImage.createFromBuffer(Buffer.from(await response.arrayBuffer()));
-    if (image.isEmpty()) return null;
-    const { width, height } = image.getSize();
-    const scale = 256 / Math.max(width, height);
-    return image.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }).toDataURL();
+    // Decoded in the image decoder's sandbox: it's a download's bytes.
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > MAX_DECODE_BYTES) return null;
+    const image = await decodeImage(bytes, { max: 256 });
+    return image.isEmpty() ? null : image.toDataURL();
   } catch {
     return null;
   }

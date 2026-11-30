@@ -21,7 +21,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import dns from 'node:dns/promises';
-import { app, nativeImage } from 'electron';
+import { app } from 'electron';
+import { decodeImage } from './image-decoder.mts';
 import { SimplePool } from 'nostr-tools/pool';
 import { isPublicAddress, LOCAL_NAMES, publicLookup } from './mail-lists.mts';
 
@@ -143,15 +144,20 @@ function get(raw: string, max: number, redirects = 3): Promise<{ type: string; b
   });
 }
 
-/** A picture, shrunk, as a PNG data: URL; null when it isn't one. */
+/**
+ * A picture, its middle square shrunk, as a PNG data: URL; null when it
+ * isn't one. A stranger's bytes are decoded in the image decoder's sandbox,
+ * and Mail is sent a PNG made again from their pixels.
+ */
 async function picture(raw: string): Promise<string | null> {
   const { body } = await get(raw, PICTURE_BYTES);
-  const image = nativeImage.createFromBuffer(body);
-  if (image.isEmpty()) return null;
-  const { width, height } = image.getSize();
-  const side = Math.min(width, height);
-  const square = image.crop({ x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side });
-  return `data:image/png;base64,${square.resize({ width: SIZE, height: SIZE, quality: 'good' }).toPNG().toString('base64')}`;
+  return squarePng(body);
+}
+
+async function squarePng(body: Buffer, type = ''): Promise<string | null> {
+  const image = await decodeImage(body, { max: SIZE, square: true, type }).catch(() => null);
+  if (!image || image.isEmpty()) return null;
+  return `data:image/png;base64,${image.toPNG().toString('base64')}`;
 }
 
 let pool: SimplePool | null = null;
@@ -204,9 +210,10 @@ async function bimiLogo(domain: string): Promise<string | null> {
     }
     try {
       const { type, body } = await get(logo, SVG_BYTES);
-      // Shown in an <img>, where an SVG's scripts don't run and it loads nothing.
+      // Drawn in the image decoder's sandbox, where an SVG's scripts don't
+      // run and it loads nothing, and Mail gets its pixels as a PNG.
       const svg = type === 'image/svg+xml' || /^\s*(<\?xml[^>]*>\s*)?<svg\b/i.test(body.toString('utf8', 0, 200));
-      return keep(`bimi:${d}`, svg ? `data:image/svg+xml;base64,${body.toString('base64')}` : null);
+      return keep(`bimi:${d}`, svg ? await squarePng(body, 'image/svg+xml') : null);
     } catch {
       return keep(`bimi:${d}`, null);
     }

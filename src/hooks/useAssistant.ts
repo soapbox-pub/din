@@ -42,7 +42,7 @@ import {
   sessionTitle,
   worktreeMainCheckout,
 } from '@/lib/assistant';
-import { getFsBridge, isHiddenEntry, localFileUrl, type FsEntry } from '@/lib/fs';
+import { decodedImageUrl, getFsBridge, isHiddenEntry, localFileUrl, type FsEntry } from '@/lib/fs';
 import { agentColor } from '@/lib/agentColors';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useIsDark } from '@/hooks/useIsDark';
@@ -968,7 +968,8 @@ export function useProjectIcons(roots: string[]): Map<string, string> {
         const linked = page ? linkedIconPaths(page) : [];
         for (const path of [...new Set([...(named ? [named] : []), ...linked, ...PROJECT_ICON_PATHS])]) {
           const found = await entry(path);
-          if (found?.kind === 'file' && found.size) return fileUrl(`${dir}/${path}`);
+          // A cloned project's icon is a stranger's picture: decoded in main's sandbox.
+          if (found?.kind === 'file' && found.size) return decodedImageUrl(fileUrl(`${dir}/${path}`), 256);
         }
         return null;
       },

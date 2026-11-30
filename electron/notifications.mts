@@ -33,6 +33,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { ipcMain, nativeImage } from 'electron';
+import { decodeImage } from './image-decoder.mts';
 import { resolveIcon } from './icon-theme.mts';
 import { appIdForPid } from './native-apps.mts';
 import { sessionBusAddress } from './native-display.mts';
@@ -314,30 +315,29 @@ function webText(value: unknown, max: number): string {
 }
 
 /**
- * A page's icon as a data URL, fetched in its own session (its cookies,
- * its nsite:// handler). Images are scaled down; SVG stays SVG, which an
- * <img> never runs scripts in. A data: URL is taken whole or not at all:
- * cut short, it decodes as just the picture's top rows.
+ * A page's icon as a PNG data URL, fetched in its own session (its cookies,
+ * its nsite:// handler), or read from the data: URL it gave. The page's
+ * bytes (an SVG too) are decoded in the image decoder's sandbox, scaled
+ * down, and the desktop gets a PNG made again from their pixels: it never
+ * decodes what a page made.
  */
 export async function fetchIcon(s: Electron.Session, url: string, credentials: RequestCredentials = 'include'): Promise<string | null> {
-  if (!/^(https?|nsite|din|din\+file):/i.test(url)) {
-    return /^data:image\/[a-z0-9.+-]+[;,]/i.test(url) && url.length <= MAX_IMAGE_BYTES ? url : null;
-  }
-  if (url.length > 4096) return null;
   try {
-    const response = await s.fetch(url, { credentials, signal: AbortSignal.timeout(ICON_FETCH_TIMEOUT_MS) });
+    let response: Response;
+    if (/^data:image\/[a-z0-9.+-]+[;,]/i.test(url)) {
+      // Taken whole or not at all: cut short, it decodes as just the picture's top rows.
+      if (url.length > MAX_IMAGE_BYTES * 2) return null;
+      response = await fetch(url);
+    } else if (/^(https?|nsite|din|din\+file):/i.test(url) && url.length <= 4096) {
+      response = await s.fetch(url, { credentials, signal: AbortSignal.timeout(ICON_FETCH_TIMEOUT_MS) });
+    } else {
+      return null;
+    }
     if (!response.ok || Number(response.headers.get('content-length') ?? 0) > MAX_FETCHED_ICON_BYTES) return null;
     const data = Buffer.from(await response.arrayBuffer());
     if (data.length > MAX_FETCHED_ICON_BYTES) return null;
-    if ((response.headers.get('content-type') ?? '').startsWith('image/svg+xml')) {
-      return data.length <= MAX_IMAGE_BYTES ? `data:image/svg+xml;base64,${data.toString('base64')}` : null;
-    }
-    let image = nativeImage.createFromBuffer(data);
+    const image = await decodeImage(data, { max: IMAGE_TARGET, type: response.headers.get('content-type') ?? '' });
     if (image.isEmpty()) return null;
-    const { width, height } = image.getSize();
-    if (Math.max(width, height) > IMAGE_TARGET) {
-      image = image.resize(width >= height ? { width: IMAGE_TARGET } : { height: IMAGE_TARGET });
-    }
     const png = image.toPNG();
     return png.length <= MAX_IMAGE_BYTES ? `data:image/png;base64,${png.toString('base64')}` : null;
   } catch {

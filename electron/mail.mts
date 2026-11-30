@@ -101,6 +101,7 @@ import type { simpleParser, AddressObject, ParsedMail } from 'mailparser';
 import { MailStore, type Flags, type IndexEntry, type ListHeader } from './mail-store.mts';
 import { ftsQuery } from './mail-search.mts';
 import { avatar, avatarLookups, setAvatarLookups } from './mail-avatars.mts';
+import { decodeImage, MAX_DECODE_BYTES } from './image-decoder.mts';
 import { headerFields, httpsLink, LIST_HEADERS, listHeader, listKey, mailtoLink, methodOf, parseUnsubscribeMailto, postOneClick, senderVouched, webLink } from './mail-lists.mts';
 import { CATEGORIES, CATEGORY_HEADERS, GMAIL_PRIMARY, SORTER_VERSION, categorize, isAutomatedAddress, isCategory } from './mail-categories.mts';
 import { codeFresh, extractCode, forgetCodes, keepCode, mentionsCode } from './verification-codes.mts';
@@ -2080,6 +2081,19 @@ async function attachment(a: StoredAccount, mailbox: string, uid: number, index:
   return { filename: x.filename || `Attachment ${index + 1}`, contentType: x.contentType, content: new Uint8Array(content) };
 }
 
+/**
+ * A picture attachment as a PNG no more than `px` on its longest side, made
+ * from its pixels: the sender's bytes are decoded in the image decoder's
+ * sandbox (image-decoder.mts), never by Mail, which holds every account.
+ */
+async function attachmentPreview(a: StoredAccount, mailbox: string, uid: number, index: number, px: number): Promise<Uint8Array> {
+  const file = await attachment(a, mailbox, uid, index);
+  if (file.content.byteLength > MAX_DECODE_BYTES) throw new Error('The picture is too big to show.');
+  const image = await decodeImage(file.content, { max: px, type: file.contentType });
+  if (image.isEmpty()) throw new Error('Not a picture.');
+  return new Uint8Array(image.toPNG());
+}
+
 function uidList(v: unknown): number[] {
   if (!Array.isArray(v) || !v.length || v.length > 10_000) throw new Error('No messages');
   for (const u of v) if (!Number.isInteger(u) || u <= 0) throw new Error('Bad uid');
@@ -3363,6 +3377,10 @@ export function registerMailHandlers(options: Deps): void {
   handle('mail:attachment', (id, mailbox, uid, index) => {
     if (!Number.isInteger(uid) || !Number.isInteger(index)) throw new Error('Bad attachment');
     return attachment(account(id), mailboxArg(mailbox), uid as number, index as number);
+  });
+  handle('mail:attachmentPreview', (id, mailbox, uid, index, px) => {
+    if (!Number.isInteger(uid) || !Number.isInteger(index) || !Number.isInteger(px) || (px as number) < 1 || (px as number) > 4096) throw new Error('Bad attachment');
+    return attachmentPreview(account(id), mailboxArg(mailbox), uid as number, index as number, px as number);
   });
   handle('mail:setFlags', (id, mailbox, uids, flags) =>
     setFlags(account(id), mailboxArg(mailbox), uidList(uids), (flags ?? {}) as { seen?: unknown; flagged?: unknown }),

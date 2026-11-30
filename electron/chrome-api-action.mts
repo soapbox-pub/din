@@ -1,4 +1,6 @@
-import { Menu, MenuItem, nativeImage } from 'electron'
+import fs from 'node:fs'
+import { Menu, MenuItem } from 'electron'
+import { decodeImage } from './image-decoder.mts'
 import type { ExtensionContext } from './chrome-extensions-context.mts'
 import type { ExtensionEvent, RemoteEvent } from './chrome-extensions-router.mts'
 import {
@@ -24,6 +26,9 @@ import { debug } from './chrome-extensions-debug.mts'
  */
 
 const d = debug('browserAction')
+
+/** An action icon's file or data bigger than this isn't one. */
+const MAX_ICON_FILE_BYTES = 1024 * 1024
 
 interface ExtensionAction {
   color?: string
@@ -167,7 +172,7 @@ export class BrowserActionAPI {
   }
 
   /** crx://extension-icon/<extension id>/<size>/<resize>?tabId=…: an action's icon, as PNG. */
-  handleCRXRequest(request: GlobalRequest): GlobalResponse {
+  async handleCRXRequest(request: GlobalRequest): Promise<GlobalResponse> {
     try {
       const url = new URL(request.url)
       if (url.hostname !== 'extension-icon') return new Response(null, { status: 400 })
@@ -180,7 +185,10 @@ export class BrowserActionAPI {
       const action = this.actionMap.get(extensionId)
       const iconDetails = action ? (tabId && action.tabs[tabId]?.icon) || action.icon : undefined
 
-      let iconImage: Electron.NativeImage | undefined
+      // The extension's bytes, whether its files or what its script set,
+      // are decoded in the image decoder's sandbox, never here: a hostile
+      // extension mustn't reach main through a picture.
+      let bytes: Uint8Array | undefined
       if (extension && iconDetails) {
         const imagePath =
           typeof iconDetails.path === 'string'
@@ -189,16 +197,22 @@ export class BrowserActionAPI {
               ? matchSize(iconDetails.path, imageSize, resizeType)
               : undefined
         const iconAbsPath = imagePath && resolveExtensionPath(extension, imagePath)
+        const imageData =
+          typeof iconDetails.imageData === 'string'
+            ? iconDetails.imageData
+            : typeof iconDetails.imageData === 'object'
+              ? matchSize(iconDetails.imageData as unknown as Record<number, string>, imageSize, resizeType)
+              : undefined
         if (iconAbsPath) {
-          iconImage = nativeImage.createFromPath(iconAbsPath)
-        } else if (typeof iconDetails.imageData === 'string') {
-          iconImage = nativeImage.createFromDataURL(iconDetails.imageData)
-        } else if (typeof iconDetails.imageData === 'object') {
-          const imageData = matchSize(iconDetails.imageData as unknown as Record<number, string>, imageSize, resizeType)
-          iconImage = imageData ? nativeImage.createFromDataURL(imageData) : undefined
+          const stats = await fs.promises.stat(iconAbsPath)
+          if (stats.isFile() && stats.size <= MAX_ICON_FILE_BYTES) bytes = await fs.promises.readFile(iconAbsPath)
+        } else if (typeof imageData === 'string' && /^data:image\//i.test(imageData) && imageData.length <= MAX_ICON_FILE_BYTES * 2) {
+          bytes = new Uint8Array(await (await fetch(imageData)).arrayBuffer())
         }
       }
 
+      const side = Number.isFinite(imageSize) && imageSize > 0 ? Math.min(256, imageSize * 2) : 128
+      const iconImage = bytes ? await decodeImage(bytes, { max: side }).catch(() => undefined) : undefined
       if (!iconImage || iconImage.isEmpty()) return new Response(null, { status: 400 })
       return new Response(new Uint8Array(iconImage.toPNG()), { status: 200, headers: { 'Content-Type': 'image/png' } })
     } catch (error) {

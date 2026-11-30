@@ -247,6 +247,24 @@ export function fileUrl(path: string): Promise<string> {
   return Promise.resolve(din ? din.files.pathUrl(path) : localFileUrl(path));
 }
 
+/**
+ * A din-file: URL of a picture or a video, as a PNG no more than `px` on its
+ * longest side that main made from its pixels (?thumb): the file is decoded
+ * in the image decoder's sandbox (electron/image-decoder.mts), never by what
+ * shows it. For any picture that isn't Din's own, which a desktop or an app
+ * with bridges must never decode itself (an animated one shows still).
+ */
+export function decodedImageUrl(url: string, px: number): string {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'din-file:') return url;
+    u.searchParams.set('thumb', String(Math.max(1, Math.min(4096, Math.round(px)))));
+    return u.href;
+  } catch {
+    return url;
+  }
+}
+
 declare global {
   interface Dinos {
     /** Present only inside the Electron shell. */

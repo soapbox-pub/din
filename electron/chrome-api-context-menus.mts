@@ -1,7 +1,7 @@
 import { Menu, MenuItem, type MenuItemConstructorOptions } from 'electron'
 import type { ExtensionContext } from './chrome-extensions-context.mts'
 import type { ExtensionEvent } from './chrome-extensions-router.mts'
-import { getIconImage, type ContextMenuType } from './chrome-extensions-common.mts'
+import type { ContextMenuType } from './chrome-extensions-common.mts'
 import { matchesPattern, visibleTab } from './chrome-extensions-permissions.mts'
 
 /**
@@ -119,18 +119,15 @@ export class ContextMenusAPI {
   }
 
   private buildMenuItem = (opts: ContextItemConstructorOptions) => {
+    // No icon: Din draws its menus itself (menus.mts) and shows none, and
+    // decoding the extension's picture here, in main, would only hand a
+    // hostile extension the image decoders' bugs.
     const { extension, props, webContents, params } = opts
-
-    let icon = opts.showIcon ? getIconImage(extension) : undefined
-    if (icon) {
-      icon = icon.resize({ width: 16, height: 16 })
-    }
 
     const menuItemOptions: MenuItemConstructorOptions = {
       id: props.id,
       type: props.type as MenuItemConstructorOptions['type'],
       label: params ? formatTitle(props.title || '', params) : props.title || '',
-      icon,
       enabled: props.enabled,
       click: () => {
         this.onClicked(extension.id, props.id, webContents, params)
