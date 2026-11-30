@@ -515,6 +515,16 @@ function FormFieldInput({
   const id = useId();
   const { openUrl } = useAssistantHost();
   const pointer = useRef(false);
+  // Whether "Something else" is chosen is the user's choice, not what their
+  // text happens to say: typing "Go ahead, but…" passes through "Go ahead",
+  // and that mustn't pick the option of that name out from under them.
+  const [otherChosen, setOtherChosen] = useState(
+    () =>
+      field.type === 'string' &&
+      !!field.custom &&
+      typeof value === 'string' &&
+      !(field.options ?? []).some((o) => o.value === value),
+  );
   const label = field.title || field.key;
   const description = field.description && (
     <p id={`${id}-description`} className="text-xs text-muted-foreground">
@@ -573,8 +583,7 @@ function FormFieldInput({
   }
 
   if (field.type === 'string' && field.options && field.options.length > 0) {
-    const known = field.options.some((o) => o.value === value);
-    const other = field.custom && !known && typeof value === 'string';
+    const other = !!field.custom && otherChosen;
     return (
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{label}</legend>
@@ -582,6 +591,7 @@ function FormFieldInput({
         <RadioGroup
           value={other ? '__other' : typeof value === 'string' ? value : ''}
           onValueChange={(v) => {
+            setOtherChosen(v === '__other');
             onChange(v === '__other' ? '' : v);
             if (v !== '__other' && pointer.current) onPick?.();
           }}
@@ -608,7 +618,7 @@ function FormFieldInput({
         {other && (
           <GrowingInput
             aria-label={`${label}: something else`}
-            value={value}
+            value={typeof value === 'string' ? value : ''}
             onChange={(e) => onChange(e.target.value)}
             autoFocus
           />
