@@ -315,7 +315,15 @@ export function PanelField({
     );
   }
   return (
-    <div className={cn('flex flex-col gap-1.5 px-4 py-3', className)}>
+    <div
+      className={cn(
+        'flex flex-col gap-1.5 px-4 py-3',
+        // A field under its label is a field to fill in, filled as any is,
+        // not one a group's row leaves clear (settingsGroup).
+        '[&_[data-slot=input]]:bg-foreground/[0.06]! [&_[data-slot=input]:focus-visible]:bg-foreground/[0.06]! [&_[data-slot=input]:hover]:bg-foreground/[0.08]!',
+        className,
+      )}
+    >
       <label htmlFor={id} className="text-sm font-medium text-foreground">
         {label}
       </label>
