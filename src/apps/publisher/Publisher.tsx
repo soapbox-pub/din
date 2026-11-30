@@ -9,22 +9,16 @@ import { rasterizeMetafile } from './publisher/pub/raster';
 import { pubToIdml } from './publisher/pub/toIdml';
 import '@/shared/office/fonts';
 import { Button, Dialog } from '@/shared/photo/chrome';
+import { useDialogWindows } from '@/shared/dialogWindows';
+import { DialogWindow } from '@/shared/dialogWindowFrame';
+import { DIALOG_SIZES, type CornerResult, type InsertPagesResult, type Margins, type SetupResult, type SwatchResult } from './publisher/publisherDialogs';
 import { Panel } from '@/shared/photo/panels';
 import { FOCUS, INPUT } from '@/shared/photo/styles';
 import { rgbToCmyk, type Swatch } from './publisher/colors';
 import { caretX, lineAt, posAt, resetMeasures, type Composition } from './publisher/compose';
 import { ControlPanel, type Geometry, type ObjectInfo, type TypeInfo } from './publisher/control';
 import {
-  AboutDialog,
-  CornerDialog,
-  DocumentSetupDialog,
-  InsertPagesDialog,
-  MarginsDialog,
-  NewDocDialog,
   SaveNoteDialog,
-  ShortcutsDialog,
-  SwatchDialog,
-  TextFrameOptionsDialog,
 } from './publisher/dialogs';
 import { about, apply, boundsOf, dist, invert, mul, rectCorners, rotate, scale, translate, type Mat, type Pt, type Rect } from './publisher/geom';
 import { hitTest, marqueeHits } from './publisher/hit';
@@ -36,6 +30,7 @@ import { buildModel, itemBounds, pageAt, spreadAtY, walkItems, type Item, type M
 import { newDocument, type NewDocSettings } from './publisher/newdoc';
 import { writePublisherPdf } from './publisher/pdf';
 import * as ops from './publisher/ops';
+import type { FrameOptions } from './publisher/ops';
 import { CharacterPanel, ColorPanel, LayersPanel, LinksPanel, PagesPanel, ParagraphPanel, StrokePanel, StylesPanel, SwatchesPanel, WrapPanel, type LinkRow } from './publisher/panels';
 import { drawOverlay, drawScene, HANDLES, handlePoints, portPoints, spreadToScreen, type Overlay, type SceneOptions, type View } from './publisher/render';
 import { DEFAULT_SETTINGS, PANEL_NAMES, type PanelId, geometryOf, readSettings, refPointOf, rulerOrigin, same, snap1, snapLines, unionBounds, unionCorners, writeSettings, type Settings } from './publisher/state';
@@ -106,6 +101,9 @@ type DialogState =
   | { kind: 'unsaved' }
   | null;
 
+/** The forms and references in windows of their own, which leave the document to be worked on while they're up. */
+const WINDOWED_FORMS = new Set<NonNullable<DialogState>['kind']>(['new', 'insertPages', 'margins', 'corners', 'swatch', 'setup', 'shortcuts', 'about']);
+
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const isIndd = (p: string) => /\.(indd|indt)$/i.test(p);
 const isPub = (p: string) => /\.pub$/i.test(p);
@@ -158,6 +156,9 @@ export function Publisher() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const dialogWindows = useDialogWindows();
+  // A question over the document, or Text Frame Options previewing on it, holds it.
+  const blocking = dialog !== null && !WINDOWED_FORMS.has(dialog.kind);
   const [zoomShown, setZoomShown] = useState(1);
   const [typing, setTyping] = useState<Typing | null>(null);
   const [masterView, setMasterView] = useState(false);
@@ -786,10 +787,10 @@ export function Publisher() {
 
   // Keys go to the editor when nothing else has them.
   useEffect(() => {
-    if (dialog || typing) return;
+    if (blocking || typing) return;
     const a = document.activeElement;
     if (!a || a === document.body || !rootRef.current?.contains(a)) rootRef.current?.focus({ preventScroll: true });
-  }, [dialog, typing]);
+  }, [blocking, typing]);
 
   const writeTo = useCallback(
     async (f: FileSystemFileHandle): Promise<boolean> => {
@@ -2260,7 +2261,7 @@ export function Publisher() {
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const m = modelRef.current;
-    if (!m || dialog || e.button === 2) return;
+    if (!m || blocking || e.button === 2) return;
     if (!stateRef.current.typing) rootRef.current?.focus({ preventScroll: true });
     const r = viewportRef.current!.getBoundingClientRect();
     const sp = { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -2775,7 +2776,7 @@ export function Publisher() {
   // ---- Keyboard ------------------------------------------------------------------------------------
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (dialog) return;
+    if (blocking) return;
     if (editable(e.target)) return;
     const key = e.key.toLowerCase();
     const ctrl = e.ctrlKey || e.metaKey;
@@ -3384,9 +3385,12 @@ export function Publisher() {
       </div>
 
       {dialog?.kind === 'new' && (
-        <NewDocDialog
+        <DialogWindow<NewDocSettings>
+          windows={dialogWindows}
+          name="new"
+          size={DIALOG_SIZES.new}
           onCancel={() => setDialog(null)}
-          onCreate={(s: NewDocSettings) => {
+          onOk={(s) => {
             setDialog(null);
             const pk = newDocument(s);
             if (modelRef.current) {
@@ -3399,9 +3403,11 @@ export function Publisher() {
         />
       )}
       {dialog?.kind === 'frameOptions' && (
-        <TextFrameOptionsDialog
-          initial={{ ...dialog.frame.text!.prefs }}
-          unit={unit}
+        <DialogWindow<FrameOptions, FrameOptions>
+          windows={dialogWindows}
+          name="frameOptions"
+          params={{ initial: { ...dialog.frame.text!.prefs }, unit }}
+          size={DIALOG_SIZES.frameOptions}
           onCancel={() => {
             overridesRef.current = new Map();
             setDialog(null);
@@ -3420,11 +3426,13 @@ export function Publisher() {
         />
       )}
       {dialog?.kind === 'insertPages' && model && (
-        <InsertPagesDialog
-          count={model.pages.length}
-          masters={model.masters.map((m) => ({ self: m.self, name: `${m.prefix}-${m.name}` }))}
+        <DialogWindow<InsertPagesResult>
+          windows={dialogWindows}
+          name="insertPages"
+          params={{ count: model.pages.length, masters: model.masters.map((m) => ({ self: m.self, name: `${m.prefix}-${m.name}` })) }}
+          size={DIALOG_SIZES.insertPages}
           onCancel={() => setDialog(null)}
-          onOk={(n, where, at, master) => {
+          onOk={([n, where, at, master]) => {
             setDialog(null);
             const after = where === 'start' ? -1 : where === 'end' ? model.pages.length - 1 : where === 'before' ? at - 2 : at - 1;
             edit(n > 1 ? 'Insert Pages' : 'Insert Page', (d, m) => ops.insertPages(d, m, after, n, master));
@@ -3432,12 +3440,17 @@ export function Publisher() {
         />
       )}
       {dialog?.kind === 'margins' && model && (
-        <MarginsDialog
-          initial={(() => {
-            const p = model.pages.find((x) => selectedPages().has(x.self)) ?? model.pages[0];
-            return { top: p.margins.top, bottom: p.margins.bottom, left: p.margins.left, right: p.margins.right, columns: p.margins.columns, gutter: p.margins.gutter };
-          })()}
-          unit={unit}
+        <DialogWindow<Margins>
+          windows={dialogWindows}
+          name="margins"
+          params={{
+            initial: (() => {
+              const p = model.pages.find((x) => selectedPages().has(x.self)) ?? model.pages[0];
+              return { top: p.margins.top, bottom: p.margins.bottom, left: p.margins.left, right: p.margins.right, columns: p.margins.columns, gutter: p.margins.gutter };
+            })(),
+            unit,
+          }}
+          size={DIALOG_SIZES.margins}
           onCancel={() => setDialog(null)}
           onOk={(mg) => {
             setDialog(null);
@@ -3449,22 +3462,26 @@ export function Publisher() {
         />
       )}
       {dialog?.kind === 'corners' && selItems.length > 0 && (
-        <CornerDialog
-          initial={{ option: selItems[0].cornerOption, radius: selItems[0].cornerRadius }}
-          unit={unit}
+        <DialogWindow<CornerResult>
+          windows={dialogWindows}
+          name="corners"
+          params={{ initial: { option: selItems[0].cornerOption, radius: selItems[0].cornerRadius }, unit }}
+          size={DIALOG_SIZES.corners}
           onCancel={() => setDialog(null)}
-          onOk={(option, radius) => {
+          onOk={([option, radius]) => {
             setDialog(null);
             edit('Corner Options', (d) => selItems.forEach((it) => ops.setAttrs(d, it, ops.cornerAttrs(option, radius))));
           }}
         />
       )}
       {dialog?.kind === 'swatch' && (
-        <SwatchDialog
-          title={dialog.self ? 'Swatch Options' : 'New Color Swatch'}
-          initial={dialog.initial}
+        <DialogWindow<SwatchResult>
+          windows={dialogWindows}
+          name="swatch"
+          params={{ title: dialog.self ? 'Swatch Options' : 'New Color Swatch', initial: dialog.initial }}
+          size={DIALOG_SIZES.swatch}
           onCancel={() => setDialog(null)}
-          onOk={(name, space, values) => {
+          onOk={([name, space, values]) => {
             const self = dialog.self;
             setDialog(null);
             edit(self ? 'Swatch Options' : 'New Swatch', (d, m) => {
@@ -3478,18 +3495,20 @@ export function Publisher() {
         />
       )}
       {dialog?.kind === 'setup' && model && (
-        <DocumentSetupDialog
-          initial={{ width: model.prefs.pageW, height: model.prefs.pageH, facing: model.prefs.facing }}
-          unit={unit}
+        <DialogWindow<SetupResult>
+          windows={dialogWindows}
+          name="setup"
+          params={{ initial: { width: model.prefs.pageW, height: model.prefs.pageH, facing: model.prefs.facing }, unit }}
+          size={DIALOG_SIZES.setup}
           onCancel={() => setDialog(null)}
-          onOk={(w, h) => {
+          onOk={([w, h]) => {
             setDialog(null);
             edit('Document Setup', (d, m) => ops.setPageSize(d, m, w, h));
           }}
         />
       )}
-      {dialog?.kind === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'shortcuts' && <DialogWindow<void> windows={dialogWindows} name="shortcuts" size={DIALOG_SIZES.shortcuts} onCancel={() => setDialog(null)} onOk={() => setDialog(null)} />}
+      {dialog?.kind === 'about' && <DialogWindow<void> windows={dialogWindows} name="about" size={DIALOG_SIZES.about} onCancel={() => setDialog(null)} onOk={() => setDialog(null)} />}
       {dialog?.kind === 'saveNote' && (
         <SaveNoteDialog
           name={docName}
