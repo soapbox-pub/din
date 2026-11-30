@@ -40,7 +40,7 @@ import { sessionBusAddress } from './native-display.mts';
 import { revokeSudoGrant } from './askpass.mts';
 import { revokeSignerSession } from './nostrd-approval.mts';
 import { assistantGit } from './assistant-git.mts';
-import { changeSkills, skillSettings } from './assistant-skills.mts';
+import { changeSkills, skillProject, skillSettings } from './assistant-skills.mts';
 import { cancelClaudeLogin, claudeStatus, claudeUsage, findClaude, installClaude, sendClaudeLoginCode, startClaudeLogin } from './claude-code.mts';
 
 const INSTALL_DIR = path.join(os.homedir(), '.opencode/bin');
@@ -670,18 +670,18 @@ export function registerAssistantHandlers(options: {
     return assistantGit(await serverEnvironment(), op, directory, arg);
   });
 
-  // Skills: the folders OpenCode finds them in and which are on, both in its
-  // config file (assistant-skills.mts). Settings' and `din assistant`'s; no
-  // app reaches these (din-apps.mts).
-  ipcMain.handle('assistant:skills', (event) => {
+  // Skill settings are shared by Settings and `din assistant`, and kept off app ports.
+  ipcMain.handle('assistant:skills', (event, directory: unknown) => {
     assertShellSender(event);
-    return skillSettings((apiPath) => request('GET', apiPath, undefined));
+    const project = skillProject(directory);
+    return skillSettings(apiPath => request('GET', apiPath, undefined), project);
   });
 
-  ipcMain.handle('assistant:skillsChange', (event, change: unknown) => {
+  ipcMain.handle('assistant:skillsChange', (event, change: unknown, directory: unknown) => {
     assertShellSender(event);
+    const project = skillProject(directory);
     // Settings hears of it, whoever made the change (`din assistant` too).
-    return changeSkills((apiPath) => request('GET', apiPath, undefined), change).finally(() => emitEvent({ type: 'din.skills' }));
+    return changeSkills(apiPath => request('GET', apiPath, undefined), change, project).finally(() => emitEvent({ type: 'din.skills' }));
   });
 
   ipcMain.handle('assistant:request', (event, method: unknown, apiPath: unknown, body: unknown) => {
