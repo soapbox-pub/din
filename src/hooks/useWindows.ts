@@ -307,6 +307,12 @@ export function windowStackZ(w: WindowState): number {
   return z + (w.tiled && !w.maximized && !w.zoomed && layer === 0 ? 0 : FLOATING_LAYER_Z + layer * 10_000);
 }
 
+/** A launch's params as a key, apart from who asked: two launches for the same thing have the same one. */
+function sameLaunch(params: WindowParams | undefined): string {
+  const { opener: _opener, ...rest } = params ?? {};
+  return JSON.stringify(Object.keys(rest).sort().map((k) => [k, rest[k]]));
+}
+
 /** A window's children: those it opened as windows of its own, not closing. */
 export function childWindows(windows: WindowState[], id: string): WindowState[] {
   return windows.filter((w) => w.parent === id && !w.closing);
@@ -1075,6 +1081,18 @@ export function useWindows(
       }
     }
 
+    // A child window its parent already has open, for the same thing (the
+    // same params: Go Live again, one file's Properties again), comes
+    // forward rather than opening twice.
+    if (options?.parent !== undefined) {
+      const same = sameLaunch(params);
+      const existing = windowsRef.current.find((w) => w.parent === options.parent && w.appId === appId && !w.closing && sameLaunch(w.params) === same);
+      if (existing) {
+        focus(existing.id);
+        return existing.id;
+      }
+    }
+
     // A native window opens at the size its app asked for; a frameless one
     // exactly so, with no frame to keep usable.
     const frameless = params?.frameless === true;
@@ -1190,7 +1208,7 @@ export function useWindows(
       return placed ? fitWindows({ ...s, windows }, areas) : takeOverLayout({ ...s, windows }, id, areas, getTiling());
     });
     return id;
-  }, [getApp, getAreas, getLaunchMonitor, getTiling, update, launchIn]);
+  }, [getApp, getAreas, getLaunchMonitor, getTiling, update, launchIn, focus]);
 
   /**
    * Begin closing a window: it stays mounted, marked `closing`, while the
