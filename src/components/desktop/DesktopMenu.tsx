@@ -17,6 +17,7 @@ import { useWidgets } from '@/contexts/WidgetsContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useToast } from '@/hooks/useToast';
 import { DESKTOP_ICON_SORTS } from '@/lib/desktopIcons';
+import { WIDGET_GALLERY_APP_ID } from '@/lib/widgetWindows';
 import { cleanFsError } from '@/lib/fs';
 import { useWallpaper } from './icons/wallpaper';
 
@@ -28,7 +29,7 @@ import { useWallpaper } from './icons/wallpaper';
 export function DesktopMenu() {
   const { chooseBackground } = useDesktopBackground();
   const { open } = useWindowActions();
-  const { widgets, editing, setEditing, setGalleryOpen } = useWidgets();
+  const { widgets, editing, setEditing } = useWidgets();
   const { config, updateConfig } = useAppContext();
   const icons = useDesktopIcons();
   const wallpaper = useWallpaper();
@@ -87,7 +88,7 @@ export function DesktopMenu() {
           <Palette aria-hidden /> Customize…
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={() => setGalleryOpen(true)}>
+        <ContextMenuItem onSelect={() => open(WIDGET_GALLERY_APP_ID)}>
           <Plus aria-hidden /> Add Widgets…
         </ContextMenuItem>
         {widgets.length > 0 && (

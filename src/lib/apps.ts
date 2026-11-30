@@ -15,6 +15,7 @@ import { PROGRAM_SIGNER_APP_ID } from '@/lib/programSignerWindows';
 import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
 import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
 import { PUBLISH_PACKAGE_APP_ID } from '@/lib/publishPackageWindows';
+import { ABOUT_WIDGET_APP_ID, PUBLISH_WIDGET_APP_ID, WIDGET_GALLERY_APP_ID } from '@/lib/widgetWindows';
 
 const DinAppFrame = lazy(() =>
   import('@/components/desktop/DinAppFrame').then((m) => ({ default: m.DinAppFrame })),
@@ -56,6 +57,15 @@ const WifiShareWindow = lazy(() =>
 );
 const PublishThemePackageWindow = lazy(() =>
   import('@/components/desktop/apps/PublishThemePackage').then((m) => ({ default: m.PublishThemePackageWindow })),
+);
+const WidgetGalleryWindow = lazy(() =>
+  import('@/components/desktop/widgets/WidgetGallery').then((m) => ({ default: m.WidgetGalleryWindow })),
+);
+const AboutWidgetWindow = lazy(() =>
+  import('@/components/desktop/widgets/AboutWidgetWindow').then((m) => ({ default: m.AboutWidgetWindow })),
+);
+const PublishWidgetWindow = lazy(() =>
+  import('@/components/desktop/widgets/PublishWidget').then((m) => ({ default: m.PublishWidgetWindow })),
 );
 const OpenWithWindow = lazy(() =>
   import('@/components/desktop/apps/OpenWithWindow').then((m) => ({ default: m.OpenWithWindow })),
@@ -474,6 +484,42 @@ export const APPS: readonly AppDefinition[] = [
     floating: true,
     hidden: true,
     singleInstance: true,
+  },
+  {
+    // Add Widgets…, from the desktop's right-click menu: Din's widgets live
+    // on the wallpaper, widgets from Nostr and from folders. Hidden from the
+    // launcher.
+    id: WIDGET_GALLERY_APP_ID,
+    name: 'Add Widgets',
+    icon: '/icons/apps/customize.png',
+    component: WidgetGalleryWindow,
+    defaultSize: { width: 1000, height: 720 },
+    hidden: true,
+    singleInstance: true,
+  },
+  {
+    // About This Widget, from a widget's right-click menu: who made it and
+    // its permissions. A window per widget; opened with widgetWindowParams().
+    id: ABOUT_WIDGET_APP_ID,
+    name: 'About This Widget',
+    icon: '/icons/apps/customize.png',
+    component: AboutWidgetWindow,
+    defaultSize: { width: 440, height: 600 },
+    floating: true,
+    hidden: true,
+    instanceParam: 'widget',
+  },
+  {
+    // A folder's widget's Publish to Nostr…. A window per widget; opened
+    // with widgetWindowParams().
+    id: PUBLISH_WIDGET_APP_ID,
+    name: 'Publish Widget',
+    icon: '/icons/apps/customize.png',
+    component: PublishWidgetWindow,
+    defaultSize: { width: 480, height: 640 },
+    floating: true,
+    hidden: true,
+    instanceParam: 'widget',
   },
   {
     // One app's info, as Android's App info: from the Dock's, the taskbar's

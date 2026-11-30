@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { nip19 } from 'nostr-tools';
-import { Share } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -12,27 +10,20 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useWidgets } from '@/contexts/WidgetsContext';
 import { useWorkAreas } from '@/contexts/MonitorsContext';
-import { useAuthor } from '@/hooks/useAuthor';
+import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { areaAt, getMonitorsBridge } from '@/lib/monitors';
 import { cn } from '@/lib/utils';
+import { ABOUT_WIDGET_APP_ID, PUBLISH_WIDGET_APP_ID, widgetWindowParams } from '@/lib/widgetWindows';
 import { areaGrid, cellsFree, cellsRect, clampCells, nearestCells, placedCells, type Cells } from '@/lib/widgetGrid';
 import {
-  builtinWidget,
-  declaredDomains,
   getWidgetsBridge,
   grantedDomains,
-  isPermissionDomain,
-  widgetDescription,
   widgetTitle,
   type PlacedWidget,
 } from '@/lib/widgets';
-import { BuiltinIcon, NappletIcon, PermissionRow } from './permissions';
-import { PublishWidget } from './PublishWidget';
 import { WidgetFrame, type WidgetRect } from './WidgetFrame';
-import { WidgetGallery } from './WidgetGallery';
 import { WidgetOffers } from './WidgetOffers';
 
 /** The Done bar's distance from the top of the screen. */
@@ -45,11 +36,8 @@ const BAR_TOP = 16;
 export function WidgetLayer() {
   const { widgets, editing, setEditing, place, remove } = useWidgets();
   const areas = useWorkAreas();
-  const [aboutId, setAboutId] = useState<string | null>(null);
-  const about = widgets.find((w) => w.id === aboutId) ?? null;
+  const { open } = useWindowActions();
   const [removing, setRemoving] = useState<PlacedWidget | null>(null);
-  const [publishingId, setPublishingId] = useState<string | null>(null);
-  const publishing = widgets.find((w) => w.id === publishingId)?.source;
 
   // Right-clicks main forwards from a widget's page open that widget's menu
   // where they happened.
@@ -139,8 +127,8 @@ export function WidgetLayer() {
           onArrange={onArrange}
           onArrangeEnd={onArrangeEnd}
           onGuest={onGuest}
-          onAbout={(widget) => setAboutId(widget.id)}
-          onPublish={(widget) => setPublishingId(widget.id)}
+          onAbout={(widget) => open(ABOUT_WIDGET_APP_ID, widgetWindowParams(widget.id))}
+          onPublish={(widget) => open(PUBLISH_WIDGET_APP_ID, widgetWindowParams(widget.id))}
           onRemove={askRemove}
         />
         );
@@ -153,17 +141,7 @@ export function WidgetLayer() {
           </Button>
         </div>
       )}
-      <WidgetGallery />
       <WidgetOffers />
-      <AboutWidget
-        widget={about}
-        onClose={() => setAboutId(null)}
-        onPublish={(widget) => {
-          setAboutId(null);
-          setPublishingId(widget.id);
-        }}
-      />
-      <PublishWidget source={publishing?.type === 'file' ? publishing : null} onClose={() => setPublishingId(null)} />
       <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -185,79 +163,5 @@ export function WidgetLayer() {
         </AlertDialogContent>
       </AlertDialog>
     </div>
-  );
-}
-
-/** About This Widget: who made it, and its permissions, which can be turned off and on. */
-function AboutWidget({ widget, onClose, onPublish }: { widget: PlacedWidget | null; onClose: () => void; onPublish: (widget: PlacedWidget) => void }) {
-  const { setDenied } = useWidgets();
-  const source = widget?.source;
-  const pubkey = source?.type === 'napplet' ? source.pubkey : undefined;
-  const author = useAuthor(pubkey);
-  const authorName = pubkey
-    ? author.data?.metadata?.display_name || author.data?.metadata?.name || `${nip19.npubEncode(pubkey).slice(0, 16)}…`
-    : 'Din';
-  const manifest = source?.type === 'builtin' ? builtinWidget(source.id) : undefined;
-  const description = source ? widgetDescription(source) : '';
-  const asked = source ? declaredDomains(source).filter(isPermissionDomain) : [];
-  const denied = widget?.denied ?? [];
-
-  return (
-    <Dialog open={widget !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader className="items-center text-center sm:text-center">
-          {source && source.type !== 'builtin' ? (
-            <NappletIcon source={source} className="size-16 text-2xl" />
-          ) : (
-            <span className="grid size-16 place-items-center rounded-2xl bg-pigment text-primary-foreground clay-pigment">
-              <BuiltinIcon name={manifest?.icon ?? ''} className="size-8" />
-            </span>
-          )}
-          <DialogTitle className="text-xl">{source ? widgetTitle(source) : ''}</DialogTitle>
-          <p className="text-sm text-muted-foreground">
-            {source?.type === 'file' ? <>From <span className="break-all select-text">{source.path}</span></> : <>by {authorName}</>}
-          </p>
-          <DialogDescription className="whitespace-pre-line">{description}</DialogDescription>
-        </DialogHeader>
-        <div className="rounded-2xl border px-4">
-          {asked.length === 0 ? (
-            <p className="py-4 text-sm text-muted-foreground">This widget uses no special permissions.</p>
-          ) : (
-            <div className="divide-y">
-              <p className="py-3 text-sm font-medium text-muted-foreground">Permissions</p>
-              {asked.map((domain) => (
-                <PermissionRow
-                  key={domain}
-                  domain={domain}
-                  allowed={!denied.includes(domain)}
-                  required={source && source.type !== 'builtin' ? source.requires.includes(domain) : true}
-                  onChange={(allowed) => {
-                    if (!widget) return;
-                    setDenied(widget.id, allowed ? denied.filter((d) => d !== domain) : [...denied, domain]);
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-        {source?.type === 'napplet' && (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-            {source.source && (
-              <>
-                <dt className="text-muted-foreground">Source</dt>
-                <dd className="min-w-0 break-all select-text">{source.source}</dd>
-              </>
-            )}
-            <dt className="text-muted-foreground">Version</dt>
-            <dd className="min-w-0 truncate font-mono text-xs leading-5 select-text">{source.sha256.slice(0, 16)}</dd>
-          </dl>
-        )}
-        {source?.type === 'file' && widget && (
-          <Button variant="secondary" onClick={() => onPublish(widget)}>
-            <Share aria-hidden /> Publish to Nostr…
-          </Button>
-        )}
-      </DialogContent>
-    </Dialog>
   );
 }

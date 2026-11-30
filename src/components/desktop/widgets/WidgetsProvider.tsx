@@ -27,7 +27,6 @@ export function WidgetsProvider({ children }: { children: ReactNode }) {
   const [stored, setStored] = useLocalStorage<unknown[]>('din:widgets', []);
   const widgets = useMemo(() => parseList(stored), [stored]);
   const [editing, setEditing] = useState(false);
-  const [galleryOpen, setGalleryOpen] = useState(false);
 
   const update = useCallback(
     (change: (list: PlacedWidget[]) => PlacedWidget[]) => setStored((prev) => change(parseList(prev))),
@@ -79,8 +78,8 @@ export function WidgetsProvider({ children }: { children: ReactNode }) {
   }, [update]);
 
   const value = useMemo<WidgetsContextValue>(
-    () => ({ widgets, add, remove, place, resize, setDenied, refresh, editing, setEditing, galleryOpen, setGalleryOpen }),
-    [widgets, add, remove, place, resize, setDenied, refresh, editing, galleryOpen],
+    () => ({ widgets, add, remove, place, resize, setDenied, refresh, editing, setEditing }),
+    [widgets, add, remove, place, resize, setDenied, refresh, editing],
   );
   return <WidgetsContext.Provider value={value}>{children}</WidgetsContext.Provider>;
 }

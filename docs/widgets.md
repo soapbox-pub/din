@@ -33,7 +33,9 @@ and a drag or resize shows where it will land (red where it can't), snaps
 there on release, or goes back if the cells are taken. A widget whose
 monitor is gone shows on the primary one, fitted to its grid.
 
-The gallery lists the built-in widgets down the side; each shows live, in
+The gallery (Add Widgets…, a window of its own, as About This Widget and
+Publish to Nostr… are, one per widget: `src/lib/widgetWindows.ts`) lists
+the built-in widgets down the side; each shows live, in
 every size it comes in, on the user's own wallpaper, and clicking a size
 adds it. **From Nostr** lists kind 35129 widgets from the user's relays (or
 finds one by `naddr`), and picking one opens its permission screen: its
@@ -209,7 +211,7 @@ JPEG or WebP), then the user signs a kind 35129 manifest
 `x`, `title`, `R`, `O`, `icon`, `server` for each Blossom server and
 `source` if it's a location NIP-5D accepts, with the description as the
 content. Publishing the same identifier again replaces it; copies already
-placed stay pinned to the version they were added at. The dialog gives the
+placed stay pinned to the version they were added at. The window gives the
 `naddr` to share.
 
 ## The domains Din answers

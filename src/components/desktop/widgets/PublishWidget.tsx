@@ -1,14 +1,17 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { nip19 } from 'nostr-tools';
-import { AlertTriangle, Check, Copy, Loader2, Share } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Check, Copy, Loader2, Share } from 'lucide-react';
+import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { useWidgets } from '@/contexts/WidgetsContext';
+import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
+import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { useNostrPublish } from '@/hooks/useNostrPublish';
 import { useUploadFile } from '@/hooks/useUploadFile';
+import type { AppComponentProps } from '@/lib/apps';
 import { getEffectiveBlossomServers } from '@/lib/appBlossom';
 import {
   defaultNappletId,
@@ -17,6 +20,7 @@ import {
   parseFileWidget,
   type FileSource,
 } from '@/lib/widgets';
+import { PanelButton, PanelError, PanelField, PanelGroup, PanelHero, PanelNote, PanelRow, PanelWindow } from '@/shared/panelWindow';
 import { NappletIcon } from './permissions';
 
 type State =
@@ -34,29 +38,44 @@ function decodeDataUrl(url: string): { bytes: Uint8Array; type: string } | null 
 }
 
 /**
- * Publish to Nostr…: a folder's widget as a napplet (NIP-5D), its page as it
- * runs here (and its icon) on the user's Blossom servers, and a kind 35129
- * manifest naming them, signed by the user.
+ * Publish to Nostr…, from a folder's widget's right-click menu or its About
+ * window, in a window of its own (src/lib/widgetWindows.ts), one per widget:
+ * the widget as a napplet (NIP-5D), its page as it runs here (and its icon)
+ * on the user's Blossom servers, and a kind 35129 manifest naming them,
+ * signed by the user.
  */
-export function PublishWidget({ source, onClose }: { source: FileSource | null; onClose: () => void }) {
-  return (
-    <Dialog open={source !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        {source && <PublishForm key={source.path} source={source} onClose={onClose} />}
-      </DialogContent>
-    </Dialog>
-  );
+export function PublishWidgetWindow({ windowId, params }: AppComponentProps) {
+  const { widgets } = useWidgets();
+  const { close } = useWindowActions();
+  const source = widgets.find((w) => w.id === params?.widget)?.source;
+  const title = source?.type === 'file' ? `Publish ${source.title}` : 'Publish to Nostr';
+  useWindowTitle(title);
+  useOwnWindowHeader();
+  if (source?.type !== 'file') {
+    return (
+      <PanelWindow title={title} icon="/icons/apps/customize.png" region={WindowDragRegion} controls={<WindowControls />}>
+        <PanelNote>This widget isn’t on the desktop anymore, or isn’t one from a folder.</PanelNote>
+        <div className="flex justify-end">
+          <PanelButton onClick={() => close(windowId)}>Close</PanelButton>
+        </div>
+      </PanelWindow>
+    );
+  }
+  return <PublishForm key={source.path} windowId={windowId} source={source} />;
 }
 
-function PublishForm({ source, onClose }: { source: FileSource; onClose: () => void }) {
+function PublishForm({ windowId, source }: { windowId: string; source: FileSource }) {
   const { user } = useCurrentUser();
   const { config } = useAppContext();
+  const { close } = useWindowActions();
   const upload = useUploadFile();
   const publish = useNostrPublish();
+  const formId = useId();
   const [dTag, setDTag] = useState(() => defaultNappletId(source));
   const [state, setState] = useState<State>({ state: 'idle' });
   const [copied, setCopied] = useState(false);
   const domains = [...source.requires, ...source.optional];
+  const busy = state.state === 'publishing';
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -103,76 +122,93 @@ function PublishForm({ source, onClose }: { source: FileSource; onClose: () => v
     void navigator.clipboard.writeText(naddr).then(() => setCopied(true));
   };
 
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || busy || e.defaultPrevented) return;
+    e.preventDefault();
+    close(windowId);
+  };
+
+  const frame = {
+    title: `Publish ${source.title}`,
+    icon: '/icons/apps/customize.png',
+    region: WindowDragRegion,
+    controls: <WindowControls />,
+    onKeyDown,
+  };
+
   if (state.state === 'done') {
     return (
-      <>
-        <DialogHeader className="items-center text-center sm:text-center">
-          <span className="grid size-14 place-items-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-            <Check className="size-7" aria-hidden />
-          </span>
-          <DialogTitle className="text-xl">{source.title} is on Nostr</DialogTitle>
-          <DialogDescription>
-            Anyone can add it from Add Widgets → From Nostr with this address. Publishing again under the same
-            identifier updates it.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex gap-2">
-          <Input readOnly value={state.naddr} aria-label="Widget address" className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
-          <Button type="button" variant="secondary" onClick={() => copy(state.naddr)}>
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />} {copied ? 'Copied' : 'Copy'}
-          </Button>
-        </div>
-        <Button className="w-full" onClick={onClose}>Done</Button>
-      </>
+      <PanelWindow
+        {...frame}
+        footer={
+          <PanelButton variant="primary" onClick={() => close(windowId)}>
+            Done
+          </PanelButton>
+        }
+      >
+        <PanelHero
+          icon={
+            <span className="grid size-14 place-items-center rounded-full bg-success/15 text-success">
+              <Check className="size-7" aria-hidden />
+            </span>
+          }
+          title={`${source.title} is on Nostr`}
+          subtitle="Anyone can add it from Add Widgets → From Nostr with this address. Publishing again under the same identifier updates it."
+        />
+        <PanelGroup label="Widget address">
+          <div className="flex items-center gap-2 px-4 py-3">
+            <Input readOnly value={state.naddr} aria-label="Widget address" className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
+            <PanelButton size="sm" onClick={() => copy(state.naddr)}>
+              {copied ? <Check className="size-4.5" strokeWidth={1.75} aria-hidden /> : <Copy className="size-4.5" strokeWidth={1.75} aria-hidden />}
+              {copied ? 'Copied' : 'Copy'}
+            </PanelButton>
+          </div>
+        </PanelGroup>
+      </PanelWindow>
     );
   }
 
-  const busy = state.state === 'publishing';
   return (
-    <form onSubmit={submit} className="flex flex-col gap-6">
-      <DialogHeader className="items-center text-center sm:text-center">
-        <NappletIcon source={source} className="size-16 text-2xl" />
-        <DialogTitle className="text-xl">Publish {source.title} to Nostr</DialogTitle>
-        <DialogDescription className="whitespace-pre-line">
-          {source.description || 'It has no description yet. Add <meta name="description" content="…"> to its index.html.'}
-        </DialogDescription>
-      </DialogHeader>
-      <div className="space-y-2">
-        <Label htmlFor="napplet-id">Identifier</Label>
-        <Input
-          id="napplet-id"
-          value={dTag}
-          onChange={(e) => setDTag(e.target.value)}
-          spellCheck={false}
-          disabled={busy}
-          className="font-mono"
+    <PanelWindow
+      {...frame}
+      footer={
+        <>
+          <PanelButton disabled={busy} onClick={() => close(windowId)}>
+            Cancel
+          </PanelButton>
+          <PanelButton type="submit" form={formId} variant="primary" disabled={busy || !user || !dTag.trim() || !source.description}>
+            {busy ? <Loader2 className="size-4.5 animate-spin" aria-hidden /> : <Share className="size-4.5" strokeWidth={1.75} aria-hidden />}
+            {busy ? state.step : 'Publish'}
+          </PanelButton>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
+        <PanelHero
+          icon={<NappletIcon source={source} className="size-16 text-2xl" />}
+          title={`Publish ${source.title} to Nostr`}
+          subtitle={<span className="whitespace-pre-line">{source.description || 'It has no description yet. Add <meta name="description" content="…"> to its index.html.'}</span>}
         />
-        <p className="text-sm text-muted-foreground">
-          {source.dTag
-            ? 'From its napplet-id. Publishing under the same identifier again replaces it.'
-            : 'Add <meta name="napplet-id"> to its index.html to keep this with it. Publishing under the same identifier again replaces it.'}
-        </p>
-      </div>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-        <dt className="text-muted-foreground">Asks for</dt>
-        <dd>{domains.length > 0 ? domains.join(', ') : 'Nothing'}</dd>
-        {source.source && (
-          <>
-            <dt className="text-muted-foreground">Source</dt>
-            <dd className="min-w-0 break-all">{source.source}</dd>
-          </>
-        )}
-      </dl>
-      {!user && <p className="text-sm text-muted-foreground">Sign in to publish widgets.</p>}
-      {state.state === 'error' && (
-        <p className="flex gap-2 text-sm text-destructive" role="alert">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden /> {state.message}
-        </p>
-      )}
-      <Button type="submit" size="lg" className="w-full rounded-full" disabled={busy || !user || !dTag.trim() || !source.description}>
-        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Share aria-hidden />}
-        {busy ? state.step : 'Publish'}
-      </Button>
-    </form>
+        <PanelGroup label="Identifier">
+          <PanelField
+            id={`${formId}-id`}
+            label="Identifier"
+            hint={
+              source.dTag
+                ? 'From its napplet-id. Publishing under the same identifier again replaces it.'
+                : 'Add <meta name="napplet-id"> to its index.html to keep this with it. Publishing under the same identifier again replaces it.'
+            }
+          >
+            <Input id={`${formId}-id`} value={dTag} onChange={(e) => setDTag(e.target.value)} spellCheck={false} disabled={busy} className="font-mono" />
+          </PanelField>
+        </PanelGroup>
+        <PanelGroup heading="Details">
+          <PanelRow label="Asks for" detail={domains.length > 0 ? domains.join(', ') : 'Nothing'} />
+          {source.source && <PanelRow label="Source" detail={<span className="break-all select-text">{source.source}</span>} />}
+        </PanelGroup>
+        {!user && <PanelNote>Sign in to publish widgets.</PanelNote>}
+        {state.state === 'error' && <PanelError>{state.message}</PanelError>}
+      </form>
+    </PanelWindow>
   );
 }

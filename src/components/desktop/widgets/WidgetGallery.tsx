@@ -6,15 +6,19 @@ import { nip19 } from 'nostr-tools';
 import { AlertTriangle, FolderOpen, Plus, Search, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
 import { useFilePicker } from '@/contexts/FilePickerContext';
 import { useWidgets } from '@/contexts/WidgetsContext';
+import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
+import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useAuthor } from '@/hooks/useAuthor';
 import { useDesktopTheme } from '@/hooks/useDesktopTheme';
 import { GuestSurface } from '@/platform/GuestSurface';
 import { guestsAvailable } from '@/platform/guest';
+import type { AppComponentProps } from '@/lib/apps';
 import { cn } from '@/lib/utils';
 import {
   builtinWidget,
@@ -37,6 +41,8 @@ import {
   type PlacedWidget,
   type WidgetSize,
 } from '@/lib/widgets';
+import { ContentPane, PillButton, SidebarHeading, SidebarRow, SidebarTitle, SidebarTitleIcon } from '@/shared/appChrome';
+import { sidebarRowClass, sidebarWidthClass } from '@/shared/appChromeStyles';
 import { BuiltinIcon, NappletIcon, PermissionRow } from './permissions';
 import { useNappletHost } from './useNappletHost';
 import { WidgetGlass } from './WidgetFrame';
@@ -63,10 +69,13 @@ type Pane =
   | { kind: 'folder' }
   | { kind: 'confirm'; source: NappletSource | FileSource };
 
-/** The side's buttons below the built-in widgets. */
+/** The gallery's icon, in its sidebar's title and the Dock. */
+const GALLERY_ICON = '/icons/apps/customize.png';
+
+/** The side's rows below the built-in widgets. */
 const OTHER_PANES = [
-  { kind: 'nostr', label: 'From Nostr', icon: Search, tile: 'from-violet-500/25 to-violet-500/5 text-violet-600 dark:text-violet-300' },
-  { kind: 'folder', label: 'From a Folder', icon: FolderOpen, tile: 'from-warning/25 to-warning/5 text-warning' },
+  { kind: 'nostr', label: 'From Nostr', icon: Search },
+  { kind: 'folder', label: 'From a Folder', icon: FolderOpen },
 ] as const;
 
 /** Which of those a pane belongs to. */
@@ -75,21 +84,26 @@ function otherPane(pane: Pane): 'nostr' | 'folder' | null {
   return pane.kind === 'builtin' ? null : pane.kind;
 }
 
-/** "Add Widgets…": the built-in widgets, live on the user's wallpaper, widgets from Nostr, and from folders. */
-export function WidgetGallery() {
-  const { galleryOpen, setGalleryOpen, add } = useWidgets();
+/**
+ * Add Widgets…, a window of its own (src/lib/widgetWindows.ts), from the
+ * desktop's right-click menu: the built-in widgets, live on the user's
+ * wallpaper, widgets from Nostr, and from folders, in a sidebar to browse
+ * them by. Adding one puts it on the desktop and closes the window.
+ */
+export function WidgetGalleryWindow({ windowId }: AppComponentProps) {
+  const { add } = useWidgets();
+  const { close } = useWindowActions();
+  useWindowTitle('Add Widgets');
+  useOwnWindowHeader();
   const first = [...builtinWidgets().keys()][0] ?? '';
   const [pane, setPane] = useState<Pane>({ kind: 'builtin', id: first });
   const { pickFiles } = useFilePicker();
-  // Out of the way while the file picker is up: it's a window of the desktop's, under this modal.
-  const [picking, setPicking] = useState(false);
   const [folder, setFolder] = useState<FolderState>({ state: 'idle' });
 
   const chooseFolder = async () => {
     const bridge = getWidgetsBridge();
     if (!bridge) return;
-    setPicking(true);
-    const picked = await pickFiles({ title: 'Choose a Widget Folder', confirmLabel: 'Choose', directory: true }).finally(() => setPicking(false));
+    const picked = await pickFiles({ title: 'Choose a Widget Folder', confirmLabel: 'Choose', directory: true });
     const path = picked?.paths[0];
     if (!path) return;
     setFolder({ state: 'opening' });
@@ -101,86 +115,82 @@ export function WidgetGallery() {
     }
   };
 
-  const close = () => {
-    setGalleryOpen(false);
-    setPane({ kind: 'builtin', id: first });
-    setFolder({ state: 'idle' });
-  };
+  const done = () => close(windowId);
 
   return (
-    <Dialog open={galleryOpen && !picking} onOpenChange={(open) => (open ? setGalleryOpen(true) : close())}>
-      <DialogContent className="grid h-[min(760px,90vh)] grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-5xl md:grid-cols-[232px_1fr]">
-        <nav aria-label="Widgets" className="hidden flex-col gap-1 overflow-y-auto border-r bg-muted/40 p-4 md:flex [&>*]:shrink-0">
-          <DialogTitle className="px-2 pb-2 text-lg">Add Widgets</DialogTitle>
-          <DialogDescription className="sr-only">Pick a widget for your desktop.</DialogDescription>
+    <div
+      className="@container flex h-full w-full text-foreground"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        e.preventDefault();
+        done();
+      }}
+    >
+      <nav aria-label="Widgets" className={cn('hidden min-h-0 shrink-0 flex-col @2xl:flex', sidebarWidthClass)}>
+        <SidebarTitle region={WindowDragRegion} icon={<SidebarTitleIcon src={GALLERY_ICON} />} title="Add Widgets" />
+        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2 [&>*]:shrink-0">
+          <SidebarHeading>Din’s Widgets</SidebarHeading>
           {[...builtinWidgets()].map(([id, manifest]) => {
             const selected = pane.kind === 'builtin' && pane.id === id;
             return (
-              <button
-                key={id}
-                type="button"
-                aria-current={selected || undefined}
-                onClick={() => setPane({ kind: 'builtin', id })}
-                className={cn(
-                  'flex items-center gap-3 rounded-lg px-2 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                  selected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
-                )}
-              >
-                <span className="grid size-8 place-items-center rounded-lg bg-pigment text-primary-foreground clay-pigment">
-                  <BuiltinIcon name={manifest.icon} className="size-4" />
-                </span>
-                {manifest.name}
+              <button key={id} type="button" aria-current={selected || undefined} onClick={() => setPane({ kind: 'builtin', id })} className={sidebarRowClass(selected)}>
+                <BuiltinIcon name={manifest.icon} className="size-4.5 shrink-0 text-ink-accent" />
+                <span className="min-w-0 flex-1 truncate">{manifest.name}</span>
               </button>
             );
           })}
-          <div className="my-2 border-t" />
-          {OTHER_PANES.map(({ kind, label, icon: Icon, tile }) => {
-            const selected = otherPane(pane) === kind;
-            return (
-              <button
-                key={kind}
-                type="button"
-                aria-current={selected || undefined}
-                onClick={() => setPane({ kind })}
-                className={cn(
-                  'flex items-center gap-3 rounded-lg px-2 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                  selected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
-                )}
-              >
-                <span className={cn('grid size-8 place-items-center rounded-lg bg-gradient-to-br', tile)}>
-                  <Icon className="size-4" aria-hidden />
-                </span>
-                {label}
-              </button>
-            );
-          })}
-        </nav>
-        <div className="min-h-0 overflow-y-auto">
-          {pane.kind === 'builtin' && (
-            <BuiltinPane
-              id={pane.id}
-              onPick={(id) => setPane({ kind: 'builtin', id })}
-              onAdd={(size) => {
-                add({ type: 'builtin', id: pane.id }, { size });
-                close();
-              }}
-            />
-          )}
-          {pane.kind === 'nostr' && <NostrPane onPick={(source) => setPane({ kind: 'confirm', source })} />}
-          {pane.kind === 'folder' && <FolderPane state={folder} onChoose={chooseFolder} />}
-          {pane.kind === 'confirm' && (
-            <PermissionScreen
-              source={pane.source}
-              onCancel={() => setPane({ kind: pane.source.type === 'file' ? 'folder' : 'nostr' })}
-              onAdd={(denied) => {
-                add(pane.source, { denied });
-                close();
-              }}
-            />
-          )}
+          <SidebarHeading className="mt-3">More Widgets</SidebarHeading>
+          {OTHER_PANES.map(({ kind, label, icon }) => (
+            <SidebarRow key={kind} icon={icon} label={label} selected={otherPane(pane) === kind} onClick={() => setPane({ kind })} />
+          ))}
         </div>
-      </DialogContent>
-    </Dialog>
+      </nav>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <WindowDragRegion className="flex h-12 shrink-0 items-center gap-2 pr-3 pl-4 @2xl:pl-2">
+          <h2 className="min-w-0 flex-1 truncate font-[family-name:var(--font-title)] text-lg font-medium text-foreground/90 @2xl:hidden">Add Widgets</h2>
+          <span className="hidden flex-1 @2xl:block" />
+          <WindowControls />
+        </WindowDragRegion>
+        <ContentPane className="ml-2 @2xl:ml-0">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {/* In a narrow window, where the sidebar is hidden. */}
+            <div className="flex flex-wrap gap-2 px-6 pt-6 @2xl:hidden">
+              <PillButton size="sm" variant={pane.kind === 'builtin' ? 'primary' : 'outline'} onClick={() => setPane({ kind: 'builtin', id: first })}>
+                Din’s Widgets
+              </PillButton>
+              {OTHER_PANES.map(({ kind, label }) => (
+                <PillButton key={kind} size="sm" variant={otherPane(pane) === kind ? 'primary' : 'outline'} onClick={() => setPane({ kind })}>
+                  {label}
+                </PillButton>
+              ))}
+            </div>
+            {pane.kind === 'builtin' && (
+              <BuiltinPane
+                id={pane.id}
+                onPick={(id) => setPane({ kind: 'builtin', id })}
+                onAdd={(size) => {
+                  add({ type: 'builtin', id: pane.id }, { size });
+                  done();
+                }}
+              />
+            )}
+            {pane.kind === 'nostr' && <NostrPane onPick={(source) => setPane({ kind: 'confirm', source })} />}
+            {pane.kind === 'folder' && <FolderPane state={folder} onChoose={() => void chooseFolder()} />}
+            {pane.kind === 'confirm' && (
+              <PermissionScreen
+                source={pane.source}
+                onCancel={() => setPane({ kind: pane.source.type === 'file' ? 'folder' : 'nostr' })}
+                onAdd={(denied) => {
+                  add(pane.source, { denied });
+                  done();
+                }}
+              />
+            )}
+          </div>
+        </ContentPane>
+      </div>
+    </div>
   );
 }
 
@@ -203,12 +213,12 @@ function BuiltinPane({ id, onPick, onAdd }: { id: string; onPick: (id: string) =
   if (!manifest) return null;
   return (
     <div className="flex flex-col gap-6 p-6">
-      <div className="space-y-1 pr-8">
+      <div className="space-y-1">
         <h2 className="text-2xl font-semibold tracking-tight">{manifest.name}</h2>
         <p className="text-muted-foreground">{manifest.description}</p>
       </div>
-      {/* On narrow screens, where the sidebar is hidden. */}
-      <div className="flex flex-wrap gap-2 md:hidden">
+      {/* In a narrow window, where the sidebar is hidden. */}
+      <div className="flex flex-wrap gap-2 @2xl:hidden">
         {[...builtinWidgets()].map(([other, m]) => (
           <Button key={other} size="sm" variant={other === id ? 'default' : 'outline'} onClick={() => onPick(other)}>{m.name}</Button>
         ))}
@@ -303,7 +313,7 @@ function NostrPane({ onPick }: { onPick: (source: NappletSource) => void }) {
 
   return (
     <div className="flex flex-col gap-6 p-6">
-      <div className="space-y-1 pr-8">
+      <div className="space-y-1">
         <h2 className="text-2xl font-semibold tracking-tight">From Nostr</h2>
         <p className="text-muted-foreground">Widgets anyone can publish. You choose what each one may do.</p>
       </div>
@@ -322,7 +332,7 @@ function NostrPane({ onPick }: { onPick: (source: NappletSource) => void }) {
       </form>
       {lookup.state === 'error' && <p className="-mt-4 text-sm text-destructive" role="alert">{lookup.message}</p>}
       {browse.isPending ? (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="grid gap-3 @3xl:grid-cols-2">
           {[0, 1, 2, 3].map((i) => (
             <Card key={i}>
               <CardContent className="flex gap-4 p-4">
@@ -336,7 +346,7 @@ function NostrPane({ onPick }: { onPick: (source: NappletSource) => void }) {
           ))}
         </div>
       ) : browse.data && browse.data.length > 0 ? (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="grid gap-3 @3xl:grid-cols-2">
           {browse.data.map((source) => <NappletCard key={source.address} source={source} onPick={() => onPick(source)} />)}
         </div>
       ) : (
@@ -359,7 +369,7 @@ function FolderPane({ state, onChoose }: { state: FolderState; onChoose: () => v
 
   return (
     <div className="flex flex-col gap-6 p-6">
-      <div className="space-y-1 pr-8">
+      <div className="space-y-1">
         <h2 className="text-2xl font-semibold tracking-tight">From a Folder</h2>
         <p className="text-muted-foreground">Make your own widget, and see it on your desktop as you work on it.</p>
       </div>

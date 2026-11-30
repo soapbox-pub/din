@@ -23,9 +23,6 @@ export interface WidgetsContextValue {
   /** Arranging widgets: dragged by anywhere, with Remove buttons, and their pages not taking input. */
   editing: boolean;
   setEditing(editing: boolean): void;
-  /** The widget gallery ("Add Widgets…"). */
-  galleryOpen: boolean;
-  setGalleryOpen(open: boolean): void;
 }
 
 export const WidgetsContext = createContext<WidgetsContextValue | undefined>(undefined);
