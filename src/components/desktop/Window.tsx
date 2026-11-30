@@ -20,7 +20,7 @@ import { WindowAccentContext } from '@/contexts/WindowAccentContext';
 import { WindowTitleContext } from '@/contexts/WindowTitleContext';
 import { WindowIconContext } from '@/contexts/WindowIconContext';
 import { WindowFocusContext } from '@/contexts/WindowFocusContext';
-import { WindowAppContext } from '@/contexts/WindowAppContext';
+import { WindowAppContext, WindowIdContext } from '@/contexts/WindowAppContext';
 import { WindowVisibleContext } from '@/contexts/WindowVisibleContext';
 import {
   WindowChromeContext,
@@ -2305,6 +2305,7 @@ export const Window = memo(function Window({
                     {/* Built-in apps are code-split (React.lazy); the fallback shows
                         while an app's chunk loads on its first launch. */}
                     <WindowAppContext.Provider value={app.id}>
+                      <WindowIdContext.Provider value={win.id}>
                       <WindowVisibleContext.Provider value={!win.minimized && !away && !hiddenBehind}>
                         <Suspense
                           fallback={<div className="size-full animate-pulse bg-muted/40" />}
@@ -2312,6 +2313,7 @@ export const Window = memo(function Window({
                           <WindowContent component={app.component} windowId={win.id} params={win.params} />
                         </Suspense>
                       </WindowVisibleContext.Provider>
+                      </WindowIdContext.Provider>
                     </WindowAppContext.Provider>
                   </WindowAccentContext.Provider>
                 </WindowChromeContext.Provider>

@@ -7,7 +7,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { cleanTorrentsError, type TorrentSettings, type TorrentsStatus } from '@/lib/torrents';
 import { useDin, useWindowTitle } from '@/sdk/react';
-import { FormWindow, PillButton, SegmentedControl } from '@/shared/appChrome';
+import { SegmentedControl } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 import { pickFolder } from '@/shared/fileHandles';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 import { SettingsSubHeading } from '@/shared/settingsSection';
@@ -110,10 +111,10 @@ function PortCheck({ port }: { port: number }) {
     >
       {state === 'open' && <CircleCheck className="size-4.5 text-success" aria-label="Open" />}
       {state === 'closed' && <CircleX className="size-4.5 text-destructive" aria-label="Closed" />}
-      <PillButton size="sm" onClick={() => void check()} disabled={state === 'checking'}>
+      <PanelButton size="sm" onClick={() => void check()} disabled={state === 'checking'}>
         {state === 'checking' && <LoaderCircle className="animate-spin" aria-hidden />}
         Check
-      </PillButton>
+      </PanelButton>
     </Row>
   );
 }
@@ -140,9 +141,9 @@ function Settings({ settings }: { settings: TorrentSettings }) {
       <div className={settingsGroup}>
         <Row title="Download to" detail={<span className="break-all">{settings.downloadDir}</span>}>
           <Folder className="size-4.5 text-ink-accent" strokeWidth={1.75} aria-hidden />
-          <PillButton size="sm" onClick={() => void chooseFolder()}>
+          <PanelButton size="sm" onClick={() => void chooseFolder()}>
             Change…
-          </PillButton>
+          </PanelButton>
         </Row>
         <Row title="Start transfers when they’re added" htmlFor="start-added">
           <Switch id="start-added" checked={settings.startWhenAdded} onCheckedChange={(on) => save({ startWhenAdded: on })} />
@@ -254,7 +255,7 @@ export function SettingsWindow() {
   useTorrents(!!status?.available);
   useWindowTitle('Torrents Settings');
   return (
-    <FormWindow title="Torrents Settings">
+    <PanelWindow icon="/icons/apps/torrents.png" title="Torrents Settings">
       {status?.settings ? (
         <Settings settings={status.settings} />
       ) : status && !status.available ? (
@@ -265,6 +266,6 @@ export function SettingsWindow() {
           <Skeleton className="h-28 w-full rounded-xl" />
         </div>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }

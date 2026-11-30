@@ -12,7 +12,7 @@ import { formatEventJson, parseDraftEvent } from '@/lib/draftEvent';
 import { getKindLabel } from '@/lib/kindLabels';
 import { getProgramSignerBridge, type ProgramSignerDecision, type ProgramSignerRequest } from '@/lib/programSigner';
 import { getProgramSignerRequest } from '@/lib/programSignerWindows';
-import { ContentPane } from '@/shared/appChrome';
+import { PanelWindow } from '@/shared/panelWindow';
 import type { PsbtSummary } from '@/shared/bitcoin';
 import { headline } from '../programSignerText';
 import { Message, Person, Transaction } from '../SignerPrompt';
@@ -85,14 +85,12 @@ export function ProgramSignerWindow({ windowId, params }: AppComponentProps) {
   }, [requestId]);
 
   return (
-    <div className="flex h-full w-full flex-col text-foreground">
-      <WindowDragRegion className="flex h-12 shrink-0 items-center gap-2 pr-3 pl-4">
-        <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-title)] text-sm font-medium text-foreground/90">
-          {request ? `Signing request from “${request.program}”` : 'Signing request'}
-        </h1>
-        <WindowControls />
-      </WindowDragRegion>
-      <ContentPane className="ml-2">
+    <PanelWindow
+      title={request ? `Signing request from “${request.program}”` : 'Signing request'}
+      region={WindowDragRegion}
+      controls={<WindowControls />}
+      bare
+    >
         {request ? (
           <Prompt
             request={request}
@@ -104,8 +102,7 @@ export function ProgramSignerWindow({ windowId, params }: AppComponentProps) {
         ) : (
           <p className="p-6 text-sm text-muted-foreground">Nothing to answer: whatever asked has stopped waiting.</p>
         )}
-      </ContentPane>
-    </div>
+    </PanelWindow>
   );
 }
 

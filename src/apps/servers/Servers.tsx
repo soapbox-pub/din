@@ -25,6 +25,7 @@ import { flushPane, toolIcon } from '@/shared/appChromeStyles';
 import { FeatureInstallButton } from '@/shared/FeatureInstall';
 import { bundledIconProps } from '@/shared/iconSizes';
 import { appLink, windowLaunch, type Launch } from '@/shared/launch';
+import { PanelWindow } from '@/shared/panelWindow';
 import { toast } from '@/shared/toast';
 import { serverMenuItems, type ServerAction } from './servers/actions';
 import { ServerActionItems } from './servers/ActionItems';
@@ -114,12 +115,9 @@ function FormWindowFor({ kind, status }: { kind: ServerWindow; status: ServersSt
   const server = servers?.find((s) => s.id === kind.server);
   if (server) return <ComposeWindow key={server.id} server={server} />;
   return (
-    <div className="flex h-full w-full flex-col text-foreground">
-      <TitleBar />
-      <ContentPane inset={false} className="border-t-0">
-        {isLoading ? <Skeleton className="m-auto h-24 w-72 rounded-xl" /> : <p className="m-auto p-8 text-sm text-muted-foreground">This server isn’t here any more.</p>}
-      </ContentPane>
-    </div>
+    <PanelWindow title="Compose File" icon="/icons/apps/servers.png">
+      {isLoading ? <Skeleton className="h-24 w-full rounded-xl" /> : <p className="p-8 text-center text-sm text-muted-foreground">This server isn’t here any more.</p>}
+    </PanelWindow>
   );
 }
 

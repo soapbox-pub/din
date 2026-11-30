@@ -7,7 +7,7 @@ import { cleanVmsError, type VmConfig, type VmInfo, type VmPortForward, type Vms
 import { formatBytes, isOn, useBridge, usePickDiscImage } from './bridge';
 import { CdromField, CpuField, Field, MemoryField, OsPicker, SwitchRow } from './fields';
 import { announce } from './windows';
-import { FormWindow } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 import { SettingsSubHeading } from '@/shared/settingsSection';
 
 function Forwards({ value, onChange }: { value: VmPortForward[]; onChange: (forwards: VmPortForward[]) => void }) {
@@ -92,19 +92,19 @@ export function SettingsWindow({ vm, status }: { vm: VmInfo; status: VmsStatus }
 
   return (
     <form onSubmit={submit} className="contents">
-      <FormWindow
+      <PanelWindow icon="/icons/apps/virtual-machines.png"
         title={`${vm.config.name} Settings`}
         description={on ? 'It’s running: changes to its hardware take effect when it next starts.' : 'Kept in its folder, with its disk.'}
         className="gap-5"
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={() => window.close()} disabled={busy}>
+            <PanelButton type="button" onClick={() => window.close()} disabled={busy}>
               Cancel
-            </Button>
-            <Button type="submit" disabled={busy || !config.name.trim()}>
+            </PanelButton>
+            <PanelButton variant="primary" type="submit" disabled={busy || !config.name.trim()}>
               {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
               Save
-            </Button>
+            </PanelButton>
           </>
         }
       >
@@ -197,7 +197,7 @@ export function SettingsWindow({ vm, status }: { vm: VmInfo; status: VmsStatus }
               )}
 
           {error && <p role="alert" className="px-1 text-sm text-destructive">{error}</p>}
-      </FormWindow>
+      </PanelWindow>
     </form>
   );
 }

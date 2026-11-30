@@ -5,7 +5,7 @@
  */
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { appLink } from '@/shared/launch';
+import { childChannel, openChildWindow } from '@/shared/childWindows';
 import {
   getPasswordsBridge,
   type CardDetails,
@@ -22,30 +22,23 @@ const KEY = ['passwords'] as const;
 /** The windows Passwords opens beside its own, by their `window` launch param. */
 export type PasswordsWindow = 'settings' | 'import';
 
-/** Open Passwords' settings or import in a window of its own. */
+/** Open Passwords' settings or import in a child window of this one. */
 export function openPasswordsWindow(kind: PasswordsWindow): void {
-  const size = kind === 'settings' ? { width: 480, height: 600 } : { width: 480, height: 560 };
-  void window.open(appLink(null, { window: kind, floating: true, ...size }));
+  openChildWindow({ window: kind }, kind === 'settings' ? { width: 480, height: 600 } : { width: 480, height: 560 });
 }
 
 /** The channel Passwords' windows talk over: an import done in its window, for the vault's to show. */
-const CHANNEL = 'passwords';
+const channel = childChannel<{ type: 'imported'; result: PasswordsImportResult }>('passwords');
 
 export function announceImported(result: PasswordsImportResult): void {
-  const channel = new BroadcastChannel(CHANNEL);
-  channel.postMessage({ type: 'imported', result });
-  channel.close();
+  channel.post({ type: 'imported', result });
 }
 
 /** Hear imports done in Passwords' import window. */
 export function useImported(onImported: (result: PasswordsImportResult) => void): void {
-  useEffect(() => {
-    const channel = new BroadcastChannel(CHANNEL);
-    channel.onmessage = (e: MessageEvent<{ type?: string; result?: PasswordsImportResult }>) => {
-      if (e.data?.type === 'imported' && e.data.result) onImported(e.data.result);
-    };
-    return () => channel.close();
-  }, [onImported]);
+  channel.useMessages((message) => {
+    if (message?.type === 'imported' && message.result) onImported(message.result);
+  });
 }
 
 export function useBridge(): PasswordsBridge | undefined {

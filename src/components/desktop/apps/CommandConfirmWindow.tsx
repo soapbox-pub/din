@@ -1,14 +1,12 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { Bot, SquareTerminal } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
 import { answerCommandQuestion, getCommandQuestion } from '@/lib/commandConfirmWindows';
-import { cn } from '@/lib/utils';
-import { ContentPane } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 
 /** How many windows show each question (one, but for a remount). */
 const mounted = new Map<number, number>();
@@ -57,14 +55,12 @@ export function CommandConfirmWindow({ windowId, params }: AppComponentProps) {
   const Icon = question?.fromAssistant ? Bot : SquareTerminal;
 
   return (
-    <div className="flex h-full w-full flex-col text-foreground">
-      <WindowDragRegion className="flex h-12 shrink-0 items-center gap-2 pr-3 pl-4">
-        <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-title)] text-sm font-medium text-foreground/90">
-          {question?.fromAssistant ? 'The Assistant asks' : 'A command asks'}
-        </h1>
-        <WindowControls />
-      </WindowDragRegion>
-      <ContentPane className="ml-2">
+    <PanelWindow
+      title={question?.fromAssistant ? 'The Assistant asks' : 'A command asks'}
+      region={WindowDragRegion}
+      controls={<WindowControls />}
+      bare
+    >
         {question ? (
           // Nothing is focused to answer with: Enter mustn't press the action.
           <div className="flex min-h-0 flex-1 flex-col outline-none" tabIndex={-1} onKeyDown={onKeyDown}>
@@ -79,21 +75,15 @@ export function CommandConfirmWindow({ windowId, params }: AppComponentProps) {
               <p className="mt-3 font-mono text-xs break-all text-muted-foreground/80 select-text">{question.command}</p>
             </div>
             <footer className="flex shrink-0 justify-end gap-2 p-6">
-              <Button variant="secondary" className="rounded-full" onClick={() => answer(false)}>
-                Don’t Allow
-              </Button>
-              <Button
-                className={cn('rounded-full', question.destructive && 'bg-destructive text-white hover:bg-destructive/90')}
-                onClick={() => answer(true)}
-              >
+              <PanelButton onClick={() => answer(false)}>Don’t Allow</PanelButton>
+              <PanelButton variant={question.destructive ? 'destructive' : 'primary'} onClick={() => answer(true)}>
                 {question.action}
-              </Button>
+              </PanelButton>
             </footer>
           </div>
         ) : (
           <p className="p-6 text-sm text-muted-foreground">Nothing to answer: whatever asked has stopped waiting.</p>
         )}
-      </ContentPane>
-    </div>
+    </PanelWindow>
   );
 }

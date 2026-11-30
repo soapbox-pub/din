@@ -20,7 +20,7 @@ import { usePrinterActions, usePrinters } from '@/hooks/usePrinting';
 import { useToast } from '@/hooks/useToast';
 import { cleanPrintingError, getPrintingBridge, type Printer, type PrintJob } from '@/lib/printing';
 import { ADD_PRINTER_APP_ID, addPrinterParams } from '@/lib/settingsWindows';
-import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
 import { cn } from '@/lib/utils';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 import { SettingsSection } from '@/shared/settingsSection';
@@ -38,7 +38,8 @@ export function PrintersSettingsSection() {
   const printers = usePrinters({ refetchInterval: 3000 });
   const actions = usePrinterActions();
   const { toast } = useToast();
-  const { open } = useWindowActions();
+  // Its windows open as child windows of Settings'.
+  const open = useOpenChildWindow();
 
   const failed = (title: string) => (error: unknown) =>
     toast({ title, description: cleanPrintingError(error), variant: 'destructive' });

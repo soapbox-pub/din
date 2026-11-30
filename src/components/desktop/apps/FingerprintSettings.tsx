@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
 import { useFingerprintStatus } from '@/hooks/useFingerprintStatus';
 import { cleanLockError, FINGERPRINT_SETUP_APP_ID, FINGERPRINT_STATUS_KEY, FINGERS, type LockBridge } from '@/lib/lock';
 import { cn } from '@/lib/utils';
@@ -19,7 +19,8 @@ import { settingsCard, settingsGroup, settingsTokenClass } from '@/shared/settin
 export function FingerprintSettings({ bridge, requestEnable }: { bridge: LockBridge; requestEnable: boolean }) {
   const { data, isPending, isError, refetch } = useFingerprintStatus(bridge);
   const client = useQueryClient();
-  const { open } = useWindowActions();
+  // Its windows open as child windows of Settings'.
+  const open = useOpenChildWindow();
   const [busy, setBusy] = useState(false);
   const [authorizing, setAuthorizing] = useState(requestEnable);
   const [removing, setRemoving] = useState<(typeof FINGERS)[number] | null>(null);

@@ -34,6 +34,7 @@ import { QRCodeCanvas } from '@/components/ui/qrcode';
 import { settingsCard, settingsGroup, settingsRowButton, settingsTokenClass } from '@/shared/settingsChromeStyles';
 import { SettingsSection, SettingsSubHeading } from '@/shared/settingsSection';
 import { SegmentedControl } from '@/shared/appChrome';
+import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
@@ -469,7 +470,8 @@ export function ConnectedAppsSection() {
   const connections = useBunkerConnections();
   const bridge = getBunkerBridge();
   const copyLink = useCopyLink();
-  const { open } = useWindowActions();
+  // Its windows open as child windows of Settings'.
+  const open = useOpenChildWindow();
   const programGrants = useProgramGrants();
   const programs = Object.entries(programGrants?.programs ?? {}).sort(([, a], [, b]) => b.lastUsed - a.lastUsed);
 

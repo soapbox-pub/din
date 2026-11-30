@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, ChevronRight, Copy, FolderOpen, ListChecks, Package, Play, Square, Trash2 } from 'lucide-react';
+import { Check, Copy, FolderOpen, ListChecks, Package, Play, Square, Trash2 } from 'lucide-react';
 import type { AppComponentProps, AppDefinition } from '@/lib/apps';
 import { appsDockedAs, windowTile } from '@/lib/apps';
 import {
@@ -32,7 +32,7 @@ import { useWindowIcon } from '@/contexts/WindowIconContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
 import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
-import { ContentPane } from '@/shared/appChrome';
+import { PanelAction, PanelActions, PanelHero, PanelNavRow, PanelNote, PanelPageHeader, PanelRow, PanelWindow, type PanelWindowProps } from '@/shared/panelWindow';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useNativeApps } from '@/hooks/useNativeApps';
 import { usePinnedApps } from '@/hooks/usePinnedApps';
@@ -42,8 +42,7 @@ import { parseCanonicalNsiteHost } from '@/lib/nsite';
 import { nip19 } from 'nostr-tools';
 import { useToast } from '@/hooks/useToast';
 import { AppIcon } from '@/shared/AppIcon';
-import { SettingsToken } from '@/shared/settingsChrome';
-import { settingsGroup, settingsRowButton } from '@/shared/settingsChromeStyles';
+import { settingsGroup } from '@/shared/settingsChromeStyles';
 import { SettingsFallback, SettingsSubHeading } from '@/shared/settingsSection';
 import { isGlyphIcon, themeIcon, useThemeIcons } from '@/shared/themeIcons';
 import { Button } from '@/components/ui/button';
@@ -116,89 +115,6 @@ function CopyAddress({ address }: { address: string }) {
     >
       <span className="min-w-0 truncate">{middleTruncate(address)}</span>
       <Icon className={cn('size-3.5 shrink-0', copied && 'text-ink-accent')} strokeWidth={1.75} aria-hidden />
-    </button>
-  );
-}
-
-/** A row on the first page that opens a page of its own: its name, how it stands, a chevron. */
-function NavRow({ label, value, onClick }: { label: string; value?: string; onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick} className={cn(settingsRowButton, 'min-h-14')}>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm text-foreground">{label}</span>
-        {value && <span className="block truncate text-xs text-muted-foreground">{value}</span>}
-      </span>
-      <ChevronRight className="size-4.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden />
-    </button>
-  );
-}
-
-/** A row of a page: what it is, what it says, and a control at its end. */
-function Row({
-  icon,
-  label,
-  detail,
-  htmlFor,
-  children,
-}: {
-  icon?: Parameters<typeof SettingsToken>[0]['icon'];
-  label: ReactNode;
-  detail?: ReactNode;
-  /** The control's id, so clicking the label works it. */
-  htmlFor?: string;
-  children?: ReactNode;
-}) {
-  const Label = htmlFor ? 'label' : 'div';
-  return (
-    <div className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-      {icon && <SettingsToken icon={icon} />}
-      <Label htmlFor={htmlFor} className="min-w-0 flex-1">
-        <span className="block text-sm text-foreground">{label}</span>
-        {detail && <span className="block break-words text-xs text-muted-foreground">{detail}</span>}
-      </Label>
-      {children}
-    </div>
-  );
-}
-
-/** Words under a page's rows. */
-function Note({ children }: { children: ReactNode }) {
-  return <p className="px-1 text-xs text-muted-foreground">{children}</p>;
-}
-
-/** A big round action under the app's name, as Android's App info has them. */
-function ActionButton({
-  icon: Icon,
-  label,
-  onClick,
-  disabled,
-  destructive,
-}: {
-  icon: typeof Play;
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  destructive?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        'flex w-24 min-w-0 flex-col items-center gap-1.5 rounded-xl px-2 py-3 text-sm outline-none',
-        'hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/60',
-        'disabled:pointer-events-none disabled:opacity-40',
-        destructive ? 'text-destructive' : 'text-foreground',
-      )}
-    >
-      <span
-        aria-hidden
-        className={cn('grid size-10 place-items-center rounded-full clay', destructive ? 'bg-destructive/15' : 'bg-foreground/10 text-ink-accent')}
-      >
-        <Icon className="size-4.5" strokeWidth={1.75} />
-      </span>
-      {label}
     </button>
   );
 }
@@ -312,25 +228,20 @@ function AppInfo({ appId }: { appId: string }) {
   useWindowIcon(badged);
   useOwnWindowHeader();
 
-  // As Settings: the title bar is the window's frosted frame, and the page
-  // sits in it on a solid, rounded pane.
-  const frame = (content: ReactNode) => (
-    <div className="flex h-full w-full flex-col text-foreground">
-      <WindowDragRegion className="flex h-12 shrink-0 items-center gap-2 pr-3 pl-4">
-        <AppIcon icon={badged ?? app?.icon ?? COG} web={app?.web} className="size-5 shrink-0" />
-        <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-title)] text-sm font-medium text-foreground/90">{title}</h1>
-        <WindowControls />
-      </WindowDragRegion>
-      <ContentPane className="ml-2">{content}</ContentPane>
-    </div>
+  const frame = (content: ReactNode, extra?: Pick<PanelWindowProps, 'onKeyDown' | 'pageKey'>) => (
+    <PanelWindow
+      title={title}
+      icon={<AppIcon icon={badged ?? app?.icon ?? COG} web={app?.web} className="size-5 shrink-0" />}
+      region={WindowDragRegion}
+      controls={<WindowControls />}
+      {...extra}
+    >
+      {content}
+    </PanelWindow>
   );
 
   if (!app || !facts) {
-    return frame(
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <SettingsFallback icon={Package}>This app isn’t on this computer anymore.</SettingsFallback>
-      </div>,
-    );
+    return frame(<SettingsFallback icon={Package}>This app isn’t on this computer anymore.</SettingsFallback>);
   }
 
   let body: ReactNode;
@@ -342,38 +253,23 @@ function AppInfo({ appId }: { appId: string }) {
   else body = <MainPage app={app} facts={facts} site={site} background={background} onPage={setPage} />;
 
   return frame(
-    <div
-      className="min-h-0 flex-1 overflow-y-auto"
+    <>
+      {/* A page's back arrow and its name at its top, as Android's
+          settings have them; the title bar stays put. */}
+      {page !== 'main' && <PanelPageHeader title={PAGE_TITLES[page]} onBack={() => setPage('main')} />}
+      {body}
+    </>,
+    {
+      pageKey: page,
       // Backspace or Alt+Left goes back a page, as a browser's.
-      onKeyDown={(e) => {
+      onKeyDown: (e) => {
         if (page === 'main' || (e.target as HTMLElement).closest('input, textarea, [role=combobox], [role=listbox]')) return;
         if (e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) {
           e.preventDefault();
           setPage('main');
         }
-      }}
-    >
-      <div key={page} className="mx-auto flex max-w-xl flex-col gap-4 p-4 [&>*]:shrink-0">
-        {/* A page's back arrow and its name at its top, as Android's
-            settings have them; the title bar stays put. */}
-        {page !== 'main' && (
-          <header className="-ml-2 flex items-center gap-1">
-            <button
-              type="button"
-              aria-label="Back"
-              title="Back"
-              autoFocus
-              onClick={() => setPage('main')}
-              className="grid size-9 shrink-0 place-items-center rounded-full text-foreground outline-none hover:bg-foreground/[0.07] focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
-              <ArrowLeft className="size-5" strokeWidth={1.75} aria-hidden />
-            </button>
-            <h2 className="min-w-0 truncate font-[family-name:var(--font-title)] text-xl font-semibold">{PAGE_TITLES[page]}</h2>
-          </header>
-        )}
-        {body}
-      </div>
-    </div>,
+      },
+    },
   );
 }
 
@@ -480,32 +376,34 @@ function MainPage({
 
   return (
     <>
-      <header className="flex flex-col items-center gap-1.5 px-4 pt-4 text-center">
-        <AppIcon icon={app.icon} web={app.web} className="mb-1 size-20 text-foreground drop-shadow-md" />
-        <h1 className="max-w-full break-words font-[family-name:var(--font-title)] text-2xl font-semibold">{app.name}</h1>
-        <p className="text-sm text-muted-foreground">
-          {kind}
-          {running > 0 && ` · ${running === 1 ? 'Open' : `${running} windows open`}`}
-        </p>
-      </header>
+      <PanelHero
+        icon={<AppIcon icon={app.icon} web={app.web} className="size-20 text-foreground drop-shadow-md" />}
+        title={app.name}
+        subtitle={
+          <>
+            {kind}
+            {running > 0 && ` · ${running === 1 ? 'Open' : `${running} windows open`}`}
+          </>
+        }
+      />
 
-      <div className="flex justify-center gap-2">
-        <ActionButton icon={Play} label="Open" onClick={() => open(facts.id)} />
-        <ActionButton icon={Square} label="Stop" onClick={stop} disabled={running === 0} />
-        {facts.uninstallable && <ActionButton icon={Trash2} label="Uninstall" destructive onClick={() => setConfirming(true)} />}
-      </div>
+      <PanelActions>
+        <PanelAction icon={Play} label="Open" onClick={() => open(facts.id)} />
+        <PanelAction icon={Square} label="Stop" onClick={stop} disabled={running === 0} />
+        {facts.uninstallable && <PanelAction icon={Trash2} label="Uninstall" destructive onClick={() => setConfirming(true)} />}
+      </PanelActions>
 
       <div className={settingsGroup}>
-        <NavRow
+        <PanelNavRow
           label="Notifications"
           value={notifications === 'on' ? 'On' : notifications === 'off' ? 'Off' : 'Asks first'}
           onClick={() => onPage('notifications')}
         />
-        <NavRow label="Permissions" value={permissions} onClick={() => onPage('permissions')} />
-        {canClear && <NavRow label="Storage" value="What it saved on this computer" onClick={() => onPage('storage')} />}
-        {backgroundValue && <NavRow label="Background activity" value={backgroundValue} onClick={() => onPage('background')} />}
+        <PanelNavRow label="Permissions" value={permissions} onClick={() => onPage('permissions')} />
+        {canClear && <PanelNavRow label="Storage" value="What it saved on this computer" onClick={() => onPage('storage')} />}
+        {backgroundValue && <PanelNavRow label="Background activity" value={backgroundValue} onClick={() => onPage('background')} />}
         {(opens.length > 0 || links.length > 0) && (
-          <NavRow label="Open by default" value={opens.join(', ') || 'Nothing'} onClick={() => onPage('opens')} />
+          <PanelNavRow label="Open by default" value={opens.join(', ') || 'Nothing'} onClick={() => onPage('opens')} />
         )}
       </div>
 
@@ -549,7 +447,7 @@ function NotificationsPage({ facts, site, subscriptions }: { facts: AppFacts; si
   return (
     <>
       <div className={settingsGroup}>
-        <Row
+        <PanelRow
           label={`All ${facts.name} notifications`}
           detail={
             state === 'ask'
@@ -563,14 +461,14 @@ function NotificationsPage({ facts, site, subscriptions }: { facts: AppFacts; si
           htmlFor="app-info-notifications"
         >
           <Switch id="app-info-notifications" checked={state === 'on'} onCheckedChange={set} />
-        </Row>
-        <Row label="App icon badge" detail="A count of what’s new on its Dock icon" htmlFor="app-info-badge">
+        </PanelRow>
+        <PanelRow label="App icon badge" detail="A count of what’s new on its Dock icon" htmlFor="app-info-badge">
           <Switch
             id="app-info-badge"
             checked={!hiddenBadges(config).includes(facts.id)}
             onCheckedChange={(on) => updateConfig((c) => withBadgeHidden(c, facts.id, !on))}
           />
-        </Row>
+        </PanelRow>
       </div>
       {recent.length > 0 && (
         <>
@@ -602,7 +500,7 @@ function PermissionsPage({
   setPermission: (capability: SiteCapability, allow: boolean | null) => void;
 }) {
   if (notifiesBySite(facts)) {
-    if (!getBrowserBridge()) return <Note>What it may do is kept by Din’s desktop app.</Note>;
+    if (!getBrowserBridge()) return <PanelNote>What it may do is kept by Din’s desktop app.</PanelNote>;
     const answered = (Object.keys(SITE_CAPABILITIES) as SiteCapability[]).filter((c) => site?.permissions[c] !== undefined);
     const always = facts.kind === 'nsite' ? NSITE_CAPABILITIES : WEB_CAPABILITIES;
     const shown = (Object.keys(SITE_CAPABILITIES) as SiteCapability[]).filter((c) => always.includes(c) || answered.includes(c));
@@ -614,7 +512,7 @@ function PermissionsPage({
             const answer = site?.permissions[capability];
             const id = `app-info-permission-${capability}`;
             return (
-              <Row key={capability} icon={icon} label={name} htmlFor={id}>
+              <PanelRow key={capability} icon={icon} label={name} htmlFor={id}>
                 <Select
                   value={answer === undefined ? 'ask' : answer ? 'allow' : 'block'}
                   onValueChange={(next) => setPermission(capability, next === 'ask' ? null : next === 'allow')}
@@ -628,7 +526,7 @@ function PermissionsPage({
                     <SelectItem value="block">Block</SelectItem>
                   </SelectContent>
                 </Select>
-              </Row>
+              </PanelRow>
             );
           })}
         </div>
@@ -648,31 +546,31 @@ function PermissionsPage({
     );
   }
   if (facts.kind === 'linux' || facts.kind === 'windows') {
-    return <Note>It runs as you, so it can open any of your files and reach the network, as programs on a computer do.</Note>;
+    return <PanelNote>It runs as you, so it can open any of your files and reach the network, as programs on a computer do.</PanelNote>;
   }
-  if (facts.kind === 'system') return <Note>It’s part of Din’s desktop itself.</Note>;
+  if (facts.kind === 'system') return <PanelNote>It’s part of Din’s desktop itself.</PanelNote>;
   if (facts.permissions.length === 0 && facts.folders.length === 0) {
-    return <Note>Nothing more than a web page: it asks for no permissions.</Note>;
+    return <PanelNote>Nothing more than a web page: it asks for no permissions.</PanelNote>;
   }
   return (
     <>
       <ul className={settingsGroup}>
         {facts.permissions.map((p) => (
           <li key={p}>
-            <Row icon={ListChecks} label={PERMISSION_LABELS[p]} />
+            <PanelRow icon={ListChecks} label={PERMISSION_LABELS[p]} />
           </li>
         ))}
         {facts.folders.length > 0 && (
           <li>
-            <Row icon={FolderOpen} label="Read and change files in" detail={facts.folders.join(', ')} />
+            <PanelRow icon={FolderOpen} label="Read and change files in" detail={facts.folders.join(', ')} />
           </li>
         )}
       </ul>
-      <Note>
+      <PanelNote>
         {facts.kind === 'builtin'
           ? 'It asks for these in its manifest, and they’re reviewed with Din’s code.'
           : 'It asks for these in its manifest, and you allowed them when you added it.'}
-      </Note>
+      </PanelNote>
     </>
   );
 }
@@ -707,12 +605,12 @@ function StoragePage({ facts }: { facts: AppFacts }) {
     <>
       <div className={settingsGroup}>
         {summary && (
-          <Row
+          <PanelRow
             label="App"
             detail={`${Object.keys(summary.paths).length} files, kept on this computer so it opens offline`}
           />
         )}
-        <Row
+        <PanelRow
           label="Data"
           detail={nsite
             ? 'What it saved here, its notifications and subscriptions, its environment and its permissions'
@@ -722,7 +620,7 @@ function StoragePage({ facts }: { facts: AppFacts }) {
             <Trash2 className="size-4.5" strokeWidth={1.75} aria-hidden />
             Clear data
           </Button>
-        </Row>
+        </PanelRow>
       </div>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
@@ -758,7 +656,7 @@ function BackgroundPage({ background }: { background: Background }) {
     <>
       <div className={settingsGroup}>
         {site && status && (
-          <Row
+          <PanelRow
             label="Refresh in the background"
             detail={
               !status.enabled
@@ -770,16 +668,16 @@ function BackgroundPage({ background }: { background: Background }) {
             htmlFor="app-info-background"
           >
             <Switch id="app-info-background" checked={!site.paused} onCheckedChange={(on) => setPaused(!on)} />
-          </Row>
+          </PanelRow>
         )}
         {subscriptions > 0 && (
-          <Row
+          <PanelRow
             label="Watching Nostr for notifications"
             detail={`${subscriptions} subscription${subscriptions === 1 ? '' : 's'}, kept while it’s closed. Turning its notifications off ends them.`}
           />
         )}
       </div>
-      {site && <Note>It wakes up at most this often while no window of it is open, to fetch what’s new.</Note>}
+      {site && <PanelNote>It wakes up at most this often while no window of it is open, to fetch what’s new.</PanelNote>}
     </>
   );
 }
@@ -791,13 +689,13 @@ function OpensPage({ facts }: { facts: AppFacts }) {
   return (
     <div className={settingsGroup}>
       {links.length > 0 && (
-        <Row label="Open links to its websites" detail={links.map(websiteLabel).join(', ')} htmlFor="app-info-links">
+        <PanelRow label="Open links to its websites" detail={links.map(websiteLabel).join(', ')} htmlFor="app-info-links">
           <Switch id="app-info-links" checked={links.every((l) => l.on)} onCheckedChange={(on) => setOpensLinks(facts.id, on)} />
-        </Row>
+        </PanelRow>
       )}
-      {nostr && <Row label="nostr: links" detail={nostr} />}
-      {facts.fileTypes.length > 0 && <Row label="Files" detail={facts.fileTypes.join(', ')} />}
-      {facts.takesShares && <Row label="Shares" detail="It’s offered when you share from another app" />}
+      {nostr && <PanelRow label="nostr: links" detail={nostr} />}
+      {facts.fileTypes.length > 0 && <PanelRow label="Files" detail={facts.fileTypes.join(', ')} />}
+      {facts.takesShares && <PanelRow label="Shares" detail="It’s offered when you share from another app" />}
     </div>
   );
 }

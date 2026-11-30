@@ -6,7 +6,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { cleanTorrentsError, type TorrentSource } from '@/lib/torrents';
 import { useDin, useWindowTitle } from '@/sdk/react';
-import { FormWindow, PillButton } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 import { pickFolder } from '@/shared/fileHandles';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 import { KEY, useBridge, useTorrentsStatus } from './bridge';
@@ -80,15 +80,15 @@ export function AddWindow({ source }: { source: TorrentSource | null }) {
   const nothingChosen = !!preview?.files && wantedCount === 0;
 
   return (
-    <FormWindow
+    <PanelWindow icon="/icons/apps/torrents.png"
       title="Add Torrent"
       footer={
         <>
-          <PillButton onClick={() => window.close()} disabled={busy}>
+          <PanelButton onClick={() => window.close()} disabled={busy}>
             Cancel
-          </PillButton>
+          </PanelButton>
           {existing !== null ? (
-            <PillButton
+            <PanelButton
               variant="primary"
               onClick={() => {
                 announce({ type: 'added', id: existing });
@@ -96,12 +96,12 @@ export function AddWindow({ source }: { source: TorrentSource | null }) {
               }}
             >
               Show It
-            </PillButton>
+            </PanelButton>
           ) : (
-            <PillButton variant="primary" onClick={() => void add()} disabled={!preview || busy || nothingChosen || !downloadDir}>
+            <PanelButton variant="primary" onClick={() => void add()} disabled={!preview || busy || nothingChosen || !downloadDir}>
               {busy && <LoaderCircle className="animate-spin" aria-hidden />}
               Add
-            </PillButton>
+            </PanelButton>
           )}
         </>
       }
@@ -166,9 +166,9 @@ export function AddWindow({ source }: { source: TorrentSource | null }) {
                       {downloadDir}
                     </p>
                   </div>
-                  <PillButton size="sm" onClick={() => void choose()} disabled={busy}>
+                  <PanelButton size="sm" onClick={() => void choose()} disabled={busy}>
                     Change…
-                  </PillButton>
+                  </PanelButton>
                 </div>
                 <div className="flex items-center justify-between gap-4 px-4 py-3">
                   <Label htmlFor="start-now" className="cursor-pointer text-sm">
@@ -219,6 +219,6 @@ export function AddWindow({ source }: { source: TorrentSource | null }) {
           )}
         </>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }

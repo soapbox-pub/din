@@ -18,7 +18,7 @@ import { getKindLabel } from '@/lib/kindLabels';
 import { knownKind, parseNostrUri, type ParsedNostrUri } from '@/lib/nostrUri';
 import { cn, middleEllipsis } from '@/lib/utils';
 import { AppIcon } from '@/shared/AppIcon';
-import { ContentPane } from '@/shared/appChrome';
+import { PanelWindow } from '@/shared/panelWindow';
 
 /**
  * Open With, as Android asks: a `nostr:` link with no default app for its
@@ -38,12 +38,7 @@ export function OpenWithWindow({ windowId, params }: AppComponentProps) {
   useWindowTitle('Open With');
   useOwnWindowHeader();
   return (
-    <div className="flex h-full w-full flex-col text-foreground">
-      <WindowDragRegion className="flex h-12 shrink-0 items-center gap-2 pr-3 pl-4">
-        <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-title)] text-sm font-medium text-foreground/90">Open With</h1>
-        <WindowControls />
-      </WindowDragRegion>
-      <ContentPane className="ml-2">
+    <PanelWindow title="Open With" icon="/icons/apps/settings.png" region={WindowDragRegion} controls={<WindowControls />} bare>
         {parsed ? (
           <Chooser key={`${parsed.uri}:${String(params?.at)}`} parsed={parsed} windowId={windowId} />
         ) : scheme ? (
@@ -51,8 +46,7 @@ export function OpenWithWindow({ windowId, params }: AppComponentProps) {
         ) : (
           <p className="p-6 text-sm text-muted-foreground">This isn’t a link Din can read.</p>
         )}
-      </ContentPane>
-    </div>
+    </PanelWindow>
   );
 }
 

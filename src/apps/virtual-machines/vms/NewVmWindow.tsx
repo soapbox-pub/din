@@ -9,7 +9,7 @@ import { CdromField, CpuField, Field, MemoryField, OsBadge, OsPicker, SliderFiel
 import { Gallery } from './Gallery';
 import { SYSTEMS } from './systems';
 import { announce } from './windows';
-import { FormWindow } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 
 function defaultsFor(os: VmOs, status: VmsStatus, system: VmInstallerId | null = null): Omit<NewVm, 'name' | 'cdrom'> {
   const d = { ...vmDefaults(os), system };
@@ -105,7 +105,7 @@ export function NewVmForm({
 
   return (
     <form onSubmit={submit} className="contents">
-      <FormWindow
+      <PanelWindow icon="/icons/apps/virtual-machines.png"
         title={
           <span className="flex items-center gap-2">
             {system && <OsBadge os={vm.os} system={system} />}
@@ -120,13 +120,13 @@ export function NewVmForm({
         className="gap-6"
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={onBack ?? (() => window.close())} disabled={busy}>
+            <PanelButton type="button" onClick={onBack ?? (() => window.close())} disabled={busy}>
               {onBack ? 'Back' : 'Cancel'}
-            </Button>
-            <Button type="submit" disabled={busy || !shownName.trim()}>
+            </PanelButton>
+            <PanelButton variant="primary" type="submit" disabled={busy || !shownName.trim()}>
               {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
               {system ? 'Install' : cdrom ? 'Create and Start' : 'Create'}
-            </Button>
+            </PanelButton>
           </>
         }
       >
@@ -212,7 +212,7 @@ export function NewVmForm({
 
           {windowsWarning && <p className="rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning">{windowsWarning}</p>}
           {error && <p role="alert" className="px-1 text-sm text-destructive">{error}</p>}
-      </FormWindow>
+      </PanelWindow>
     </form>
   );
 }
@@ -253,9 +253,9 @@ export function NewVmWindow({
   };
 
   return (
-    <FormWindow title="New Virtual Machine" description="Pick a system and Din sets it all up. Right-click one to choose its settings first.">
+    <PanelWindow icon="/icons/apps/virtual-machines.png" title="New Virtual Machine" description="Pick a system and Din sets it all up. Right-click one to choose its settings first.">
       <Gallery available={status.installers} onInstall={install} onCustom={setForm} />
       {error && <p role="alert" className="px-1 text-sm text-destructive">{error}</p>}
-    </FormWindow>
+    </PanelWindow>
   );
 }

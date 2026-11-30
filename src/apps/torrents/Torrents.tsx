@@ -23,7 +23,8 @@ import { dropTargetClass, flushPane, titleSearch, toolIcon } from '@/shared/appC
 import { droppedHandles, fileTypes, pickFiles, pickFolder, windowLaunchFile } from '@/shared/fileHandles';
 import { FeatureInstallButton } from '@/shared/FeatureInstall';
 import { bundledIconProps } from '@/shared/iconSizes';
-import { appLink, useOnLaunch, windowLaunch, type Launch } from '@/shared/launch';
+import { useOnLaunch, windowLaunch, type Launch } from '@/shared/launch';
+import { launchChildWindow } from '@/shared/childWindows';
 import { toast } from '@/shared/toast';
 import { AddWindow } from './torrents/AddWindow';
 import { useBridge, useTorrents, useTorrentsStatus } from './torrents/bridge';
@@ -203,7 +204,7 @@ function Transfers() {
       const files = handles.filter((h): h is FileSystemFileHandle => h.kind === 'file' && isTorrentFile(h.name));
       if (handles.length && files.length === 0) toast('That isn’t a torrent file', { body: 'Torrents opens .torrent files and magnet links.' });
       for (const file of files) {
-        void din.app.launch(appLink(null, { window: 'add', floating: true, ...ADD_WINDOW_SIZE }), [file]).catch(fail);
+        void launchChildWindow(din, { window: 'add' }, ADD_WINDOW_SIZE, [file]).catch(fail);
       }
     },
     [din, fail],

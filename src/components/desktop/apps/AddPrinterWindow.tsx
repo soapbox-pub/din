@@ -4,10 +4,13 @@ import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
+import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
+import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
 import { usePrinterActions } from '@/hooks/usePrinting';
 import { useToast } from '@/hooks/useToast';
 import type { AppComponentProps } from '@/lib/apps';
 import { cleanPrintingError, type FoundDevice } from '@/lib/printing';
+import { PanelButton, PanelError, PanelWindow } from '@/shared/panelWindow';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 
 /**
@@ -18,6 +21,7 @@ import { settingsGroup } from '@/shared/settingsChromeStyles';
  */
 export function AddPrinterWindow({ windowId, params }: AppComponentProps) {
   useWindowTitle('Add a Printer');
+  useOwnWindowHeader();
   return <AddPrinter key={String(params?.at)} windowId={windowId} />;
 }
 
@@ -54,11 +58,27 @@ function AddPrinter({ windowId }: { windowId: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto bg-background p-4 [&>*]:shrink-0">
-      <p className="px-1 text-sm text-muted-foreground">
-        Printers on your network that need no setup are on the list already. These need a driver, which Din picks for
-        you.
-      </p>
+    <PanelWindow
+      title="Add a Printer"
+      icon="/icons/apps/settings.png"
+      region={WindowDragRegion}
+      controls={<WindowControls />}
+      description="Printers on your network that need no setup are on the list already. These need a driver, which Din picks for you."
+      footer={
+        (devices !== null || error) &&
+        addingUri === null && (
+          <PanelButton
+            onClick={() => {
+              setDevices(null);
+              setError(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Look Again
+          </PanelButton>
+        )
+      }
+    >
 
       {devices === null && !error ? (
         <div className="flex items-center gap-3 px-4 py-6 text-sm text-muted-foreground">
@@ -99,26 +119,7 @@ function AddPrinter({ windowId }: { windowId: string }) {
         )
       )}
 
-      {error && (
-        <p role="alert" className="px-1 text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      {(devices !== null || error) && addingUri === null && (
-        <div className="flex justify-end">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setDevices(null);
-              setError(null);
-              setAttempt((n) => n + 1);
-            }}
-          >
-            Look again
-          </Button>
-        </div>
-      )}
-    </div>
+      {error && <PanelError>{error}</PanelError>}
+    </PanelWindow>
   );
 }

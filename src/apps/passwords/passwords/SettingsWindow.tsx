@@ -6,7 +6,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { cleanPasswordsError, type PasswordsState } from '@/lib/passwords';
 import { cn } from '@/lib/utils';
-import { FormWindow, ToolButton } from '@/shared/appChrome';
+import { ToolButton } from '@/shared/appChrome';
+import { PanelWindow } from '@/shared/panelWindow';
 import { settingsCard, settingsGroup } from '@/shared/settingsChromeStyles';
 import { SettingsSubHeading } from '@/shared/settingsSection';
 import { openPasswordsWindow, useBridge } from './vault';
@@ -81,7 +82,7 @@ function ChangePassword() {
 export function SettingsWindow({ state }: { state: PasswordsState }) {
   const bridge = useBridge();
   return (
-    <FormWindow title="Passwords Settings" description="How Passwords unlocks, and where it keeps your passwords.">
+    <PanelWindow icon="/icons/apps/passwords.png" title="Passwords Settings" description="How Passwords unlocks, and where it keeps your passwords.">
       <div className={settingsGroup}>
         <div className="flex items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0">
@@ -134,6 +135,6 @@ export function SettingsWindow({ state }: { state: PasswordsState }) {
           </ul>
         </>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }

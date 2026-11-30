@@ -5,7 +5,8 @@ import { Input } from '@/components/ui/input';
 import { cleanPasswordsError, isKdbx, type PasswordsImportResult } from '@/lib/passwords';
 import { fileTypes, pickFiles } from '@/shared/fileHandles';
 import { cn } from '@/lib/utils';
-import { EmptyState, FormWindow } from '@/shared/appChrome';
+import { EmptyState } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 import { announceImported, useBridge } from './vault';
 
@@ -75,18 +76,18 @@ function KdbxForm({
 
   return (
     <form onSubmit={submit} className="contents">
-      <FormWindow
+      <PanelWindow icon="/icons/apps/passwords.png"
         title={`Import “${file.name}”`}
         description="Enter the password this KeePass file opens with. Its items go in a folder of their own."
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={onBack} disabled={busy}>
+            <PanelButton type="button" onClick={onBack} disabled={busy}>
               Back
-            </Button>
-            <Button type="submit" disabled={busy || (!password && !keyFile)}>
+            </PanelButton>
+            <PanelButton variant="primary" type="submit" disabled={busy || (!password && !keyFile)}>
               {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
               Import
-            </Button>
+            </PanelButton>
           </>
         }
       >
@@ -121,21 +122,21 @@ function KdbxForm({
           {error}
         </p>
       )}
-      </FormWindow>
+      </PanelWindow>
     </form>
   );
 }
 
 function Choose({ error, onPicked, busy }: { error?: string; onPicked: () => void; busy: boolean }) {
   return (
-    <FormWindow
+    <PanelWindow icon="/icons/apps/passwords.png"
       title="Import Passwords"
       description="Bring in passwords from another app or browser. Passwords you already have aren’t added twice."
       footer={
-        <Button onClick={onPicked} disabled={busy} autoFocus>
+        <PanelButton variant="primary" onClick={onPicked} disabled={busy} autoFocus>
           {busy ? <LoaderCircle className="size-4 animate-spin" aria-hidden /> : <FileUp className="size-4.5" strokeWidth={1.75} aria-hidden />}
           Choose File…
-        </Button>
+        </PanelButton>
       }
     >
       <ul className={cn(settingsGroup, 'text-sm')}>
@@ -151,18 +152,18 @@ function Choose({ error, onPicked, busy }: { error?: string; onPicked: () => voi
           {error}
         </p>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }
 
 function Done({ result, fromExport, onClose }: { result: PasswordsImportResult; fromExport: boolean; onClose: () => void }) {
   return (
-    <FormWindow
+    <PanelWindow icon="/icons/apps/passwords.png"
       title="Import Passwords"
       footer={
-        <Button onClick={onClose} autoFocus>
+        <PanelButton variant="primary" onClick={onClose} autoFocus>
           Done
-        </Button>
+        </PanelButton>
       }
     >
       <EmptyState icon={CircleCheck} title={result.added > 0 ? `Imported ${count(result.added, 'item')}` : 'Nothing new to import'} className="py-8">
@@ -175,7 +176,7 @@ function Done({ result, fromExport, onClose }: { result: PasswordsImportResult; 
           <span>The file you exported holds your passwords unencrypted, for anyone who finds it. Delete it, and empty the Trash.</span>
         </p>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }
 

@@ -22,6 +22,7 @@ import { cleanFsError, parentPath } from '@/lib/fs';
 import { cleanVmsError, type VmInfo, type VmInstallerId, type VmsBridge, type VmsStatus } from '@/lib/vms';
 import type { MenuItem } from '@/sdk';
 import { useDin, useMenuBar, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
+import { PanelWindow } from '@/shared/panelWindow';
 import { toast } from '@/shared/toast';
 import { formatBytes, formatMemory, isOn, OS_LABELS, STATE_LABELS, useBridge, usePickDiscImage, useVms, useVmsStatus } from './vms/bridge';
 import { Console, type ConsoleHandle } from './vms/Console';
@@ -143,12 +144,9 @@ function FormWindowFor({ kind, status }: { kind: VmWindow; status: VmsStatus }) 
   const vm = vms?.find((v) => v.id === kind.vm);
   if (vm) return <SettingsWindow key={vm.id} vm={vm} status={status} />;
   return (
-    <div className="flex h-full w-full flex-col text-foreground">
-      <TitleBar />
-      <ContentPane inset={false} className="border-t-0">
-        {isLoading ? <Skeleton className="m-auto h-24 w-72 rounded-xl" /> : <p className="m-auto p-8 text-sm text-muted-foreground">This machine isn’t here any more.</p>}
-      </ContentPane>
-    </div>
+    <PanelWindow title="Settings" icon="/icons/apps/virtual-machines.png">
+      {isLoading ? <Skeleton className="h-24 w-full rounded-xl" /> : <p className="p-8 text-center text-sm text-muted-foreground">This machine isn’t here any more.</p>}
+    </PanelWindow>
   );
 }
 

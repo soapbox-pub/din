@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { cleanServersError, type ServerInfo } from '@/lib/servers';
-import { FormWindow, PillButton } from '@/shared/appChrome';
+import { PanelButton, PanelError, PanelWindow } from '@/shared/panelWindow';
 import { isUp, useBridge, useServerCompose } from './bridge';
 
 /** A server's compose file, to change: checked as docker-compose reads it before it's saved. */
@@ -28,17 +28,19 @@ export function ComposeWindow({ server }: { server: ServerInfo }) {
   };
 
   return (
-    <FormWindow
+    <PanelWindow
       title={`${server.id}: compose.yaml`}
+      icon="/icons/apps/servers.png"
+      width="full"
       description={isUp(server) ? 'Saving it brings the server up again with what changed.' : 'It’s used the next time the server starts.'}
       className="flex-1"
       footer={
         <>
-          <PillButton onClick={() => window.close()}>Cancel</PillButton>
-          <PillButton variant="primary" disabled={saving || text === null || text === original} onClick={() => void save()}>
+          <PanelButton onClick={() => window.close()}>Cancel</PanelButton>
+          <PanelButton variant="primary" disabled={saving || text === null || text === original} onClick={() => void save()}>
             {saving && <Loader2 className="animate-spin" aria-hidden />}
             Save
-          </PillButton>
+          </PanelButton>
         </>
       }
     >
@@ -55,10 +57,10 @@ export function ComposeWindow({ server }: { server: ServerInfo }) {
         />
       )}
       {error && (
-        <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-destructive">
-          {error}
-        </p>
+        <PanelError>
+          <span className="font-mono text-xs">{error}</span>
+        </PanelError>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }

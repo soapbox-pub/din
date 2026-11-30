@@ -6,7 +6,8 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useWindowTitle } from '@/sdk/react';
-import { FormWindow, PillButton, ToolButton } from '@/shared/appChrome';
+import { ToolButton } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 import { appliedSummary, FIELD_MATCHES, FIELD_NAMES, MATCH_NAMES, newRule, SPECIAL_PLACES } from '@/shared/mailRules';
 import { RULE_FIELDS, type MailRule, type RuleAction, type RuleCondition, type RuleField, type RuleMatch, type RulesApplied } from '@/lib/mail';
@@ -115,23 +116,23 @@ export function RuleWindow({ seed }: { seed: RuleSeed }) {
   const missing = !draft || draft.conditions.some((c) => !c.value.trim() || (c.field === 'header' && !c.header?.trim())) || draft.actions.some((a) => (a.type === 'forward' && !a.to.trim()) || (a.type === 'label' && !a.label));
 
   return (
-    <FormWindow
+    <PanelWindow icon="/icons/apps/mail.png"
       title={seed.rule ? 'Edit Rule' : 'New Rule'}
       description={account ? `For new mail to ${account.email}. Din runs it as mail comes in, and so does your mail server where it can.` : undefined}
       footer={
         applied ? (
-          <PillButton variant="primary" onClick={() => window.close()}>
+          <PanelButton variant="primary" onClick={() => window.close()}>
             Done
-          </PillButton>
+          </PanelButton>
         ) : (
           <>
-            <PillButton onClick={() => window.close()} disabled={busy}>
+            <PanelButton onClick={() => window.close()} disabled={busy}>
               Cancel
-            </PillButton>
-            <PillButton variant="primary" onClick={() => void save()} disabled={!draft || busy || missing}>
+            </PanelButton>
+            <PanelButton variant="primary" onClick={() => void save()} disabled={!draft || busy || missing}>
               {busy && <LoaderCircle className="animate-spin" aria-hidden />}
               {seed.rule ? 'Save' : 'Add Rule'}
-            </PillButton>
+            </PanelButton>
           </>
         )
       }
@@ -209,9 +210,9 @@ export function RuleWindow({ seed }: { seed: RuleSeed }) {
                 </div>
               ))}
             </div>
-            <PillButton size="sm" onClick={() => setDraft({ ...draft, conditions: [...draft.conditions, { field: 'subject', match: 'contains', value: '' }] })} disabled={draft.conditions.length >= 20}>
+            <PanelButton size="sm" onClick={() => setDraft({ ...draft, conditions: [...draft.conditions, { field: 'subject', match: 'contains', value: '' }] })} disabled={draft.conditions.length >= 20}>
               <Plus aria-hidden /> Add Condition
-            </PillButton>
+            </PanelButton>
           </section>
 
           <section className="space-y-2">
@@ -264,9 +265,9 @@ export function RuleWindow({ seed }: { seed: RuleSeed }) {
                 </div>
               ))}
             </div>
-            <PillButton size="sm" onClick={() => setDraft({ ...draft, actions: [...draft.actions, blankAction(moving ? 'read' : 'move', labels[0]?.id)] })} disabled={draft.actions.length >= 10}>
+            <PanelButton size="sm" onClick={() => setDraft({ ...draft, actions: [...draft.actions, blankAction(moving ? 'read' : 'move', labels[0]?.id)] })} disabled={draft.actions.length >= 10}>
               <Plus aria-hidden /> Add Action
-            </PillButton>
+            </PanelButton>
           </section>
 
           <div className={settingsGroup}>
@@ -296,6 +297,6 @@ export function RuleWindow({ seed }: { seed: RuleSeed }) {
           )}
         </>
       )}
-    </FormWindow>
+    </PanelWindow>
   );
 }

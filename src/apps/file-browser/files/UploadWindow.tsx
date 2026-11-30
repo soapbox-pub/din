@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Copy, ExternalLink, LoaderCircle, CloudUpload } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatBytes, getFsBridge } from '@/lib/fs';
 import { cn } from '@/lib/utils';
 import type { BlossomBlob } from '@/sdk';
 import { useDin, useWindowTitle } from '@/sdk/react';
-import { FormWindow, ToolButton } from '@/shared/appChrome';
+import { ToolButton } from '@/shared/appChrome';
+import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 import { toolIcon } from '@/shared/appChromeStyles';
 import { FileIcon } from '@/shared/FileIcon';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
@@ -141,28 +141,28 @@ export function UploadWindow({ files }: { files: FileSystemFileHandle[] }) {
       : undefined;
 
   return (
-    <FormWindow
+    <PanelWindow icon="/icons/apps/file-browser.png"
       title={one ? 'Upload to Blossom' : `Upload ${paths.length} Files to Blossom`}
       description={description}
       footer={
         finished ? (
           <>
-            {failed.length > 0 && <Button variant="outline" onClick={() => void run(failed)}>Try Again</Button>}
+            {failed.length > 0 && <PanelButton onClick={() => void run(failed)}>Try Again</PanelButton>}
             {links.length > 1 && (
-              <Button variant="outline" onClick={() => copy(links.join('\n'))}>
+              <PanelButton onClick={() => copy(links.join('\n'))}>
                 {copied === links.join('\n') ? <Check {...toolIcon} aria-hidden /> : <Copy {...toolIcon} aria-hidden />}
                 Copy All Links
-              </Button>
+              </PanelButton>
             )}
-            <Button onClick={() => window.close()} autoFocus>Done</Button>
+            <PanelButton variant="primary" onClick={() => window.close()} autoFocus>Done</PanelButton>
           </>
         ) : (
           <>
-            <Button variant="outline" onClick={() => window.close()} disabled={busy}>Cancel</Button>
-            <Button onClick={() => void run(paths.map((_, i) => i))} disabled={busy || paths.length === 0} autoFocus>
+            <PanelButton onClick={() => window.close()} disabled={busy}>Cancel</PanelButton>
+            <PanelButton variant="primary" onClick={() => void run(paths.map((_, i) => i))} disabled={busy || paths.length === 0} autoFocus>
               {busy ? <LoaderCircle className="size-4.5 animate-spin" aria-hidden /> : <CloudUpload className="size-4.5" strokeWidth={1.75} aria-hidden />}
               {busy ? 'Uploading…' : 'Upload'}
-            </Button>
+            </PanelButton>
           </>
         )
       }
@@ -172,6 +172,6 @@ export function UploadWindow({ files }: { files: FileSystemFileHandle[] }) {
           <FileRow key={path} path={path} size={sizes[i]} row={rows[i]} copied={copiedRow(rows[i], copied)} onCopy={copy} />
         ))}
       </ul>
-    </FormWindow>
+    </PanelWindow>
   );
 }

@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { cleanServersError, serverNameProblem, type ServersStatus } from '@/lib/servers';
-import { FormWindow, PillButton, SegmentedControl } from '@/shared/appChrome';
+import { SegmentedControl } from '@/shared/appChrome';
+import { PanelButton, PanelError, PanelField, PanelGroup, PanelRow, PanelWindow } from '@/shared/panelWindow';
 import { appLink } from '@/shared/launch';
 import { useBridge } from './bridge';
 import { announce } from './windows';
@@ -19,16 +19,6 @@ const COMPOSE_EXAMPLE = `services:
     ports: ["8080:80"]
     volumes: ["./data/site:/usr/share/nginx/html:ro"]
 `;
-
-function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-    </div>
-  );
-}
 
 /** A new server: described to the Assistant, one image, or a compose file. */
 export function NewServerWindow({ status }: { status: ServersStatus }) {
@@ -77,21 +67,22 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
   const ready = mode === 'describe' ? request.trim().length > 0 : name.trim().length > 0 && (mode === 'image' ? image.trim().length > 0 : compose.trim().length > 0);
 
   return (
-    <FormWindow
+    <PanelWindow
       title="New Server"
+      icon="/icons/apps/servers.png"
       footer={
         <>
-          <PillButton onClick={() => window.close()}>Cancel</PillButton>
+          <PanelButton onClick={() => window.close()}>Cancel</PanelButton>
           {mode === 'describe' ? (
-            <PillButton variant="primary" disabled={!ready} onClick={askAssistant}>
+            <PanelButton variant="primary" disabled={!ready} onClick={askAssistant}>
               <Sparkles aria-hidden />
               Ask the Assistant
-            </PillButton>
+            </PanelButton>
           ) : (
-            <PillButton variant="primary" disabled={!ready || saving} onClick={() => void create()}>
+            <PanelButton variant="primary" disabled={!ready || saving} onClick={() => void create()}>
               {saving && <Loader2 className="animate-spin" aria-hidden />}
               Create and Start
-            </PillButton>
+            </PanelButton>
           )}
         </>
       }
@@ -113,53 +104,54 @@ export function NewServerWindow({ status }: { status: ServersStatus }) {
       />
 
       {mode === 'describe' ? (
-        <Field id="request" label="What should it be?" hint="The Assistant picks the software, writes its compose file, starts it, and tells you its address.">
-          <Textarea
-            id="request"
-            autoFocus
-            rows={6}
-            className="min-h-40"
-            value={request}
-            onChange={(e) => setRequest(e.target.value)}
-            placeholder="A Jellyfin media server for the movies in ~/Videos"
-          />
-        </Field>
+        <PanelGroup note="The Assistant picks the software, writes its compose file, starts it, and tells you its address.">
+          <PanelField id="request" label="What should it be?">
+            <Textarea
+              id="request"
+              autoFocus
+              rows={6}
+              className="min-h-40"
+              value={request}
+              onChange={(e) => setRequest(e.target.value)}
+              placeholder="A Jellyfin media server for the movies in ~/Videos"
+            />
+          </PanelField>
+        </PanelGroup>
       ) : (
         <>
-          <Field id="name" label="Name" hint="It’s the server’s folder in Servers.">
-            <Input id="name" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === 'image' ? 'Jellyfin' : 'My Website'} maxLength={64} />
-          </Field>
+          <PanelGroup>
+            <PanelField id="name" label="Name" hint="It’s the server’s folder in Servers.">
+              <Input id="name" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === 'image' ? 'Jellyfin' : 'My Website'} maxLength={64} />
+            </PanelField>
+          </PanelGroup>
           {mode === 'image' ? (
-            <>
-              <Field id="image" label="Image" hint="From Docker Hub, GitHub’s registry or any other.">
+            <PanelGroup heading="Image">
+              <PanelField id="image" label="Image" hint="From Docker Hub, GitHub’s registry or any other.">
                 <Input id="image" value={image} onChange={(e) => setImage(e.target.value)} placeholder="docker.io/jellyfin/jellyfin:latest" spellCheck={false} className="font-mono" />
-              </Field>
-              <Field id="port" label="Port it serves on" hint="Inside its container, as its documentation says. Din publishes it on a free port here.">
+              </PanelField>
+              <PanelField id="port" label="Port it serves on" hint="Inside its container, as its documentation says. Din publishes it on a free port here.">
                 <Input id="port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="8096" className="w-32 font-mono" />
-              </Field>
-              <Field id="keep" label="Folders to keep" hint="Paths in the container whose files are kept in the server’s data folder, by commas.">
+              </PanelField>
+              <PanelField id="keep" label="Folders to keep" hint="Paths in the container whose files are kept in the server’s data folder, by commas.">
                 <Input id="keep" value={keep} onChange={(e) => setKeep(e.target.value)} placeholder="/config, /cache" spellCheck={false} className="font-mono" />
-              </Field>
-            </>
+              </PanelField>
+            </PanelGroup>
           ) : (
-            <>
-              <Field id="compose" label="compose.yaml" hint="Paths in it are from the server’s own folder. The ports it publishes are how it’s reached, kept to this computer until you choose otherwise.">
+            <PanelGroup note="Paths in it are from the server’s own folder. The ports it publishes are how it’s reached, kept to this computer until you choose otherwise.">
+              <PanelField id="compose" label="compose.yaml">
                 <Textarea id="compose" rows={12} value={compose} onChange={(e) => setCompose(e.target.value)} spellCheck={false} className="min-h-64 font-mono text-xs" />
-              </Field>
-            </>
+              </PanelField>
+            </PanelGroup>
           )}
-          <label className="flex items-center gap-3 text-sm">
-            <Switch checked={autostart} onCheckedChange={setAutostart} />
-            Start when the computer starts
-          </label>
+          <PanelGroup>
+            <PanelRow label="Start when the computer starts" htmlFor="autostart">
+              <Switch id="autostart" checked={autostart} onCheckedChange={setAutostart} />
+            </PanelRow>
+          </PanelGroup>
         </>
       )}
 
-      {error && (
-        <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm whitespace-pre-wrap text-destructive">
-          {error}
-        </p>
-      )}
-    </FormWindow>
+      {error && <PanelError>{error}</PanelError>}
+    </PanelWindow>
   );
 }

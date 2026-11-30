@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from 'react';
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient, type InfiniteData, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useDin } from '@/sdk/react';
-import { appLink } from '@/shared/launch';
+import { openChildWindow } from '@/shared/childWindows';
 import type { InboxTabs, LabelColor, MailAccount, MailBridge, MailboxInfo, MailCategory, MailLabels, MailMessage, MailSubscription, MessageFilter, MessageSummary, RuleCondition, SpecialMailbox } from '@/lib/mail';
 
 export function useMail(): MailBridge | null {
@@ -488,7 +488,7 @@ export function useSettingsChanges(): void {
 
 /** Open Mail's settings in a window of their own, at an account's when one is given, or at its Rules (`rules`). */
 export function openMailSettings(accountId: string | null = null, section: 'rules' | null = null): void {
-  void window.open(appLink(null, { window: 'settings', ...(accountId ? { account: accountId } : {}), ...(section ? { section } : {}), floating: true, width: 760, height: 660 }));
+  openChildWindow({ window: 'settings', ...(accountId ? { account: accountId } : {}), ...(section ? { section } : {}) }, { width: 760, height: 660 });
 }
 
 export function rulesKey(accountId: string) {
@@ -510,5 +510,5 @@ export interface RuleSeed {
 
 /** Edit a rule, or make one, in a window of its own. */
 export function openRuleWindow(seed: RuleSeed): void {
-  void window.open(appLink(null, { window: 'rule', ...seed, floating: true, width: 600, height: 640 }));
+  openChildWindow({ window: 'rule', ...seed }, { width: 600, height: 640 });
 }
