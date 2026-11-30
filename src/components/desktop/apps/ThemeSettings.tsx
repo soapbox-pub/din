@@ -6,15 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { YourThemes } from '@/components/desktop/apps/YourThemes';
 import {
   Select,
@@ -28,15 +19,15 @@ import {
 import { useDesktopBackground } from '@/contexts/DesktopBackgroundContext';
 import { useDesktopThemeEditor, type AppearanceMode } from '@/hooks/useDesktopTheme';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
 import { useToast } from '@/hooks/useToast';
 import { useThemeActions, useThemeLibrary } from '@/hooks/useThemes';
 import {
-  isLocalBackground,
   sameThemeLook,
   type DesktopTheme,
   type ThemeFont,
 } from '@/lib/profileTheme';
-import { THEME_DESCRIPTION_MAX, THEME_TITLE_MAX } from '@/lib/themeDefinition';
+import { SAVE_THEME_APP_ID, saveThemeParams } from '@/lib/themeWindows';
 import { CURATED_FONTS, THEME_FONT_CATEGORIES, previewFamily } from '@/lib/themeFonts';
 import { settingsCard, settingsGroup } from '@/shared/settingsChromeStyles';
 import { SegmentedControl } from '@/shared/appChrome';
@@ -334,7 +325,7 @@ function SaveThemeBar({ theme }: { theme: DesktopTheme }) {
   const library = useThemeLibrary();
   const actions = useThemeActions();
   const { toast } = useToast();
-  const [saving, setSaving] = useState(false);
+  const openChild = useOpenChildWindow();
   const [busy, setBusy] = useState(false);
 
   if (!user) return null;
@@ -384,114 +375,11 @@ function SaveThemeBar({ theme }: { theme: DesktopTheme }) {
         type="button"
         size="sm"
         variant={editing && changed ? 'secondary' : 'default'}
-        onClick={() => setSaving(true)}
+        onClick={() => openChild(SAVE_THEME_APP_ID, saveThemeParams())}
       >
         <Save aria-hidden />
         {editing ? 'Save as New Theme…' : 'Save as Theme…'}
       </Button>
-      <SaveThemeDialog theme={theme} open={saving} onOpenChange={setSaving} />
     </div>
-  );
-}
-
-function SaveThemeDialog({
-  theme,
-  open,
-  onOpenChange,
-}: {
-  theme: DesktopTheme;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const editor = useDesktopThemeEditor();
-  const actions = useThemeActions();
-  const { toast } = useToast();
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [busy, setBusy] = useState(false);
-  const uploads = !!theme.background && isLocalBackground(theme.background.url);
-
-  const save = async () => {
-    const name = title.trim();
-    if (!name) return;
-    setBusy(true);
-    try {
-      const published = await actions.publish({
-        theme,
-        title: name,
-        description: description.trim() || undefined,
-      });
-      editor.apply(published.theme);
-      onOpenChange(false);
-      setTitle('');
-      setDescription('');
-      toast({
-        title: `${published.title} saved`,
-        description: 'It’s in Your Themes, and others can find it in the App Store.',
-      });
-    } catch (error) {
-      toast({
-        title: 'Couldn’t save the theme',
-        description: error instanceof Error ? error.message : String(error),
-        variant: 'destructive',
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
-        <form
-          className="contents"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>Save as theme</DialogTitle>
-            <DialogDescription>
-              Your theme is published on Nostr under this name, where anyone can find it and try it
-              on.
-              {uploads &&
-                ' Its background picture is on this computer, so it will be uploaded to your Blossom servers first.'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="theme-title">Name</Label>
-              <Input
-                id="theme-title"
-                value={title}
-                maxLength={THEME_TITLE_MAX}
-                onChange={(e) => setTitle(e.target.value)}
-                autoFocus
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="theme-description">Description (optional)</Label>
-              <Textarea
-                id="theme-description"
-                value={description}
-                maxLength={THEME_DESCRIPTION_MAX}
-                onChange={(e) => setDescription(e.target.value)}
-                rows={3}
-              />
-            </div>
-          </div>
-          <DialogFooter className="gap-2">
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={busy || !title.trim()}>
-              {busy && <Loader2 className="animate-spin" aria-hidden />}
-              Save
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }

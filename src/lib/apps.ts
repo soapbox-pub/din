@@ -15,6 +15,7 @@ import { PROGRAM_SIGNER_APP_ID } from '@/lib/programSignerWindows';
 import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
 import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
 import { PUBLISH_PACKAGE_APP_ID } from '@/lib/publishPackageWindows';
+import { SAVE_THEME_APP_ID } from '@/lib/themeWindows';
 import { ABOUT_WIDGET_APP_ID, PUBLISH_WIDGET_APP_ID, WIDGET_GALLERY_APP_ID } from '@/lib/widgetWindows';
 
 const DinAppFrame = lazy(() =>
@@ -66,6 +67,9 @@ const AboutWidgetWindow = lazy(() =>
 );
 const PublishWidgetWindow = lazy(() =>
   import('@/components/desktop/widgets/PublishWidget').then((m) => ({ default: m.PublishWidgetWindow })),
+);
+const SaveThemeWindow = lazy(() =>
+  import('@/components/desktop/apps/SaveThemeWindow').then((m) => ({ default: m.SaveThemeWindow })),
 );
 const OpenWithWindow = lazy(() =>
   import('@/components/desktop/apps/OpenWithWindow').then((m) => ({ default: m.OpenWithWindow })),
@@ -466,6 +470,19 @@ export const APPS: readonly AppDefinition[] = [
     icon: '/icons/apps/settings.png',
     component: WifiShareWindow,
     defaultSize: { width: 400, height: 560 },
+    floating: true,
+    hidden: true,
+    singleInstance: true,
+    dockAs: 'settings',
+  },
+  {
+    // Settings → Themes' Save as Theme…, beside Settings rather than over
+    // it. Hidden from the launcher; opened with saveThemeParams().
+    id: SAVE_THEME_APP_ID,
+    name: 'Save as Theme',
+    icon: '/icons/apps/settings.png',
+    component: SaveThemeWindow,
+    defaultSize: { width: 480, height: 440 },
     floating: true,
     hidden: true,
     singleInstance: true,
