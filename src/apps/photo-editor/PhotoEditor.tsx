@@ -6,22 +6,16 @@ import { cleanFsError, formatBytes } from '@/lib/fs';
 import { typesFromFilters } from '@/sdk';
 import { useCloseGuard, useDin, useWindowTitle } from '@/sdk/react';
 import { appLink, windowLaunch } from '@/shared/launch';
+import { useDialogWindows } from '@/shared/dialogWindows';
+import { DialogWindow } from '@/shared/dialogWindowFrame';
+import { DIALOG_SIZES, type CanvasSizeResult, type FillResult, type ImageSizeResult, type NewDocResult } from './photoDialogs';
 import { ADJUSTMENT_NAMES, defaultAdjustment, FILTER_NAMES, type FilterSpec } from '@/shared/photo/adjust';
 import { OptionsBar, Toolbar } from '@/shared/photo/bars';
 import { Button, Dialog } from '@/shared/photo/chrome';
 import { FOCUS, INPUT } from '@/shared/photo/styles';
 import {
-  AdjustmentDialog,
-  CanvasSizeDialog,
   ConfirmDialog,
-  FillDialog,
-  FilterDialog,
-  ImageSizeDialog,
-  LayerStyleDialog,
-  NewDocDialog,
   RadiusDialog,
-  type BackgroundChoice,
-  type FillContents,
 } from '@/shared/photo/dialogs';
 import { PhotoMenus, type Commands, type MenuState, type PanelId } from '@/shared/photo/menus';
 import {
@@ -167,6 +161,8 @@ type DialogState =
   | { kind: 'rasterize'; run: (d: Doc) => void }
   | null;
 
+const WINDOWED_FORMS = new Set<NonNullable<DialogState>['kind']>(['new', 'imageSize', 'canvasSize', 'fill']);
+
 /** A layer mask that shows what's selected. */
 function selectionMask(d: Doc, s: Selection): Mask {
   const m = solidMask(d, 0);
@@ -264,6 +260,11 @@ export function PhotoEditor() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const dialogWindows = useDialogWindows();
+  // A form in a window of its own (New, Image Size, Canvas Size, Fill)
+  // leaves the document to be worked on; the rest hold it while they're up:
+  // a question over it, or an adjustment, filter or style previewing on it.
+  const blocking = dialog !== null && !WINDOWED_FORMS.has(dialog.kind);
   const [zoomShown, setZoomShown] = useState(1);
   const [pointer, setPointer] = useState<Point | null>(null);
   const [float, setFloat] = useState<Float | null>(null);
@@ -585,10 +586,10 @@ export function PhotoEditor() {
 
   // Keys go to the editor: at first, and again once a dialog or the type box that had them goes away.
   useEffect(() => {
-    if (dialog || typing) return;
+    if (blocking || typing) return;
     const a = document.activeElement;
     if (!a || a === document.body || !rootRef.current?.contains(a)) rootRef.current?.focus({ preventScroll: true });
-  }, [dialog, typing]);
+  }, [blocking, typing]);
 
   useEffect(() => {
     if (initial) load(initial);
@@ -1478,7 +1479,7 @@ export function PhotoEditor() {
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = docRef.current;
-    if (!d || dialog) return;
+    if (!d || blocking) return;
     if (e.button === 2) return;
     rootRef.current?.focus({ preventScroll: true });
     const r = viewportRef.current!.getBoundingClientRect();
@@ -1634,8 +1635,8 @@ export function PhotoEditor() {
 
   // ---- Commands ------------------------------------------------------------------------------------
 
-  /** The document, when commands may run on it (not under a dialog). */
-  const need = (): Doc | null => (dialog ? null : docRef.current);
+  /** The document, when commands may run on it (not under a dialog, or a window previewing on it). */
+  const need = (): Doc | null => (blocking ? null : docRef.current);
 
   // For Levels and Curves: the merged picture's brightness.
   const needHistogram = dialog?.kind === 'adjust' || (active?.kind === 'adjustment' && panels.properties);
@@ -2076,7 +2077,7 @@ export function PhotoEditor() {
   // ---- Keyboard -------------------------------------------------------------------------------------
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (dialog) return;
+    if (blocking) return;
     if (editable(e.target)) return;
     const key = e.key.toLowerCase();
     const ctrl = e.ctrlKey || e.metaKey;
@@ -2616,10 +2617,13 @@ export function PhotoEditor() {
       </div>
 
       {dialog?.kind === 'new' && (
-        <NewDocDialog
-          initial={clipSize ?? { w: 1920, h: 1080 }}
+        <DialogWindow<NewDocResult>
+          windows={dialogWindows}
+          name="new"
+          params={{ w: clipSize?.w ?? 1920, h: clipSize?.h ?? 1080 }}
+          size={DIALOG_SIZES.new}
           onCancel={() => setDialog(null)}
-          onCreate={(w, h, b: BackgroundChoice, name) => {
+          onOk={([w, h, b, name]) => {
             setDialog(null);
             const color = b === 'white' ? '#ffffff' : b === 'black' ? '#000000' : b === 'background' ? bg : null;
             if (docRef.current) {
@@ -2632,11 +2636,13 @@ export function PhotoEditor() {
         />
       )}
       {dialog?.kind === 'imageSize' && doc && (
-        <ImageSizeDialog
-          w0={doc.width}
-          h0={doc.height}
+        <DialogWindow<ImageSizeResult>
+          windows={dialogWindows}
+          name="imageSize"
+          params={{ w0: doc.width, h0: doc.height }}
+          size={DIALOG_SIZES.imageSize}
           onCancel={() => setDialog(null)}
-          onOk={(w, h, smooth) => {
+          onOk={([w, h, smooth]) => {
             setDialog(null);
             if (w === doc.width && h === doc.height) return;
             commit('Image Size', ops.imageSize(doc, w, h, smooth), { selection: null });
@@ -2645,11 +2651,13 @@ export function PhotoEditor() {
         />
       )}
       {dialog?.kind === 'canvasSize' && doc && (
-        <CanvasSizeDialog
-          w0={doc.width}
-          h0={doc.height}
+        <DialogWindow<CanvasSizeResult>
+          windows={dialogWindows}
+          name="canvasSize"
+          params={{ w0: doc.width, h0: doc.height }}
+          size={DIALOG_SIZES.canvasSize}
           onCancel={() => setDialog(null)}
-          onOk={(w, h, anchor, fillChoice) => {
+          onOk={([w, h, anchor, fillChoice]) => {
             setDialog(null);
             const color = fillChoice === 'background' ? bg : fillChoice === 'white' ? '#ffffff' : fillChoice === 'black' ? '#000000' : null;
             commit('Canvas Size', ops.canvasSize(doc, w, h, anchor, color), { selection: null });
@@ -2658,9 +2666,11 @@ export function PhotoEditor() {
         />
       )}
       {dialog?.kind === 'adjust' && (
-        <AdjustmentDialog
-          initial={dialog.adj}
-          histogram={histogram}
+        <DialogWindow<AdjustmentLayer, AdjustmentLayer>
+          windows={dialogWindows}
+          name="adjust"
+          params={{ adj: dialog.adj, histogram }}
+          size={DIALOG_SIZES.adjust}
           onCancel={() => {
             setDialog(null);
             setLive(null);
@@ -2673,8 +2683,11 @@ export function PhotoEditor() {
         />
       )}
       {dialog?.kind === 'filter' && (
-        <FilterDialog
-          initial={dialog.spec}
+        <DialogWindow<FilterSpec, FilterSpec>
+          windows={dialogWindows}
+          name="filter"
+          params={{ spec: dialog.spec }}
+          size={DIALOG_SIZES.filter}
           onCancel={() => {
             setDialog(null);
             setLive(null);
@@ -2687,10 +2700,13 @@ export function PhotoEditor() {
         />
       )}
       {dialog?.kind === 'fill' && (
-        <FillDialog
-          fg={fg}
+        <DialogWindow<FillResult>
+          windows={dialogWindows}
+          name="fill"
+          params={{ fg }}
+          size={DIALOG_SIZES.fill}
           onCancel={() => setDialog(null)}
-          onOk={(contents: FillContents, color, opacity) => {
+          onOk={([contents, color, opacity]) => {
             setDialog(null);
             const c = { fg, bg, black: '#000000', white: '#ffffff', gray: '#808080', color }[contents];
             pixelEdit('Fill', (d, id) => ops.fill(d, id, target, selRef.current, c, opacity));
@@ -2698,8 +2714,11 @@ export function PhotoEditor() {
         />
       )}
       {dialog?.kind === 'style' && active && (
-        <LayerStyleDialog
-          initial={active.effects}
+        <DialogWindow<LayerEffectsInfo, LayerEffectsInfo>
+          windows={dialogWindows}
+          name="style"
+          params={{ fx: active.effects ?? null }}
+          size={DIALOG_SIZES.style}
           onCancel={() => {
             setDialog(null);
             setLive(null);

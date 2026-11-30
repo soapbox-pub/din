@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Menubar as MenubarPrimitive } from 'radix-ui';
 import { Check, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useDialogFrame } from '@/shared/dialogWindows';
+import { DialogPanel } from '@/shared/dialogWindowFrame';
 import { FOCUS, INPUT, RANGE } from './styles';
 
 /**
@@ -371,17 +373,7 @@ export function Checkbox({ checked, onChange, children }: { checked: boolean; on
 
 // ---- Dialogs ---------------------------------------------------------------------
 
-/** A Photoshop-style modal inside the window: title, body, OK and Cancel on the right. */
-export function Dialog({
-  title,
-  onCancel,
-  onOk,
-  okLabel = 'OK',
-  okDisabled,
-  children,
-  extra,
-  className,
-}: {
+type DialogProps = {
   title: string;
   onCancel: () => void;
   onOk?: () => void;
@@ -391,7 +383,41 @@ export function Dialog({
   /** Beside the buttons: Preview checkboxes and the like. */
   extra?: React.ReactNode;
   className?: string;
-}) {
+  /** How wide its body runs in a window of its own (`className` sizes the modal). */
+  windowWidth?: 'normal' | 'wide';
+};
+
+/**
+ * A dialog: in a window of its own when the app opened one for it
+ * (src/shared/dialogWindows.tsx), its body on Photoshop's gray in the
+ * window's pane; otherwise a Photoshop-style modal over the document.
+ */
+export function Dialog(props: DialogProps) {
+  const frame = useDialogFrame();
+  if (!frame) return <OverlayDialog {...props} />;
+  const { title, onCancel, onOk, okLabel, okDisabled, children, extra, windowWidth } = props;
+  return (
+    <DialogPanel title={title} onCancel={onCancel} onOk={onOk} okLabel={okLabel} okDisabled={okDisabled} cancelLabel={onOk ? 'Cancel' : 'Close'} width={windowWidth}>
+      {children}
+      {extra && <div className="mt-4 flex items-center gap-2 border-t border-[#2a2a2a] pt-3">{extra}</div>}
+    </DialogPanel>
+  );
+}
+
+/** The window's gray, under a dialog's body in a window of its own. */
+export const DIALOG_SURFACE = 'rounded-xl bg-[#383838] p-4 text-[#e0e0e0] [color-scheme:dark]';
+
+/** A Photoshop-style modal inside the window: title, body, OK and Cancel on the right. */
+function OverlayDialog({
+  title,
+  onCancel,
+  onOk,
+  okLabel = 'OK',
+  okDisabled,
+  children,
+  extra,
+  className,
+}: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
