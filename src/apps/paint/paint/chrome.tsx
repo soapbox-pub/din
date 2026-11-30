@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { Menubar as MenubarPrimitive } from 'radix-ui';
 import { cn } from '@/lib/utils';
+import { useDialogFrame } from '@/shared/dialogWindows';
+import { DialogPanel } from '@/shared/dialogWindowFrame';
 import { FOCUS, RAISED, RETRO_FONT, SUNKEN } from './styles';
 
 /** Windows 98 widgets for Paint: buttons, dialogs and the menu bar. */
@@ -24,18 +26,36 @@ export function RetroButton({
   );
 }
 
-/** A little window inside Paint's window, for questions and settings. */
-export function RetroDialog({
-  title,
-  onClose,
-  children,
-  className,
-}: {
+type RetroDialogProps = {
   title: string;
   onClose: () => void;
+  /** OK, for a dialog that has OK and Cancel: drawn with them, and Enter. */
+  onOk?: () => void;
+  okDisabled?: boolean;
+  /** A lone button that closes it (About's OK). */
+  closeLabel?: string;
   children: React.ReactNode;
   className?: string;
-}) {
+};
+
+/**
+ * A dialog of Paint's: in a window of its own when Paint opened one for it
+ * (src/shared/dialogWindows.ts), dressed as Windows does; otherwise a
+ * little window inside Paint's, for questions.
+ */
+export function RetroDialog(props: RetroDialogProps) {
+  const frame = useDialogFrame();
+  if (!frame) return <OverlayRetroDialog {...props} />;
+  const { title, onClose, onOk, okDisabled, closeLabel, children } = props;
+  return (
+    <DialogPanel title={title} onCancel={onClose} onOk={onOk} okDisabled={okDisabled} cancelLabel={onOk ? 'Cancel' : (closeLabel ?? 'Close')}>
+      <div style={RETRO_FONT}>{children}</div>
+    </DialogPanel>
+  );
+}
+
+/** A little window inside Paint's window, for questions and settings. */
+function OverlayRetroDialog({ title, onClose, onOk, okDisabled, closeLabel, children, className }: RetroDialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -61,6 +81,9 @@ export function RetroDialog({
           if (e.key === 'Escape') {
             e.preventDefault();
             onClose();
+          } else if (e.key === 'Enter' && onOk && !okDisabled && !(e.target instanceof HTMLButtonElement)) {
+            e.preventDefault();
+            onOk();
           }
         }}
         className={cn('max-w-full bg-[#c0c0c0] p-[3px] outline-none', RAISED, className)}
@@ -76,7 +99,25 @@ export function RetroDialog({
             ✕
           </button>
         </div>
-        <div className="p-3">{children}</div>
+        <div className="p-3">
+          {children}
+          {onOk ? (
+            <div className="mt-4 flex justify-end gap-1.5">
+              <RetroButton onClick={onOk} disabled={okDisabled}>
+                OK
+              </RetroButton>
+              <RetroButton onClick={onClose}>Cancel</RetroButton>
+            </div>
+          ) : (
+            closeLabel && (
+              <div className="mt-4 flex justify-end">
+                <RetroButton autoFocus onClick={onClose}>
+                  {closeLabel}
+                </RetroButton>
+              </div>
+            )
+          )}
+        </div>
       </div>
     </div>
   );
