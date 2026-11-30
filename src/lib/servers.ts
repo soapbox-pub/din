@@ -1,18 +1,19 @@
 /**
  * Servers (electron/servers.mts): services that keep running on this
- * computer, each a compose project in a folder of ~/Servers, run by rootless
- * Podman under the user's systemd, so they start with the computer and go on
- * with Din closed or restarted.
+ * computer, in Umbrel's app format, run by rootless Podman under the user's
+ * systemd, so they start with the computer and go on with Din closed.
  *
- * A server is nothing but its folder: `compose.yaml` (what runs: one
- * container or several, from images or built from a Containerfile beside
- * it), `.env` (its secrets, which `secret` fills in) and whatever its
- * containers keep there (`data/`, by convention). The folder's name is the
- * server's name, and gives its compose project its name as Docker Compose
- * does. The ports it publishes are how it's reached. What's this computer's
- * to decide (whether other devices may reach it, what's been allowed of its
- * compose file) Din keeps in its own state; whether it starts with the
- * computer is whether its unit is enabled.
+ * A server is an Umbrel app folder: `umbrel-app.yml` (its name, version,
+ * port…), `docker-compose.yml`, and what else the app brings (`exports.sh`,
+ * `hooks/`, `*.template` files, `data/`). Most come from app stores (git
+ * repositories in Umbrel's format, Umbrel's own first, others added by
+ * address, https or nostr://): installing one copies the app's folder from
+ * the store, and it stays linked to the store for updates until it's
+ * detached. A folder of the user's own can be a server too, run where it is.
+ * An app can be installed more than once when it doesn't take fixed
+ * addresses or the host's network.
+ *
+ * What they serve is on this computer only (127.0.0.1), at the app's port.
  *
  * The desktop reaches it as `window.dinos.servers` (for `din servers`), the
  * Servers app as `din.system.servers` (the `servers` permission).
@@ -43,7 +44,7 @@ export interface ContainerPort {
 export interface ServerContainer {
   id: string;
   name: string;
-  /** Its service in compose.yaml. */
+  /** Its service in docker-compose.yml. */
   service: string;
   image: string;
   /** Podman's: running, exited, created, paused, restarting… */
@@ -56,50 +57,131 @@ export interface ServerContainer {
   startedAt: number | null;
 }
 
-/** A port compose.yaml publishes: how the server is reached. */
-export interface ServerPort {
-  service: string;
-  containerPort: number;
-  /** On this computer; null where compose.yaml leaves it to Podman and nothing's running to say which. */
-  hostPort: number | null;
-  protocol: 'tcp' | 'udp';
-  /** Whether it answers HTTP, asked of it while it runs; null when that can't be told (it isn't up, or it's UDP). */
-  web: boolean | null;
-  /** How to reach it here: http://localhost:8080/, or localhost:25565. */
-  url: string | null;
-  /** How other devices reach it, while the server's on the network. */
-  lanUrl: string | null;
+/** Where a server installed from a store came from, and how it stands with it. */
+export interface ServerSource {
+  /** The store's address. */
+  store: string;
+  /** Its id (its apps' ids start with it), null until it's been fetched. */
+  storeId: string | null;
+  storeName: string;
+  /** The app's id in the store. */
+  app: string;
+  /** The version installed. */
+  version: string | null;
+  /** The store's version of it now; null when the store no longer has it. */
+  latest: string | null;
+  /** The store has another version, and it's still linked to the store. */
+  updateAvailable: boolean;
+  /** Unlinked from the store: it's updated only by hand. */
+  detached: boolean;
+  /** Its files differ from what the store brought (updating replaces them). */
+  modified: boolean;
 }
 
-/** Who can reach a server's ports: this computer alone, or other devices on the network too. */
-export type ServerNetwork = 'local' | 'lan';
-
 export interface ServerInfo {
-  /** Its folder's name in ~/Servers, which is its name. */
+  /** Its id: its folder's name, its compose project's and its unit's. The app's id, or the app's with -2, -3… for another copy. */
   id: string;
+  /** Its name: the user's for it, or its app's. */
+  name: string;
+  /** Its app's id, from umbrel-app.yml. */
+  app: string;
+  tagline: string | null;
+  description: string | null;
+  category: string | null;
+  version: string | null;
+  developer: string | null;
+  website: string | null;
+  /** Its icon: an https URL, or a data: URL of one in its folder. */
+  icon: string | null;
+  /** Its folder. */
   dir: string;
-  /** Its compose project's name: compose.yaml's `name`, or the folder's, as Docker Compose makes it. */
-  project: string;
+  /** A folder of the user's own, run in place: removing the server leaves it. */
+  local: boolean;
+  /** The store it came from, or null for a folder of the user's own. */
+  source: ServerSource | null;
   state: ServerState;
   /** What Din is doing to it, beyond starting and stopping it. */
-  busy: 'updating' | 'removing' | 'renaming' | null;
+  busy: 'installing' | 'updating' | 'removing' | null;
   containers: ServerContainer[];
-  /** The services compose.yaml has, whether or not they're running. */
+  /** Its compose file's services, whether or not they're running. */
   services: string[];
-  ports: ServerPort[];
-  network: ServerNetwork;
+  /** The port it's opened at on this computer: its app's, or one Din picked when that was taken. */
+  port: number | null;
+  /** Where to open it: http://localhost:<port>/<its path>. */
+  url: string | null;
+  /** Whether its port answers HTTP, asked while it runs. */
+  web: boolean | null;
+  /** What to sign in to it with, where its app says: a default, or its own password Din derived for it. */
+  credentials: { username: string | null; password: string | null } | null;
+  /** The apps it needs installed. */
+  dependencies: string[];
   /** Whether it starts with the computer (its unit is enabled). */
   autostart: boolean;
   /**
-   * What compose.yaml asks for that a server doesn't get without the user's
-   * say-so (a privileged container, a folder outside its own, the host's
-   * network), each in a sentence. It doesn't start while any is unapproved.
+   * What its compose file asks for that a server doesn't get without the
+   * user's say-so (a privileged container, a folder outside its own, the
+   * host's network), each in a sentence. It doesn't start while any is
+   * unapproved.
    */
   risks: string[];
   /** Whether the user has allowed what `risks` lists, as it is now. */
   approved: boolean;
-  /** Why it couldn't start, or why its compose file can't be read. */
+  /** Why it couldn't start, or why its files can't be read. */
   error: string | null;
+}
+
+/** An app store: a git repository in Umbrel's format. */
+export interface StoreInfo {
+  /** Its address: https://…, or nostr://… for one on Nostr. */
+  url: string;
+  /** From its umbrel-app-store.yml; null until it's fetched. */
+  id: string | null;
+  name: string;
+  /** Umbrel's own, which can't be removed. */
+  official: boolean;
+  apps: number;
+  commit: string | null;
+  /** When its clone was last brought up to date. */
+  fetchedAt: number | null;
+  fetching: boolean;
+  error: string | null;
+}
+
+/** An app in a store. */
+export interface CatalogApp {
+  /** Its store's address. */
+  store: string;
+  storeId: string;
+  storeName: string;
+  id: string;
+  name: string;
+  tagline: string | null;
+  description: string | null;
+  category: string | null;
+  version: string | null;
+  icon: string | null;
+  /** Its screenshots. */
+  gallery: string[];
+  developer: string | null;
+  website: string | null;
+  repo: string | null;
+  support: string | null;
+  port: number | null;
+  releaseNotes: string | null;
+  /** The apps it needs installed first. */
+  dependencies: string[];
+  installSize: number | null;
+  defaultUsername: string | null;
+  defaultPassword: string | null;
+  /** Whether it can be installed more than once. */
+  copies: boolean;
+  /** The servers installed from it. */
+  installed: string[];
+}
+
+export interface ServersCatalog {
+  stores: StoreInfo[];
+  apps: CatalogApp[];
 }
 
 export interface ServersStatus {
@@ -110,7 +192,7 @@ export interface ServersStatus {
   optionalFeature: boolean;
   /** Podman is there but doesn't work, in its words. */
   problem: string | null;
-  /** ~/Servers. */
+  /** Where servers' folders are (~/.local/share/din/servers/app-data). */
   dir: string;
   /** Whether servers go on running while nobody's signed in (systemd's lingering). */
   linger: boolean;
@@ -127,25 +209,35 @@ export interface ServerStats {
   pids: number;
 }
 
-/** A new server, by its folder's name: a compose file as it is, or one image Din writes one for. */
-export type NewServer =
-  | { name: string; compose: string; autostart?: boolean }
-  | {
-      name: string;
-      image: string;
-      /** The port it serves on inside the container, published on a free port here. */
-      port?: number;
-      /** Folders in the container kept in the server's data/ folder: `/config`. */
-      volumes?: string[];
-      environment?: Record<string, string>;
-      autostart?: boolean;
-    };
+export interface InstallRequest {
+  /** The store's address. */
+  store: string;
+  /** The app's id in it. */
+  app: string;
+  /** Install another copy of an app that's installed already. */
+  copy?: boolean;
+  /** A name of its own, rather than the app's. */
+  name?: string;
+  /** Start it with the computer (the default). */
+  autostart?: boolean;
+}
 
-/** What can be changed of a server: its name (its folder's, so a rename), starting with the computer, and its network. */
+/** A folder of the user's own to run as a server, where it is: an Umbrel app, with umbrel-app.yml beside its docker-compose.yml. */
+export interface AddFolderRequest {
+  path: string;
+  name?: string;
+  autostart?: boolean;
+}
+
+/** What can be changed of a server: its name, and whether it starts with the computer. */
 export interface ServerPatch {
   name?: string;
   autostart?: boolean;
-  network?: ServerNetwork;
+}
+
+export interface ServerUpdateOptions {
+  /** Replace files changed since it was installed with the store's. */
+  replaceChanges?: boolean;
 }
 
 export interface ServerLogOptions {
@@ -158,29 +250,33 @@ export interface ServerLogOptions {
 export interface ServersBridge {
   status(): Promise<ServersStatus>;
   list(): Promise<ServerInfo[]>;
-  /** Makes its folder and starts it, unless its compose file needs approving. */
-  create(server: NewServer): Promise<ServerInfo>;
+  /** The stores' apps. Stale stores are fetched in the background (`onCatalogChanged`), or now with `refresh`. */
+  catalog(refresh?: boolean): Promise<ServersCatalog>;
+  stores(): Promise<StoreInfo[]>;
+  /** Add a store by its address, fetching it; refused if it isn't one. */
+  addStore(url: string): Promise<StoreInfo[]>;
+  removeStore(url: string): Promise<StoreInfo[]>;
+  /** Install an app from a store: its folder copied, then brought up unless what it asks for needs approving. */
+  install(request: InstallRequest): Promise<ServerInfo>;
+  /** Run a folder of the user's own as a server, where it is. */
+  addFolder(request: AddFolderRequest): Promise<ServerInfo>;
   /** Bring it up, writing its unit; resolves once systemd has it starting. */
   start(id: string): Promise<ServerInfo>;
   stop(id: string): Promise<ServerInfo>;
   restart(id: string): Promise<ServerInfo>;
-  /** Pull its images again, rebuild what it builds, and recreate what changed. */
-  update(id: string): Promise<ServerInfo>;
-  /** Rename it (its folder), start it with the computer or not, or change who can reach it; resolves with it as it is after. */
+  /** The store's new version of it, or, for one that's not linked to a store or is current, its images pulled again. */
+  update(id: string, options?: ServerUpdateOptions): Promise<ServerInfo>;
+  /** Unlink it from its store: it's updated only by hand from then on. */
+  detach(id: string): Promise<ServerInfo>;
   configure(id: string, patch: ServerPatch): Promise<ServerInfo>;
   /** Allow what its compose file asks for (`risks`), as it asks for it now. */
   approve(id: string): Promise<ServerInfo>;
-  /** Its compose file's text. */
-  compose(id: string): Promise<string>;
-  /** Replace its compose file (checked first); a running server is brought up again with it. */
-  saveCompose(id: string, text: string): Promise<ServerInfo>;
-  /** Make a random secret in its .env under that name, unless it has one; resolves with whether it made one. */
-  secret(id: string, name: string): Promise<boolean>;
   logs(id: string, options?: ServerLogOptions): Promise<string>;
   stats(id: string): Promise<ServerStats[]>;
-  /** Take its containers and volumes down and move its folder to the Trash. */
+  /** Take its containers down and its folder to the Trash; a folder of the user's own stays. */
   remove(id: string): Promise<void>;
   onChanged(callback: (servers: ServerInfo[]) => void): () => void;
+  onCatalogChanged(callback: () => void): () => void;
 }
 
 declare global {
@@ -213,39 +309,15 @@ export const SERVER_STATE_LABELS: Record<ServerState, string> = {
 
 /** What a server's state says in a line, with what Din is doing to it. */
 export function serverStateLabel(server: Pick<ServerInfo, 'state' | 'busy' | 'risks' | 'approved'>): string {
+  if (server.busy === 'installing') return 'Installing…';
   if (server.busy === 'updating') return 'Updating…';
   if (server.busy === 'removing') return 'Removing…';
-  if (server.busy === 'renaming') return 'Renaming…';
   if (server.state === 'stopped' && server.risks.length && !server.approved) return 'Needs your approval';
   return SERVER_STATE_LABELS[server.state];
 }
 
-/** The port to open a server at: the first that answers HTTP. */
-export function webPort(server: Pick<ServerInfo, 'ports'>): ServerPort | null {
-  return server.ports.find((p) => p.web && p.url) ?? null;
-}
-
-/** Why a folder name can't be a server's, or null if it can. */
-export function serverNameProblem(name: string): string | null {
-  const trimmed = name.trim();
-  if (!trimmed) return 'A server needs a name.';
-  if (trimmed.length > 64) return 'A name is at most 64 characters.';
-  if (trimmed.includes('/')) return 'A name can’t have a slash in it.';
-  if (trimmed.startsWith('.')) return 'A name can’t start with a dot.';
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return 'A name can’t have control characters.';
-  if (!composeProjectName(trimmed)) return 'A name needs a letter or a digit in it.';
-  return null;
-}
-
-/**
- * The compose project name Docker Compose makes of a folder's name:
- * lowercased, with everything but letters, digits, `-` and `_` dropped, and
- * no `-` or `_` to start (compose-go's NormalizeProjectName).
- */
-export function composeProjectName(folder: string): string {
-  return folder
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '')
-    .replace(/^[-_]+/, '');
+/** Where it came from, in a few words: its store, or the folder it's run from. */
+export function serverOrigin(server: Pick<ServerInfo, 'source' | 'local'>): string {
+  if (server.source) return server.source.detached ? `From ${server.source.storeName}, detached` : `From ${server.source.storeName}`;
+  return server.local ? 'From a folder of yours' : 'Made on this computer';
 }

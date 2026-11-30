@@ -1,13 +1,22 @@
-import { getFsBridge } from '@/lib/fs';
-import { getServersBridge, serverStateLabel, webPort, type ServerInfo, type ServerPort, type ServersBridge, type ServerStats } from '@/lib/servers';
+import {
+  getServersBridge,
+  serverOrigin,
+  serverStateLabel,
+  type CatalogApp,
+  type ServerInfo,
+  type ServersBridge,
+  type ServerStats,
+  type StoreInfo,
+} from '@/lib/servers';
 import { resolvePath } from './parse';
 import { CommandError, type Area, type Param } from './types';
 import { call, command, need, pick } from './util';
 
 /**
- * `din servers`: Servers (electron/servers.mts), compose projects in folders
- * of ~/Servers that rootless Podman runs under the user's systemd, as the
- * Servers app shows and changes them: the same bridge, the same checks.
+ * `din servers`: Servers (electron/servers.mts), Umbrel apps run by rootless
+ * Podman under the user's systemd, from app stores or folders of the user's
+ * own, as the Servers app shows and changes them: the same bridge, the same
+ * checks.
  */
 
 const servers = () => need(getServersBridge(), 'Servers');
@@ -29,38 +38,79 @@ async function ready(): Promise<ServersBridge> {
 
 async function target(bridge: ServersBridge, query: string): Promise<ServerInfo> {
   const list = await call(bridge.list());
-  return pick(list, query, (s) => [s.id, s.project], 'server');
+  return pick(list, query, (s) => [s.id, s.name, s.app], 'server');
 }
 
-const SERVER: Param = { name: 'server', type: 'string', positional: true, help: 'Its name: its folder’s in ~/Servers' };
-
-function portLine(p: ServerPort): string {
-  const where = p.url ?? `published by Podman when it runs`;
-  const kind = p.web === true ? 'web page' : p.web === false ? 'not a web page' : p.protocol;
-  return `${p.service}:${p.containerPort}\t${where}${p.lanUrl ? `, and ${p.lanUrl} on the network` : ''}\t(${kind})`;
-}
+const SERVER: Param = { name: 'server', type: 'string', positional: true, help: 'Its id (din servers list), or its name' };
 
 function summary(s: ServerInfo): string {
-  const shown = webPort(s) ?? s.ports.find((p) => p.url) ?? null;
-  return [s.id, serverStateLabel(s), shown?.url ?? ''].filter(Boolean).join('\t');
+  const update = s.source?.updateAvailable ? `update to ${s.source.latest}` : '';
+  return [s.id, s.name, serverStateLabel(s), s.url ?? '', update].filter(Boolean).join('\t');
 }
 
 function describe(s: ServerInfo): string {
+  const src = s.source;
   const lines = [
-    s.id,
+    `${s.name} (${s.id})${s.version ? `, version ${s.version}` : ''}`,
+    s.tagline ?? '',
     serverStateLabel(s),
     s.error ? `Error: ${s.error}` : '',
+    s.url ? `Open at: ${s.url}${s.web === false ? ' (not answering yet)' : ''}` : 'It has no web page',
+    s.credentials ? `Sign in with: ${[s.credentials.username, s.credentials.password].filter(Boolean).join(' / ')}` : '',
+    serverOrigin(s) + (src ? `: ${src.app}, ${src.store}` : ''),
+    src?.updateAvailable ? `Update available: ${src.version ?? '?'} → ${src.latest}${src.modified ? ' (its files were changed since; updating replaces them)' : ''}` : '',
+    src && !src.detached && !src.updateAvailable && src.latest === null ? 'Its store no longer has it' : '',
+    src?.modified && !src.updateAvailable ? 'Its files were changed since it was installed' : '',
     `Folder: ${s.dir}`,
-    `Compose project: ${s.project}`,
-    s.ports.length ? `Ports:\n${s.ports.map((p) => `  ${portLine(p)}`).join('\n')}` : 'Ports: none (its compose file publishes none)',
+    s.dependencies.length ? `Needs: ${s.dependencies.join(', ')}` : '',
     `Starts with the computer: ${s.autostart ? 'yes' : 'no'}`,
-    `Reachable: ${s.network === 'lan' ? 'from other devices on the network too' : 'from this computer only'}`,
+    'Reachable: from this computer only',
     s.risks.length ? `${s.approved ? 'Approved' : 'Needs approval (din servers approve)'}:\n${s.risks.map((r) => `  ${r}`).join('\n')}` : '',
     s.containers.length
       ? `Containers:\n${s.containers.map((c) => `  ${c.service}\t${c.name}\t${c.status}\t${c.image}`).join('\n')}`
-      : `Services: ${s.services.join(', ') || 'none'}`,
+      : s.services.length
+        ? `Services: ${s.services.join(', ')}`
+        : '',
   ];
   return lines.filter(Boolean).join('\n');
+}
+
+function appLine(a: CatalogApp): string {
+  return [`${a.storeId}/${a.id}`, a.name, a.tagline ?? '', a.installed.length ? `installed: ${a.installed.join(', ')}` : ''].filter(Boolean).join('\t');
+}
+
+function describeApp(a: CatalogApp): string {
+  return [
+    `${a.name} (${a.id})${a.version ? `, version ${a.version}` : ''}`,
+    a.tagline ?? '',
+    `From ${a.storeName} (${a.store})`,
+    a.category ? `Category: ${a.category}` : '',
+    a.developer ? `By ${a.developer}` : '',
+    a.website ? `Website: ${a.website}` : '',
+    a.dependencies.length ? `Needs: ${a.dependencies.join(', ')}` : '',
+    a.installed.length ? `Installed as: ${a.installed.join(', ')}${a.copies ? ' (it can be installed again: --copy)' : ''}` : '',
+    a.copies ? '' : 'Only one copy of it can run on a computer',
+    a.defaultUsername || a.defaultPassword ? `Signs in with: ${[a.defaultUsername, a.defaultPassword].filter(Boolean).join(' / ')}` : '',
+    a.description ? `\n${a.description}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function storeLine(s: StoreInfo): string {
+  const state = s.error ?? (s.fetching ? 'fetching…' : s.fetchedAt ? `${s.apps} apps` : 'not fetched yet');
+  return [s.id ?? '?', s.name, s.url, state].join('\t');
+}
+
+/** An app in the stores: `store-id/app-id`, or an app's id or name. */
+function findApp(apps: CatalogApp[], query: string): CatalogApp {
+  const slash = query.indexOf('/');
+  if (slash > 0 && !query.includes('://')) {
+    const [storeId, id] = [query.slice(0, slash), query.slice(slash + 1)];
+    const found = apps.find((a) => a.storeId === storeId && a.id === id);
+    if (found) return found;
+  }
+  return pick(apps, query, (a) => [a.id, a.name], 'app');
 }
 
 function formatBytes(bytes: number): string {
@@ -80,12 +130,18 @@ function parseOnOff(value: string, key: string): boolean {
   throw new CommandError(`${key} is on or off`, 'usage');
 }
 
-const SET_KEYS = ['name', 'autostart', 'network'] as const;
+function started(s: ServerInfo, verb: string): string {
+  if (s.risks.length && !s.approved) return `${verb} ${s.name} as ${s.id}. It needs your approval to start:\n${s.risks.map((r) => `  ${r}`).join('\n')}\n(din servers approve ${s.id})`;
+  if (s.error) return `${verb} ${s.name} as ${s.id}, but: ${s.error}`;
+  return `${verb} ${s.name} as ${s.id}; it’s being brought up (din servers show ${s.id})${s.url ? `, then it’s at ${s.url}` : ''}`;
+}
+
+const SET_KEYS = ['name', 'autostart'] as const;
 type SetKey = (typeof SET_KEYS)[number];
 
 export const serversArea: Area = {
   name: 'servers',
-  summary: 'Servers: services that keep running on this computer, each a folder in ~/Servers with a compose file, run by rootless Podman',
+  summary: 'Servers: Umbrel apps that keep running on this computer, installed from app stores (Umbrel’s, and any added) or run from a folder of your own, by rootless Podman',
   commands: [
     command('servers', 'status', 'Whether servers can run here, where they’re kept, and whether they run with nobody signed in', [], async () => {
       const status = await call(servers().status());
@@ -97,66 +153,79 @@ export const serversArea: Area = {
       ];
       return { data: status, text: lines.join('\n') };
     }),
-    command('servers', 'list', 'The servers: name, what each is doing, and where to open it', [], async () => {
+    command('servers', 'list', 'The servers: id, name, what each is doing, where to open it, and updates waiting', [], async () => {
       const list = await call((await ready()).list());
       return { data: list, text: list.length ? list.map(summary).join('\n') : 'No servers' };
     }),
-    command('servers', 'show', 'Everything about a server: its state, ports, containers and what it needed approving', [SERVER], async (args) => {
+    command('servers', 'show', 'Everything about a server: its state, where to open it, its sign-in, where it came from, its containers and what it needed approving', [SERVER], async (args) => {
       const s = await target(await ready(), args.string('server'));
       return { data: s, text: describe(s) };
     }),
-    command('servers', 'create', 'Make a server and start it: from one image (--image), or a compose file (--compose). A folder in ~/Servers with a compose.yaml is one already (din servers start)', [
-      { name: 'name', type: 'string', positional: true, help: 'Its name, which is its folder’s, like “Jellyfin”' },
-      { name: 'image', type: 'string', optional: true, help: 'An image to run, like docker.io/jellyfin/jellyfin:latest' },
-      { name: 'port', type: 'integer', optional: true, min: 1, max: 65535, help: 'With --image: the port it serves on inside its container, published on a free port here' },
-      { name: 'keep', type: 'string', optional: true, help: 'With --image: folders in the container kept in its data/ folder, by commas: /config,/cache' },
-      { name: 'compose', type: 'path', optional: true, help: 'A compose file to copy in as its compose.yaml (paths in it are from its new folder)' },
+    command('servers', 'search', 'Search the app stores’ apps, by name, tagline, category and description (all of them without a query)', [
+      { name: 'query', type: 'string', positional: true, optional: true, help: 'What to look for, like “photos” or “bitcoin”' },
+      { name: 'refresh', type: 'boolean', optional: true, help: 'Fetch the stores first' },
+    ], async (args) => {
+      const { apps } = await call((await ready()).catalog(args.optBool('refresh') ?? false));
+      const q = args.optString('query')?.toLowerCase();
+      const found = q ? apps.filter((a) => [a.id, a.name, a.tagline, a.category, a.description].some((f) => f?.toLowerCase().includes(q))) : apps;
+      return { data: found, text: found.length ? found.map(appLine).join('\n') : 'No apps match' };
+    }),
+    command('servers', 'app', 'An app in the stores: what it is, where it’s from, what it needs, and whether it’s installed', [
+      { name: 'app', type: 'string', positional: true, help: 'store-id/app-id, or its id or name' },
+    ], async (args) => {
+      const { apps } = await call((await ready()).catalog());
+      const a = findApp(apps, args.string('app'));
+      return { data: a, text: describeApp(a) };
+    }),
+    command('servers', 'install', 'Install an app from a store as a server and bring it up (unless what it asks for needs approving)', [
+      { name: 'app', type: 'string', positional: true, help: 'store-id/app-id, or its id or name (din servers search)' },
+      { name: 'copy', type: 'boolean', optional: true, help: 'Install another copy of an app that’s installed already' },
+      { name: 'name', type: 'string', optional: true, help: 'A name of its own' },
+      { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
+    ], async (args) => {
+      const bridge = await ready();
+      const { apps } = await call(bridge.catalog());
+      const a = findApp(apps, args.string('app'));
+      const s = await call(bridge.install({ store: a.store, app: a.id, copy: args.optBool('copy'), name: args.optString('name'), autostart: args.optBool('autostart') }));
+      return { data: s, text: started(s, 'Installed') };
+    }),
+    command('servers', 'add', 'Run a folder of your own as a server, where it is: an Umbrel app, with umbrel-app.yml beside its docker-compose.yml', [
+      { name: 'folder', type: 'path', positional: true, help: 'The app’s folder' },
+      { name: 'name', type: 'string', optional: true, help: 'A name of its own, rather than its manifest’s' },
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
     ], async (args, ctx) => {
+      const s = await call((await ready()).addFolder({ path: resolvePath(args.string('folder'), ctx.cwd), name: args.optString('name'), autostart: args.optBool('autostart') }));
+      return { data: s, text: started(s, 'Added') };
+    }),
+    command('servers', 'update', 'Update a server: to its store’s new version (its files replaced, never data/), or, for one that’s current or not from a store, its images pulled again', [
+      SERVER,
+      { name: 'replace-changes', type: 'boolean', optional: true, help: 'Replace its files with the store’s even if they were changed since it was installed' },
+    ], async (args) => {
       const bridge = await ready();
-      const name = args.string('name');
-      const image = args.optString('image');
-      const composePath = args.optString('compose');
-      if (!!image === !!composePath) throw new CommandError('Give it an --image or a --compose file', 'usage');
-      const autostart = args.optBool('autostart');
-      let created: ServerInfo;
-      if (image) {
-        const keep = args.optString('keep')?.split(',').map((v) => v.trim()).filter(Boolean);
-        created = await call(bridge.create({ name, image, port: args.optNumber('port'), volumes: keep, autostart }));
-      } else {
-        const file = resolvePath(composePath!, ctx.cwd);
-        const read = await call(need(getFsBridge(), 'Reading files').readFile(file, 256 * 1024));
-        if (read.truncated) throw new CommandError('That compose file is too big');
-        created = await call(bridge.create({ name, compose: new TextDecoder().decode(read.data), autostart }));
-      }
-      const needs = created.risks.length && !created.approved;
-      const at = created.ports.find((p) => p.url)?.url;
-      return {
-        data: created,
-        text: needs
-          ? `Made ${created.id} in ${created.dir}. It needs your approval to start:\n${created.risks.map((r) => `  ${r}`).join('\n')}\n(din servers approve ${JSON.stringify(created.id)})`
-          : `Made ${created.id} in ${created.dir}, starting${at ? `: ${at}` : ''}`,
-      };
+      const s = await target(bridge, args.string('server'));
+      const next = await call(bridge.update(s.id, { replaceChanges: args.optBool('replace-changes') }));
+      const to = s.source?.updateAvailable ? ` to ${s.source.latest}` : '';
+      return { data: next, text: `Updating ${next.name}${to} (din servers show ${next.id} says when it’s done)` };
+    }),
+    command('servers', 'detach', 'Unlink a server from its store, so only you change it: it gets no more updates from there', [SERVER], async (args) => {
+      const bridge = await ready();
+      const s = await call(bridge.detach((await target(bridge, args.string('server'))).id));
+      return { data: s, text: `${s.name} is detached from ${s.source?.storeName ?? 'its store'}` };
     }),
     command('servers', 'start', 'Bring a server up (it starts with the computer unless that’s off)', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.start((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Starting ${s.id}` };
+      return { data: s, text: `Starting ${s.name}` };
     }),
     command('servers', 'stop', 'Take a server down (it still starts with the computer unless that’s off)', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.stop((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Stopping ${s.id}` };
+      return { data: s, text: `Stopping ${s.name}` };
     }),
-    command('servers', 'restart', 'Take a server down and bring it up again', [SERVER], async (args) => {
+    command('servers', 'restart', 'Take a server down and bring it up again, its environment and compose file written again', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.restart((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Restarting ${s.id}` };
-    }),
-    command('servers', 'update', 'Pull a server’s images again, rebuild what it builds, and recreate what changed', [SERVER], async (args) => {
-      const bridge = await ready();
-      const s = await call(bridge.update((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Updating ${s.id} (din servers show says when it’s done)` };
+      return { data: s, text: `Restarting ${s.name}` };
     }),
     command('servers', 'logs', 'What a server’s containers have said, the newest last', [
       SERVER,
@@ -176,85 +245,72 @@ export const serversArea: Area = {
     command('servers', 'approve', 'Allow what a server’s compose file asks for that servers don’t get unasked: privileges, the host’s network, folders outside its own (asks on screen first)', [SERVER], async (args, ctx) => {
       const bridge = await ready();
       const s = await target(bridge, args.string('server'));
-      if (!s.risks.length) return { data: s, text: `${s.id} doesn’t need approving` };
-      if (s.approved) return { data: s, text: `${s.id} is approved as it is` };
+      if (!s.risks.length) return { data: s, text: `${s.name} doesn’t need approving` };
+      if (s.approved) return { data: s, text: `${s.name} is approved as it is` };
       const ok = await ctx.confirm({
-        title: `Let “${s.id}” run with more access?`,
+        title: `Let “${s.name}” run with more access?`,
         description: `A command asked to allow what its compose file asks for. ${s.risks.join('. ')}. It can then reach more of this computer than a server does by itself.`,
         action: 'Allow',
       });
       if (!ok) throw new CommandError('You didn’t allow it');
       const next = await call(bridge.approve(s.id));
-      return { data: next, text: `Approved ${next.id} (din servers start ${JSON.stringify(next.id)})` };
+      return { data: next, text: `Approved ${next.name} (din servers start ${next.id})` };
     }),
-    command('servers', 'set', 'Change a server: its name (renames its folder), whether it starts with the computer, or the network (lan lets other devices reach its ports, asks on screen first)', [
+    command('servers', 'set', 'Change a server: its name, or whether it starts with the computer', [
       SERVER,
       { name: 'key', type: 'string', positional: true, choices: SET_KEYS, help: 'What to change' },
-      { name: 'value', type: 'string', positional: true, help: 'Its value: a name, on/off, or local/lan' },
-    ], async (args, ctx) => {
+      { name: 'value', type: 'string', positional: true, help: 'Its value: a name (empty for its app’s), or on/off' },
+    ], async (args) => {
       const bridge = await ready();
       const s = await target(bridge, args.string('server'));
       const key = args.string('key') as SetKey;
       const value = args.string('value');
-      let patch: Parameters<ServersBridge['configure']>[1];
-      switch (key) {
-        case 'name':
-          patch = { name: value };
-          break;
-        case 'autostart':
-          patch = { autostart: parseOnOff(value, key) };
-          break;
-        case 'network': {
-          if (value !== 'local' && value !== 'lan') throw new CommandError('The network is local (this computer) or lan (other devices too)', 'usage');
-          if (value === 'lan' && s.network !== 'lan') {
-            const ok = await ctx.confirm({
-              title: `Let other devices reach “${s.id}”?`,
-              description: 'The ports its compose file publishes are opened to your network, and let through the firewall. Anything on the network can then reach them, and so can the internet if this computer is reachable from it.',
-              action: 'Allow',
-            });
-            if (!ok) throw new CommandError('You didn’t allow it');
-          }
-          patch = { network: value };
-          break;
-        }
-      }
-      const next = await call(bridge.configure(s.id, patch));
+      const next = await call(bridge.configure(s.id, key === 'name' ? { name: value } : { autostart: parseOnOff(value, key) }));
       return { data: next, text: describe(next) };
     }),
-    command('servers', 'secret', 'Put a random secret in a server’s .env under a name (unless it has one), for its compose file to use as ${NAME}', [
-      SERVER,
-      { name: 'name', type: 'string', positional: true, help: 'The variable’s name, like DB_PASSWORD' },
-    ], async (args) => {
-      const bridge = await ready();
-      const s = await target(bridge, args.string('server'));
-      const name = args.string('name');
-      const made = await call(bridge.secret(s.id, name));
-      return { data: { made }, text: made ? `${name} is in ${s.dir}/.env` : `${s.id} has ${name} already` };
-    }),
-    command('servers', 'open', 'Open a server in the browser: the first of its ports that’s a web page, or the one given', [
-      SERVER,
-      { name: 'port', type: 'integer', optional: true, min: 1, max: 65535, help: 'Its port here, or in its container' },
-    ], async (args, ctx) => {
+    command('servers', 'open', 'Open a server’s page in the browser', [SERVER], async (args, ctx) => {
       const s = await target(await ready(), args.string('server'));
-      const asked = args.optNumber('port');
-      const port = asked ? s.ports.find((p) => p.hostPort === asked || p.containerPort === asked) : webPort(s);
-      if (!port?.url) throw new CommandError(asked ? `${s.id} has no port ${asked} running` : `${s.id} has nothing running that answers as a web page`);
-      if (port.web === false) return { data: { url: port.url }, text: `That isn’t a web page: connect to ${port.url}` };
-      ctx.openUrl(port.url);
-      return { data: { url: port.url }, text: `Opened ${port.url}` };
+      if (!s.url) throw new CommandError(`${s.name} has no web page`);
+      ctx.openUrl(s.url);
+      return { data: { url: s.url }, text: `Opened ${s.url}` };
     }),
-    command('servers', 'remove', 'Take a server’s containers and volumes down for good and move its folder to the Trash (asks on screen first)', [SERVER], async (args, ctx) => {
+    command('servers', 'remove', 'Remove a server: its containers go, and its folder to the Trash (a folder of your own stays where it is; asks on screen first)', [SERVER], async (args, ctx) => {
       const bridge = await ready();
       const s = await target(bridge, args.string('server'));
       const ok = await ctx.confirm({
-        title: `Remove “${s.id}”?`,
-        description: 'A command asked to remove this server. Its containers and their volumes are deleted, and its folder, with what it keeps in data/, goes to the Trash.',
+        title: `Remove “${s.name}”?`,
+        description: s.local
+          ? `A command asked to remove this server. Its containers are deleted; its folder, ${s.dir}, stays where it is.`
+          : 'A command asked to remove this server. Its containers and their volumes are deleted, and its folder, with what it keeps in data/, goes to the Trash.',
         action: 'Remove',
         destructive: true,
       });
       if (!ok) throw new CommandError('You didn’t allow it');
       await call(bridge.remove(s.id));
-      return { data: { removed: s.id }, text: `Removed ${s.id}; its folder is in the Trash` };
+      return { data: { removed: s.id }, text: s.local ? `Removed ${s.name}; its folder is where it was` : `Removed ${s.name}; its folder is in the Trash` };
+    }),
+    command('servers', 'stores', 'The app stores servers are installed from: Umbrel’s own, and any added', [], async () => {
+      const list = await call(servers().stores());
+      return { data: list, text: list.map(storeLine).join('\n') };
+    }),
+    command('servers', 'add-store', 'Add an app store: a git repository in Umbrel’s format (with umbrel-app-store.yml), by its https:// or nostr:// address', [
+      { name: 'url', type: 'string', positional: true, help: 'Its address, like https://github.com/owner/repo.git or nostr://npub…/relay/repo' },
+    ], async (args) => {
+      const list = await call((await ready()).addStore(args.string('url')));
+      const added = list[list.length - 1];
+      return { data: list, text: `Added ${added.name} (${added.apps} apps)` };
+    }),
+    command('servers', 'remove-store', 'Remove an app store (servers installed from it stay, and get no more updates)', [
+      { name: 'store', type: 'string', positional: true, help: 'Its id, name or address (din servers stores)' },
+    ], async (args) => {
+      const bridge = await ready();
+      const store = pick(await call(bridge.stores()), args.string('store'), (s) => [s.url, s.id, s.name], 'store');
+      await call(bridge.removeStore(store.url));
+      return { data: { removed: store.url }, text: `Removed ${store.name}` };
+    }),
+    command('servers', 'refresh', 'Fetch the app stores again now, for new apps and updates', [], async () => {
+      const { stores, apps } = await call((await ready()).catalog(true));
+      return { data: stores, text: `${apps.length} apps\n${stores.map(storeLine).join('\n')}` };
     }),
   ],
 };

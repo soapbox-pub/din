@@ -369,11 +369,11 @@ export const APPS: readonly AppDefinition[] = [
   // Virtual machines in ~/VMs, run with QEMU and KVM by electron/vms.mts,
   // with their screens in the window.
   dinApp('virtual-machines'),
-  // Services that keep running on this computer, each a compose project in
-  // ~/Servers run by rootless Podman under the user's systemd
-  // (electron/servers.mts), so they go on with the window and Din closed and
-  // start with the computer. Launch params `{ window: 'new' | 'compose' |
-  // 'settings', server }` open its form windows.
+  // Services that keep running on this computer: Umbrel apps from app
+  // stores or the user's folders, run by rootless Podman under the user's
+  // systemd (electron/servers.mts), so they go on with the window and Din
+  // closed and start with the computer. Launch param `{ window: 'stores' }`
+  // opens its App Stores window.
   dinApp('servers'),
   // Disk images (and DinOS, built from the commit running) written to USB
   // drives and memory cards by electron/usb-flasher.mts. One window; the

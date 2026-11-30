@@ -915,51 +915,86 @@ optional feature.
 ### Servers
 
 The Servers app (`src/apps/servers/`, `din servers`) runs services that keep
-going on this computer, a media server, a photo library, a relay, a game
-server, so a Din computer left on is a server too. A server is a folder of
-`~/Servers` with a compose file in it, and nothing of Din's: a plain
-[Compose](https://compose-spec.io) project, its `compose.yaml` (one
-container or several, from images or built from a `Containerfile` beside
-it), `.env` for its secrets, and what its containers keep (`data/`, by
-convention). The folder's name is the server's name, spaces and capitals
-and all, and its compose project is named from it as Docker Compose names
-one (lowercased, letters, digits, `-` and `_`), unless compose.yaml's
-`name` says otherwise, so `docker compose` run in the folder works on the
-same containers, and the folder runs anywhere Compose does. The ports it
-publishes are how it's reached; whether one is a web page is asked of it
-while it runs. A server can be made from one image (Din writes its compose
-file, publishing its port on a free one from 8100), a compose file, or by
-describing it to the Assistant, which writes the folder and starts it (the
-`servers` skill).
+going on this computer, a photo library, a media server, a relay, a Bitcoin
+node, so a Din computer left on is a server too. Servers are
+[Umbrel](https://github.com/getumbrel/umbrel-apps) apps, run as umbrelOS
+runs them, so the apps in Umbrel's store and in community stores run here,
+and a server written here runs on an Umbrel. An app is a folder with
+`umbrel-app.yml` (its name, version, port, icon…) and `docker-compose.yml`,
+and what else it brings: `exports.sh`, `hooks/`, `*.template` files and
+`data/`.
+
+App stores are git repositories in Umbrel's format: Umbrel's own
+(`getumbrel/umbrel-apps`), which is always there, and community stores
+added by address (with an `umbrel-app-store.yml` giving their id, which
+their apps' ids start with), over https or `nostr://` through ngit's
+`git-remote-nostr`. They're shallow clones in
+`~/.local/share/din/servers/app-stores/`, checked again every 15 minutes
+while the app's catalog is looked at; the list is
+`~/.config/din/server-stores.json`.
+
+`~/.local/share/din/servers/` is Umbrel's `$UMBREL_ROOT`, laid out as
+Umbrel lays it out. Installing an app copies its folder from its store's
+clone into `app-data/<id>/` (its `data/` folders made empty), where it runs;
+a folder of the user's own is linked there instead and runs where it is. An
+app can be installed more than once, each copy a server of its own (`<id>-2`,
+`-3`…), unless it takes fixed addresses or the host's network, has
+`exports.sh` (which other apps read by its id), or hooks that name its
+containers. `servers.json` there is Din's record of each: where it came from
+(store, app, version, commit, the files it brought and their hash), its
+name, its port, and what's been approved of it. `db/umbrel-seed/seed` is the
+secret each server's `APP_SEED` and `APP_PASSWORD` are derived from, as
+Umbrel derives them.
+
+A server installed from a store stays linked to it: when the store's version
+of the app differs, it has an update, which copies the store's files over it
+again (never `data/`; the files it had are kept beside its state), pulls its
+images and brings it up again around its `pre-update` and `post-update`
+hooks. One whose files changed since it was installed asks first; detaching
+it from its store keeps them, and it's updated only by hand from then on.
+
+Running one is what Umbrel does, written for Din (Umbrel's code is
+noncommercially licensed, and none of it is here): its environment (the
+variables Umbrel gives every app, then its dependencies' and its own
+`exports.sh`, sourced by bash with `derive_entropy`), its templates filled
+in, and its compose file as Umbrel patches it, written to
+`~/.local/state/din/servers/<id>/`: every container named
+`<id>_<service>_1` on `umbrel_main_network` (10.21.0.0/16, where apps'
+fixed addresses are), images given their registry, and the `app_proxy`
+service taken out, its `APP_HOST:APP_PORT` published at the app's port
+instead. Everything a server publishes is on 127.0.0.1: servers are this
+computer's alone for now, and `DEVICE_DOMAIN_NAME` is `localhost`. A
+container that runs as uid 1000 (Umbrel's user) is the user here (Podman's
+keep-id), so what it writes in the folder is theirs; any other is in
+Podman's rootless mapping, where its root is the user.
 
 They run as the user with rootless Podman, under the user's systemd
 (`electron/servers.mts`, the `servers` permission): docker-compose talks to
 Podman's API on a socket of Din's (`din-podman.socket`, started by systemd
-when something connects), and each server is a unit,
-`din-server-<project>.service`, that brings its project up and takes it
-down; it starts with the computer when the unit is enabled, which is the
-setting. DinOS lingers the user, so the user's systemd runs from boot to
-shutdown and servers go on with Din closed, restarting, or nobody signed in;
-Servers asks `loginctl enable-linger` elsewhere. What's this computer's to
-decide is in Din's state, `~/.local/state/din/servers`, never the server's
-folder: whether other devices may reach it, what's been allowed of its
-compose file, and the firewall ports Din opened for it. Each start writes an
-override there, merged after compose.yaml, that publishes every port on
-127.0.0.1 whatever the file says, or on every address, and through the
-firewall, once the user puts the server on the network. Before a server
-starts, its compose file is read as docker-compose reads it, and what a
-server doesn't get unasked (a privileged container, added capabilities, the
-host's network or processes, devices, a folder outside its own) waits for
-the user's approval, asked again when it changes. That guards against a
-mistake in a compose file, not the user's own account, which can run Podman
-however it likes. Renaming a server renames its folder; one with named
-volumes keeps its project's name by giving it in compose.yaml first. A
-laptop keeps servers running with its lid closed as Settings → Battery &
-Power says (`din power lid`).
+when something connects; the API leaves the containers' port forwarders
+running when it goes idle), and each server is a unit,
+`din-server-<id>.service`, that runs its `pre-start` hook, brings its
+project up, and runs its `post-start` hook, the reverse when it stops, after
+the servers it depends on; it starts with the computer when the unit is
+enabled, which is the setting. DinOS lingers the user, so the user's systemd
+runs from boot to shutdown and servers go on with Din closed, restarting, or
+nobody signed in; Servers asks `loginctl enable-linger` elsewhere. Before a
+server starts, its compose file is read as docker-compose reads it, and what
+a server doesn't get unasked (a privileged container, added capabilities,
+the host's network or processes, devices, a folder outside its own, like
+the user's Downloads that Umbrel's apps reach) waits for the user's
+approval, asked again when it changes. A laptop keeps servers running with
+its lid closed as Settings → Battery & Power says (`din power lid`).
 
-The programs are the Linux containers optional feature's: Podman, and
-docker-compose, which DinOS passes as `DIN_PODMAN` and `DIN_DOCKER_COMPOSE`;
-elsewhere they're found on PATH, or docker-compose as Docker's CLI plugin.
+Not yet: reaching servers from other devices (and Umbrel's login in front of
+them), Tor (apps that need Umbrel's Tor proxy at 10.21.21.11), GPU access,
+and ports under 1024, which rootless Podman can't publish.
+
+The programs are the Linux containers optional feature's: Podman,
+docker-compose and yq (which apps' hooks use), which DinOS passes as
+`DIN_PODMAN`, `DIN_DOCKER_COMPOSE` and `DIN_YQ`; elsewhere they're found on
+PATH, or docker-compose as Docker's CLI plugin. git, bash and jq come with
+the system.
 
 ### Printing
 

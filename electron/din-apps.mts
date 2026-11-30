@@ -80,8 +80,8 @@ const SYSTEM_PERMISSIONS = {
   flasher: /^flasher:(status|inspect|flash|cancel|reset)$/,
   // BitTorrent transfers, by Din's own Transmission (torrents.mts).
   torrents: /^torrents:(status|list|detail|inspect|add|start|stop|verify|reannounce|remove|setFiles|setLocation|setSettings|testPort|reveal|open)$/,
-  // Servers: compose projects in ~/Servers, by rootless Podman (servers.mts).
-  servers: /^servers:(status|list|create|start|stop|restart|update|configure|approve|compose|saveCompose|secret|logs|stats|remove)$/,
+  // Servers: Umbrel apps, from app stores or the user's folders, by rootless Podman (servers.mts).
+  servers: /^servers:(status|list|catalog|stores|addStore|removeStore|install|addFolder|start|stop|restart|update|detach|configure|approve|logs|stats|remove)$/,
   // Installing the optional feature something of the app's needs (Studio's
   // transcripts, Files' archives), as Settings → Optional Features does.
   features: /^features:(state|install)$/,
@@ -110,7 +110,7 @@ const SYSTEM_PUSHES: Record<SystemPermission, RegExp | null> = {
   games: /^games:changed$/,
   flasher: /^flasher:changed$/,
   torrents: /^torrents:changed$/,
-  servers: /^servers:changed$/,
+  servers: /^servers:(changed|catalog)$/,
   capture: /^capture:(state|changed|projectChanged|streamEnded)$/,
   fetch: null,
   features: /^features:changed$/,

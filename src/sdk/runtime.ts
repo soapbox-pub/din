@@ -1529,10 +1529,11 @@ export function installDin(transport: Transport): void {
       if (permissions.has('servers')) {
         await sys.ready('servers');
         const s: Record<string, unknown> = {};
-        for (const m of ['status', 'list', 'create', 'start', 'stop', 'restart', 'update', 'configure', 'approve', 'compose', 'saveCompose', 'secret', 'logs', 'stats', 'remove']) {
+        for (const m of ['status', 'list', 'catalog', 'stores', 'addStore', 'removeStore', 'install', 'addFolder', 'start', 'stop', 'restart', 'update', 'detach', 'configure', 'approve', 'logs', 'stats', 'remove']) {
           s[m] = (...args: unknown[]) => sys.call('servers', `servers:${m}`, args);
         }
         s.onChanged = (cb: (servers: unknown) => void) => sys.on('servers', 'servers:changed', (list) => cb(list));
+        s.onCatalogChanged = (cb: () => void) => sys.on('servers', 'servers:catalog', () => cb());
         system.servers = s as unknown as ServersBridge;
       }
       if (permissions.has('capture')) {

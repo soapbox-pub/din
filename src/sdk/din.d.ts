@@ -1217,11 +1217,11 @@ export type Permission =
    */
   | 'torrents'
   /**
-   * Servers: compose projects in ~/Servers that rootless Podman runs under
-   * the user's systemd, starting with the computer (`din.system.servers`):
-   * making them, starting and stopping them, their logs, and putting their
-   * way in on the network, which lets it through the firewall. Built-in
-   * apps only. Servers.
+   * Servers: Umbrel apps that rootless Podman runs under the user's
+   * systemd, starting with the computer (`din.system.servers`): the app
+   * stores and their apps, installing, updating and detaching them, running
+   * a folder of the user's own, starting and stopping them and their logs.
+   * Built-in apps only. Servers.
    */
   | 'servers'
   /**

@@ -1,7 +1,8 @@
 /**
  * The Servers app's view of din.system.servers: queries over the servers,
  * their logs and what they use, kept current by main's `servers:changed`
- * and a slow poll (containers stop and start behind Din's back).
+ * and a slow poll (containers stop and start behind Din's back), and over
+ * the app stores' catalog, fetched again on `servers:catalog`.
  */
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -59,13 +60,16 @@ export function useServerStats(id: string, enabled: boolean) {
   });
 }
 
-export function useServerCompose(id: string | null) {
+/** The stores' apps, fetched again when main says the stores changed. */
+export function useCatalog() {
   const bridge = useBridge();
+  const queryClient = useQueryClient();
+  useEffect(() => bridge?.onCatalogChanged(() => void queryClient.invalidateQueries({ queryKey: [...KEY, 'catalog'] })), [bridge, queryClient]);
   return useQuery({
-    queryKey: [...KEY, 'compose', id],
-    queryFn: () => bridge!.compose(id!),
-    enabled: !!bridge && !!id,
-    staleTime: Infinity,
+    queryKey: [...KEY, 'catalog'],
+    queryFn: () => bridge!.catalog(),
+    enabled: !!bridge,
+    staleTime: 60_000,
   });
 }
 

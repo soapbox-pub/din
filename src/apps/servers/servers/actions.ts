@@ -1,10 +1,10 @@
 import type { ComponentType } from 'react';
-import { ArrowUpRight, FileCode, FolderOpen, Play, RefreshCw, Pencil, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
-import { webPort, type ServerInfo } from '@/lib/servers';
+import { ArrowUpRight, FolderOpen, Pencil, Play, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, Unlink } from 'lucide-react';
+import type { ServerInfo } from '@/lib/servers';
 import type { MenuItem } from '@/sdk';
 import { isUp, needsApproval } from './bridge';
 
-export type ServerAction = 'open' | 'start' | 'stop' | 'restart' | 'update' | 'approve' | 'compose' | 'rename' | 'showInFiles' | 'remove';
+export type ServerAction = 'open' | 'start' | 'stop' | 'restart' | 'update' | 'approve' | 'detach' | 'rename' | 'showInFiles' | 'remove';
 
 export interface ActionItem {
   id: ServerAction;
@@ -14,26 +14,29 @@ export interface ActionItem {
   destructive?: boolean;
 }
 
+/** What Update does to it: the store's new version, or its images pulled again. */
+export function updateLabel(server: ServerInfo): string {
+  return server.source?.updateAvailable ? `Update to ${server.source.latest}` : 'Pull Images Again';
+}
+
 /** What can be done to a server as it is now, in groups: for its ⋯ menu, its right-click menu and the menu bar. */
 export function serverActions(server: ServerInfo): ActionItem[][] {
   const up = isUp(server);
   const settled = !server.busy && server.state !== 'starting' && server.state !== 'stopping';
   const approval = needsApproval(server);
   return [
-    [
-      { id: 'open', label: 'Open in Browser', icon: ArrowUpRight, enabled: up && !!webPort(server) },
-    ],
+    [{ id: 'open', label: 'Open', icon: ArrowUpRight, enabled: up && !!server.url }],
     [
       up
         ? { id: 'stop', label: 'Stop', icon: Square, enabled: settled || server.state === 'starting' }
         : approval
           ? { id: 'approve', label: 'Review and Allow…', icon: ShieldCheck, enabled: !server.busy }
-          : { id: 'start', label: 'Start', icon: Play, enabled: !server.busy && !server.error?.startsWith('compose') },
+          : { id: 'start', label: 'Start', icon: Play, enabled: !server.busy },
       { id: 'restart', label: 'Restart', icon: RotateCcw, enabled: up && settled && !approval },
-      { id: 'update', label: 'Update', icon: RefreshCw, enabled: settled && !approval },
+      { id: 'update', label: updateLabel(server), icon: RefreshCw, enabled: settled && !approval },
     ],
     [
-      { id: 'compose', label: 'Edit Compose File…', icon: FileCode, enabled: !server.busy },
+      ...(server.source && !server.source.detached ? [{ id: 'detach' as const, label: 'Detach from Store…', icon: Unlink, enabled: !server.busy }] : []),
       { id: 'rename', label: 'Rename…', icon: Pencil, enabled: !server.busy },
       { id: 'showInFiles', label: 'Show in Files', icon: FolderOpen, enabled: true },
     ],

@@ -1,5 +1,6 @@
-import { useCallback, useState } from 'react';
-import { AlertTriangle, ArrowUpRight, Loader2, MoreHorizontal, PanelLeft, Play, Plus, RotateCcw, Server, ShieldAlert, Square } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowUpRight, ChevronLeft, MoreHorizontal, PanelLeft, Play, RotateCcw, Server, ShieldAlert, Square } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,39 +16,37 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
-import { cleanFsError, parentPath } from '@/lib/fs';
-import { cleanServersError, serverNameProblem, serverStateLabel, webPort, type ServerInfo, type ServersBridge, type ServersStatus } from '@/lib/servers';
+import { cleanServersError, type CatalogApp, type ServerInfo, type ServersBridge } from '@/lib/servers';
 import { cn } from '@/lib/utils';
 import type { MenuItem } from '@/sdk';
 import { useDin, useMenuBar, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
-import { ContentPane, EmptyState, PillButton, ToolButton } from '@/shared/appChrome';
-import { flushPane, toolIcon } from '@/shared/appChromeStyles';
+import { ContentPane, EmptyState, SearchField, ToolButton } from '@/shared/appChrome';
+import { titleSearch, toolIcon } from '@/shared/appChromeStyles';
 import { FeatureInstallButton } from '@/shared/FeatureInstall';
-import { bundledIconProps } from '@/shared/iconSizes';
 import { appLink, windowLaunch, type Launch } from '@/shared/launch';
-import { PanelWindow } from '@/shared/panelWindow';
 import { toast } from '@/shared/toast';
 import { serverMenuItems, type ServerAction } from './servers/actions';
 import { ServerActionItems } from './servers/ActionItems';
-import { isUp, needsApproval, useBridge, useServers, useServersStatus } from './servers/bridge';
-import { ComposeWindow } from './servers/ComposeWindow';
-import { NewServerWindow } from './servers/NewServerWindow';
+import { isUp, needsApproval, useBridge, useCatalog, useServers, useServersStatus } from './servers/bridge';
+import { AppPage, Discover } from './servers/Catalog';
+import { appKey } from './servers/categories';
 import { Overview } from './servers/Overview';
-import { Sidebar, StateDot } from './servers/Sidebar';
+import { Sidebar } from './servers/Sidebar';
+import { StoresWindow } from './servers/StoresWindow';
 import { openServerWindow, useServerWindowMessages, type ServerWindow } from './servers/windows';
 
 const SELECTED_KEY = 'servers:selected';
 
 /**
- * Servers: services that keep running on this computer, each a compose
- * project in a folder of ~/Servers, run by rootless Podman under the user's
- * systemd (din.system.servers, the `servers` permission;
+ * Servers: Umbrel apps that keep running on this computer, installed from
+ * app stores (Umbrel's, and community stores added in the App Stores
+ * window) or run from a folder of the user's own, by rootless Podman under
+ * the user's systemd (din.system.servers, the `servers` permission;
  * electron/servers.mts). They go on with this window closed and Din
  * restarting, and start with the computer.
  */
 function windowKind({ params }: Launch): ServerWindow | null {
-  if (params.window === 'compose' && typeof params.server === 'string') return { window: 'compose', server: params.server };
-  if (params.window === 'new') return { window: 'new' };
+  if (params.window === 'stores') return { window: 'stores' };
   return null;
 }
 
@@ -64,7 +63,7 @@ export function Servers() {
   const bridge = useBridge();
   const { data: status } = useServersStatus();
   const [kind] = useState(() => windowKind(windowLaunch()));
-  useWindowTitle(kind?.window === 'new' ? 'New Server' : kind?.window === 'compose' ? 'Compose File' : 'Servers');
+  useWindowTitle(kind?.window === 'stores' ? 'App Stores' : 'Servers');
 
   let body: React.ReactNode;
   if (!bridge) {
@@ -93,10 +92,10 @@ export function Servers() {
         <span className="whitespace-pre-wrap break-words">{status.problem ?? `This computer is missing ${status.missing.join(' and ')}.`}</span>
       </EmptyState>
     );
-  } else if (kind) {
-    return <FormWindowFor kind={kind} status={status} />;
+  } else if (kind?.window === 'stores') {
+    return <StoresWindow />;
   } else {
-    return <Main bridge={bridge} status={status} />;
+    return <Main bridge={bridge} />;
   }
   return (
     <div className="flex h-full w-full flex-col text-foreground">
@@ -108,42 +107,47 @@ export function Servers() {
   );
 }
 
-/** A window Servers opened beside its own: a new server, or a compose file. */
-function FormWindowFor({ kind, status }: { kind: ServerWindow; status: ServersStatus }) {
-  const { data: servers, isLoading } = useServers();
-  if (kind.window === 'new') return <NewServerWindow status={status} />;
-  const server = servers?.find((s) => s.id === kind.server);
-  if (server) return <ComposeWindow key={server.id} server={server} />;
-  return (
-    <PanelWindow title="Compose File" icon="/icons/apps/servers.png">
-      {isLoading ? <Skeleton className="h-24 w-full rounded-xl" /> : <p className="p-8 text-center text-sm text-muted-foreground">This server isn’t here any more.</p>}
-    </PanelWindow>
-  );
+/** Settings → Battery & Power, where a laptop is told to keep running with its lid closed. */
+function openLidSettings(): void {
+  void window.open(appLink('settings', { section: 'power' }));
 }
 
-/** Open a server in the browser: the first of its ports that's a web page. */
-function openWayIn(server: ServerInfo): void {
-  const port = webPort(server);
-  if (port?.url) void window.open(port.url);
-}
+type View = { kind: 'discover' } | { kind: 'app'; key: string } | { kind: 'server'; id: string };
 
-function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus }) {
+function Main({ bridge }: { bridge: ServersBridge }) {
   const din = useDin();
+  const queryClient = useQueryClient();
   const { data: servers = [], isLoading } = useServers();
-  const [chosen, setChosen] = useState<string | null>(() => localStorage.getItem(SELECTED_KEY));
+  const { data: catalog, isLoading: catalogLoading } = useCatalog();
+  const [view, setView] = useState<View>(() => {
+    const saved = localStorage.getItem(SELECTED_KEY);
+    return saved ? { kind: 'server', id: saved } : { kind: 'discover' };
+  });
+  const [search, setSearch] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const [installing, setInstalling] = useState<string | null>(null);
   const [removing, setRemoving] = useState<ServerInfo | null>(null);
   const [approving, setApproving] = useState<ServerInfo | null>(null);
-  const [opening, setOpening] = useState<ServerInfo | null>(null);
   const [renaming, setRenaming] = useState<ServerInfo | null>(null);
+  const [detaching, setDetaching] = useState<ServerInfo | null>(null);
+  const [replacing, setReplacing] = useState<ServerInfo | null>(null);
 
-  const server = servers.find((s) => s.id === chosen) ?? servers[0] ?? null;
-  const select = (id: string) => {
-    setChosen(id);
-    localStorage.setItem(SELECTED_KEY, id);
+  // A server that's gone (removed, or never here) shows Discover.
+  const server = view.kind === 'server' ? (servers.find((s) => s.id === view.id) ?? null) : null;
+  const shownView: View = view.kind === 'server' && !server && !isLoading ? { kind: 'discover' } : view;
+  const app = shownView.kind === 'app' ? (catalog?.apps.find((a) => appKey(a) === shownView.key) ?? null) : null;
+  const serverApp = useMemo(
+    () => (server?.source ? (catalog?.apps.find((a) => a.store === server.source!.store && a.id === server.source!.app) ?? null) : null),
+    [server, catalog],
+  );
+
+  const go = useCallback((next: View) => {
+    setView(next);
     setSidebarOpen(false);
-  };
+    if (next.kind === 'server') localStorage.setItem(SELECTED_KEY, next.id);
+    else localStorage.removeItem(SELECTED_KEY);
+  }, []);
 
   const fail = useCallback((err: unknown) => toast('Servers couldn’t do that', { body: cleanServersError(err), destructive: true }), []);
 
@@ -166,12 +170,25 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
     [fail],
   );
 
+  const showInFiles = useCallback(
+    async (target: ServerInfo) => {
+      try {
+        const [folder] = await din.files.requestAccess([target.dir], `Servers shows ${target.name}’s folder in Files.`);
+        if (folder) await din.app.launch(appLink('file-browser'), [folder]);
+      } catch (err) {
+        toast('Servers couldn’t show that in Files', { body: cleanServersError(err), destructive: true });
+      }
+    },
+    [din],
+  );
+
   const act = useCallback(
     (target: ServerInfo, action: ServerAction) => {
       const id = target.id;
       switch (action) {
         case 'open':
-          return openWayIn(target);
+          if (target.url) void window.open(target.url);
+          return;
         case 'start':
           return void busy(id, () => bridge.start(id));
         case 'stop':
@@ -179,46 +196,75 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
         case 'restart':
           return void busy(id, () => bridge.restart(id));
         case 'update':
+          if (target.source?.updateAvailable && target.source.modified) return setReplacing(target);
           return void busy(id, () => bridge.update(id));
         case 'approve':
           return setApproving(target);
-        case 'compose':
-          return openServerWindow({ window: 'compose', server: id });
+        case 'detach':
+          return setDetaching(target);
         case 'rename':
           return setRenaming(target);
         case 'showInFiles':
-          // Files opens at a folder it's handed, not one named in its params.
-          return void din.files.fromPath(parentPath(target.dir)).then(
-            (folder) => din.app.launch(appLink('file-browser', { select: target.id }), [folder]),
-            (err: unknown) => toast('Servers couldn’t show that in Files', { body: cleanFsError(err), destructive: true }),
-          );
+          return void showInFiles(target);
         case 'remove':
           return setRemoving(target);
       }
     },
-    [bridge, busy, din],
+    [bridge, busy, showInFiles],
   );
 
-  const setNetwork = (target: ServerInfo, network: 'local' | 'lan') => {
-    if (network === target.network) return;
-    if (network === 'lan') setOpening(target);
-    else void busy(target.id, () => bridge.configure(target.id, { network }));
-  };
+  const install = useCallback(
+    async (target: CatalogApp, copy: boolean) => {
+      setInstalling(appKey(target));
+      try {
+        const made = await bridge.install({ store: target.store, app: target.id, copy });
+        await queryClient.invalidateQueries({ queryKey: ['servers'] });
+        go({ kind: 'server', id: made.id });
+        if (needsApproval(made)) setApproving(made);
+      } catch (err) {
+        fail(err);
+      } finally {
+        setInstalling(null);
+      }
+    },
+    [bridge, fail, go, queryClient],
+  );
 
-  useServerWindowMessages(useCallback((message) => select(message.id), []));
+  const addFolder = useCallback(async () => {
+    let handle: FileSystemDirectoryHandle;
+    try {
+      handle = await showDirectoryPicker({ title: 'Choose an App’s Folder', confirmLabel: 'Add Server', mode: 'read' });
+    } catch {
+      return;
+    }
+    try {
+      const made = await bridge.addFolder({ path: din.files.path(handle) });
+      await queryClient.invalidateQueries({ queryKey: ['servers'] });
+      go({ kind: 'server', id: made.id });
+      if (needsApproval(made)) setApproving(made);
+    } catch (err) {
+      toast('That folder can’t be a server', { body: cleanServersError(err), destructive: true });
+    }
+  }, [bridge, din, go, queryClient]);
+
+  useServerWindowMessages(useCallback(() => void queryClient.invalidateQueries({ queryKey: ['servers', 'catalog'] }), [queryClient]));
 
   const menus: { label: string; items: MenuItem[] }[] = [
     {
       label: 'Server',
-      items: [{ id: 'new', label: 'New Server…' }, ...(server ? [{ type: 'separator' } as const, ...serverMenuItems(server)] : [])],
+      items: [
+        { id: 'discover', label: 'Discover' },
+        { id: 'folder', label: 'Add from a Folder…' },
+        { id: 'stores', label: 'App Stores…' },
+        ...(server ? [{ type: 'separator' } as const, ...serverMenuItems(server)] : []),
+      ],
     },
-    {
-      label: 'Power',
-      items: [{ id: 'lid', label: 'When the Lid Is Closed…' }],
-    },
+    { label: 'Power', items: [{ id: 'lid', label: 'When the Lid Is Closed…' }] },
   ];
   useMenuBar(menus, (id) => {
-    if (id === 'new') openServerWindow({ window: 'new' });
+    if (id === 'discover') go({ kind: 'discover' });
+    else if (id === 'folder') void addFolder();
+    else if (id === 'stores') openServerWindow({ window: 'stores' });
     else if (id === 'lid') openLidSettings();
     else if (id.startsWith('server:') && server) act(server, id.slice(7) as ServerAction);
   });
@@ -226,15 +272,48 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
   const working = server ? pending.has(server.id) || !!server.busy : false;
   const up = server ? isUp(server) : false;
 
+  let content: React.ReactNode;
+  if (shownView.kind === 'server') {
+    content = server ? (
+      <Overview
+        key={server.id}
+        server={server}
+        app={serverApp}
+        working={working}
+        onAction={(action) => act(server, action)}
+        onAutostart={(autostart) => void busy(server.id, () => bridge.configure(server.id, { autostart }))}
+      />
+    ) : (
+      <Skeleton className="m-auto h-40 w-80 rounded-xl" />
+    );
+  } else if (shownView.kind === 'app' && app) {
+    content = (
+      <AppPage
+        key={appKey(app)}
+        app={app}
+        catalog={catalog}
+        servers={servers}
+        installing={installing === appKey(app)}
+        onInstall={(a, copy) => void install(a, copy)}
+        onOpenServer={(id) => go({ kind: 'server', id })}
+      />
+    );
+  } else {
+    content = <Discover catalog={catalog} loading={catalogLoading} search={search} onOpen={(a) => go({ kind: 'app', key: appKey(a) })} />;
+  }
+
   return (
     <div className="@container/servers relative flex h-full w-full text-foreground">
       <WindowDragRegion className="absolute inset-x-0 top-0 h-2" />
       <Sidebar
         servers={servers}
         loading={isLoading}
+        discovering={shownView.kind !== 'server'}
         selected={server?.id ?? null}
-        onSelect={select}
-        onNew={() => openServerWindow({ window: 'new' })}
+        onDiscover={() => go({ kind: 'discover' })}
+        onSelect={(id) => go({ kind: 'server', id })}
+        onAddFolder={() => void addFolder()}
+        onStores={() => openServerWindow({ window: 'stores' })}
         onAction={act}
         className={cn(
           sidebarOpen ? 'absolute inset-y-0 left-0 z-30 flex bg-background shadow-xl' : 'hidden',
@@ -246,11 +325,11 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <WindowDragRegion className="flex h-12 shrink-0 items-center gap-1 px-3">
+        <WindowDragRegion className="flex h-12 shrink-0 items-center gap-1 pr-3 pl-2">
           <ToolButton label="Show the sidebar" className="@3xl/servers:hidden" onClick={() => setSidebarOpen(true)}>
             <PanelLeft {...toolIcon} />
           </ToolButton>
-          {server && (
+          {shownView.kind === 'server' && server ? (
             <>
               {up ? (
                 <ToolButton label="Stop" onClick={() => act(server, 'stop')} disabled={working || server.state === 'stopping'}>
@@ -268,16 +347,12 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
               <ToolButton label="Restart" onClick={() => act(server, 'restart')} disabled={working || !up || server.state === 'starting' || server.state === 'stopping'}>
                 <RotateCcw {...toolIcon} />
               </ToolButton>
-              <ToolButton
-                label="Open in Browser"
-                onClick={() => act(server, 'open')}
-                disabled={!webPort(server) || !up}
-              >
+              <ToolButton label="Open" onClick={() => act(server, 'open')} disabled={!server.url || !up}>
                 <ArrowUpRight {...toolIcon} />
               </ToolButton>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <ToolButton label={`Actions for ${server.id}`}>
+                  <ToolButton label={`Actions for ${server.name}`}>
                     <MoreHorizontal {...toolIcon} />
                   </ToolButton>
                 </DropdownMenuTrigger>
@@ -285,63 +360,48 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
                   <ServerActionItems server={server} kind="dropdown" onAction={(action) => act(server, action)} />
                 </DropdownMenuContent>
               </DropdownMenu>
-              {/* New is the sidebar's while it shows. */}
-              <ToolButton label="New Server" className="@3xl/servers:hidden" onClick={() => openServerWindow({ window: 'new' })}>
-                <Plus {...toolIcon} />
-              </ToolButton>
-              <div className="ml-2 flex min-w-0 items-center gap-2">
-                <h1 className="truncate text-sm font-semibold @3xl/servers:sr-only">{server.id}</h1>
-                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  <StateDot server={server} />
-                  {serverStateLabel(server)}
-                </span>
-                {working && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-label="Working" />}
-              </div>
+            </>
+          ) : (
+            <>
+              {shownView.kind === 'app' && (
+                <ToolButton label="Back to Discover" onClick={() => go({ kind: 'discover' })}>
+                  <ChevronLeft {...toolIcon} />
+                </ToolButton>
+              )}
+              <SearchField
+                value={search}
+                onValueChange={(value) => {
+                  setSearch(value);
+                  if (shownView.kind !== 'discover') go({ kind: 'discover' });
+                }}
+                placeholder="Search apps"
+                aria-label="Search the app stores"
+                autoComplete="off"
+                spellCheck={false}
+                className={titleSearch}
+              />
             </>
           )}
           <div className="min-w-2 flex-1" />
           <WindowControls />
         </WindowDragRegion>
 
-        <main
-          className={cn(
-            '@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-border/60 bg-background',
-            '@3xl/servers:mr-2 @3xl/servers:mb-2 @3xl/servers:rounded-2xl @3xl/servers:border-t-0 @3xl/servers:clay',
-            flushPane,
-          )}
-        >
-          {!server ? (
-            isLoading ? (
-              <Skeleton className="m-auto h-40 w-80 rounded-xl" />
-            ) : (
-              <Welcome status={status} />
-            )
-          ) : (
-            <Overview
-              key={server.id}
-              server={server}
-              working={working}
-              onAction={(action) => act(server, action)}
-              onNetwork={(network) => setNetwork(server, network)}
-              onAutostart={(autostart) => void busy(server.id, () => bridge.configure(server.id, { autostart }))}
-            />
-          )}
-        </main>
+        <ContentPane>{content}</ContentPane>
       </div>
 
       <AlertDialog open={!!approving} onOpenChange={(o) => !o && setApproving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Let “{approving?.id}” run with more access?</AlertDialogTitle>
+            <AlertDialogTitle>Let “{approving?.name}” run with more access?</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2">
-                <p>Its compose file asks for what servers don’t get by themselves:</p>
+                <p>It asks for what servers don’t get by themselves:</p>
                 <ul className="list-disc space-y-1 pl-5">
                   {approving?.risks.map((r) => (
                     <li key={r}>{r}</li>
                   ))}
                 </ul>
-                <p>It can then reach more of this computer. Allow it only if you trust where the compose file came from.</p>
+                <p>It can then reach more of this computer. Allow it only if you trust where it came from.</p>
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -362,17 +422,33 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={!!opening} onOpenChange={(o) => !o && setOpening(null)}>
+      <AlertDialog open={!!replacing} onOpenChange={(o) => !o && setReplacing(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Let other devices reach “{opening?.id}”?</AlertDialogTitle>
+            <AlertDialogTitle>Replace your changes to “{replacing?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              The ports its compose file publishes are opened to your network and let through the firewall. Anything on the network can then reach them, and so can the internet if this computer is reachable from it.
+              Its files were changed since it was installed. Updating to {replacing?.source?.latest} replaces them with the store’s; what it keeps in data/ stays. To keep your changes, detach it from the store instead: it then gets no more updates from there.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => opening && void busy(opening.id, () => bridge.configure(opening.id, { network: 'lan' }))}>Allow</AlertDialogAction>
+            <Button variant="outline" onClick={() => replacing && (setReplacing(null), void busy(replacing.id, () => bridge.detach(replacing.id)))}>
+              Keep Them and Detach
+            </Button>
+            <AlertDialogAction onClick={() => replacing && void busy(replacing.id, () => bridge.update(replacing.id, { replaceChanges: true }))}>Replace and Update</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!detaching} onOpenChange={(o) => !o && setDetaching(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Detach “{detaching?.name}” from {detaching?.source?.storeName}?</AlertDialogTitle>
+            <AlertDialogDescription>It keeps running as it is, and gets no more updates from the store. Its files are then yours to change.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => detaching && void busy(detaching.id, () => bridge.detach(detaching.id))}>Detach</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -381,21 +457,18 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
         <RenameDialog
           server={renaming}
           onClose={() => setRenaming(null)}
-          onRename={(name) =>
-            busy(renaming.id, async () => {
-              const next = await bridge.configure(renaming.id, { name });
-              select(next.id);
-            })
-          }
+          onRename={(name) => busy(renaming.id, () => bridge.configure(renaming.id, { name }))}
         />
       )}
 
       <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove “{removing?.id}”?</AlertDialogTitle>
+            <AlertDialogTitle>Remove “{removing?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its containers and their volumes are deleted. Its folder, with what it keeps in data/, goes to the Trash.
+              {removing?.local
+                ? `Its containers are deleted. Its folder, ${removing.dir}, stays where it is.`
+                : 'Its containers and their volumes are deleted. Its folder, with what it keeps in data/, goes to the Trash.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -413,13 +486,12 @@ function Main({ bridge, status }: { bridge: ServersBridge; status: ServersStatus
   );
 }
 
-/** Naming a server anew: its folder's renamed, and it's brought up again under its new name if it was running. */
+/** A name of its own for a server, or its app's again when left empty. */
 function RenameDialog({ server, onClose, onRename }: { server: ServerInfo; onClose: () => void; onRename: (name: string) => Promise<void> }) {
-  const [name, setName] = useState(server.id);
-  const problem = name.trim() === server.id ? null : serverNameProblem(name);
+  const [name, setName] = useState(server.name);
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (problem || name.trim() === server.id) return onClose();
+    if (name.trim() === server.name) return onClose();
     void onRename(name.trim()).finally(onClose);
   };
   return (
@@ -427,55 +499,18 @@ function RenameDialog({ server, onClose, onRename }: { server: ServerInfo; onClo
       <DialogContent className="sm:max-w-md">
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Rename “{server.id}”</DialogTitle>
-            <DialogDescription>Its folder in Servers is renamed. If it’s running, it’s brought up again under the new name.</DialogDescription>
+            <DialogTitle>Rename “{server.name}”</DialogTitle>
+            <DialogDescription>Its name in Servers. Leave it empty for its app’s name.</DialogDescription>
           </DialogHeader>
-          <Input autoFocus aria-label="Name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={!!problem} />
-          {problem && <p className="text-sm text-destructive">{problem}</p>}
+          <Input autoFocus aria-label="Name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.currentTarget.select()} />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!!problem || !name.trim()}>
-              Rename
-            </Button>
+            <Button type="submit">Rename</Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** Settings → Battery & Power, where a laptop is told to keep running with its lid closed. */
-function openLidSettings(): void {
-  void window.open(appLink('settings', { section: 'power' }));
-}
-
-function Welcome({ status }: { status: ServersStatus }) {
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex max-w-xl flex-col items-center gap-6 px-6 py-16 text-center">
-        <img {...bundledIconProps('/icons/apps/servers.png')} alt="" aria-hidden className="size-24" draggable={false} />
-        <div className="space-y-3">
-          <h1 className="font-[family-name:var(--font-title)] text-4xl font-semibold tracking-tight">Your own servers</h1>
-          <p className="text-lg text-muted-foreground">
-            Run a photo library, a media server, a Nostr relay or a game server on this computer. They keep running with this window closed, and start when the computer does.
-          </p>
-        </div>
-        <div className="flex flex-wrap justify-center gap-2">
-          <PillButton variant="primary" onClick={() => openServerWindow({ window: 'new' })}>
-            <Plus aria-hidden />
-            New Server…
-          </PillButton>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          On a laptop, servers stop while it sleeps.{' '}
-          <button type="button" className="font-medium text-ink-accent underline-offset-2 hover:underline" onClick={openLidSettings}>
-            Keep it running with the lid closed…
-          </button>
-        </p>
-        <p className="text-xs text-muted-foreground">Servers are kept in {status.dir}.</p>
-      </div>
-    </div>
   );
 }

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowUpRight, Box, Copy, FolderOpen, Loader2, Play, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Copy, Eye, EyeOff, FolderOpen, Loader2, Play, RefreshCw, ShieldAlert } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
-import type { ServerContainer, ServerInfo, ServerNetwork, ServerPort, ServerStats } from '@/lib/servers';
-import { cleanServersError, serverStateLabel, webPort } from '@/lib/servers';
+import type { CatalogApp, ServerContainer, ServerInfo, ServerStats } from '@/lib/servers';
+import { cleanServersError, serverOrigin, serverStateLabel } from '@/lib/servers';
 import { cn } from '@/lib/utils';
 import { PillButton, SegmentedControl, ToolButton } from '@/shared/appChrome';
 import { toast } from '@/shared/toast';
 import type { ServerAction } from './actions';
 import { formatBytes, isUp, needsApproval, useServerLogs, useServerStats } from './bridge';
+import { ServerIcon } from './ServerIcon';
 import { StateDot } from './Sidebar';
 
 function Section({ title, trailing, children }: { title: string; trailing?: React.ReactNode; children: React.ReactNode }) {
@@ -22,56 +23,57 @@ function Section({ title, trailing, children }: { title: string; trailing?: Reac
   );
 }
 
-function copy(text: string) {
-  void navigator.clipboard.writeText(text).then(() => toast(`Copied ${text}`));
+function copy(text: string, what = text) {
+  void navigator.clipboard.writeText(text).then(() => toast(`Copied ${what}`));
 }
 
-/** A server: what it's doing, its ports, its containers, its logs and where it's kept. */
+/** A server: what it's doing, where to open it, how to sign in, where it came from, its containers and logs. */
 export function Overview({
   server,
+  app,
   working,
   onAction,
-  onNetwork,
   onAutostart,
 }: {
   server: ServerInfo;
+  /** Its app in its store, for what's new in an update. */
+  app: CatalogApp | null;
   working: boolean;
   onAction: (action: ServerAction) => void;
-  onNetwork: (network: ServerNetwork) => void;
   onAutostart: (autostart: boolean) => void;
 }) {
   const up = isUp(server);
   const { data: stats } = useServerStats(server.id, up);
-  const web = webPort(server);
+  const source = server.source;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl space-y-8 px-6 pt-6 pb-10">
         <header className="flex flex-wrap items-center gap-4">
-          <div className="grid size-16 shrink-0 place-items-center rounded-2xl bg-card clay">
-            <Box className="size-8 text-ink-accent" strokeWidth={1.5} aria-hidden />
-          </div>
+          <ServerIcon src={server.icon} className="size-16" />
           <div className="min-w-0 flex-1">
-            <h2 className="truncate font-[family-name:var(--font-title)] text-2xl font-semibold tracking-tight">{server.id}</h2>
+            <h2 className="truncate font-[family-name:var(--font-title)] text-2xl font-semibold tracking-tight">{server.name}</h2>
+            {server.tagline && <p className="truncate text-sm text-muted-foreground">{server.tagline}</p>}
             <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <StateDot server={server} />
               {serverStateLabel(server)}
+              {working && <Loader2 className="size-3.5 animate-spin" aria-label="Working" />}
             </p>
           </div>
           {up ? (
-            web && (
+            server.url && (
               <PillButton variant="primary" onClick={() => onAction('open')}>
                 <ArrowUpRight aria-hidden />
                 Open
               </PillButton>
             )
           ) : needsApproval(server) ? (
-            <PillButton variant="primary" onClick={() => onAction('approve')} disabled={working}>
+            <PillButton variant="primary" onClick={() => onAction('approve')} disabled={working || !!server.busy}>
               <ShieldAlert aria-hidden />
               Review and Allow…
             </PillButton>
           ) : (
-            <PillButton variant="primary" onClick={() => onAction('start')} disabled={working}>
+            <PillButton variant="primary" onClick={() => onAction('start')} disabled={working || !!server.busy}>
               {working ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
               Start
             </PillButton>
@@ -102,40 +104,29 @@ export function Overview({
           </div>
         )}
 
-        <Section title="Ports">
-          <div className="overflow-hidden rounded-xl bg-card clay">
-            {server.ports.length === 0 ? (
-              <p className="px-4 py-3 text-sm text-muted-foreground">Its compose file publishes no ports, so nothing outside its containers can reach it.</p>
-            ) : (
-              <>
-                <div className="divide-y divide-border/60">
-                  {server.ports.map((p) => (
-                    <PortRow key={`${p.service}:${p.containerPort}/${p.protocol}`} port={p} lan={server.network === 'lan'} />
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 border-t border-border/60 px-4 py-3">
-                  <span className="min-w-0 flex-1 text-sm text-muted-foreground">Who can reach them</span>
-                  <SegmentedControl
-                    label="Who can reach them"
-                    value={server.network}
-                    disabled={working}
-                    onValueChange={onNetwork}
-                    options={[
-                      { value: 'local', label: 'This computer' },
-                      { value: 'lan', label: 'Your network' },
-                    ]}
-                  />
-                </div>
-              </>
-            )}
+        {source?.updateAvailable && (
+          <div className="flex flex-wrap items-start gap-3 rounded-xl bg-selected p-4 text-sm">
+            <RefreshCw className="mt-0.5 size-4.5 shrink-0 text-ink-accent" aria-hidden />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="font-medium">
+                Version {source.latest} is available{source.version ? `; this is ${source.version}` : ''}
+              </p>
+              {app?.releaseNotes && <p className="line-clamp-6 whitespace-pre-line text-muted-foreground">{app.releaseNotes}</p>}
+              {source.modified && <p className="text-muted-foreground">Its files were changed since it was installed: updating replaces them with the store’s.</p>}
+            </div>
+            <PillButton size="sm" variant="primary" onClick={() => onAction('update')} disabled={working || !!server.busy || needsApproval(server)}>
+              Update
+            </PillButton>
           </div>
-        </Section>
+        )}
+
+        {server.credentials && <SignIn credentials={server.credentials} />}
 
         <Section title="Containers">
           <div className="divide-y divide-border/60 overflow-hidden rounded-xl bg-card clay">
             {server.containers.length === 0 ? (
               <p className="px-4 py-3 text-sm text-muted-foreground">
-                {server.services.length ? `Not created yet: ${server.services.join(', ')}.` : 'Its compose file has no services.'}
+                {server.services.length ? `Not created yet: ${server.services.join(', ')}.` : 'None yet.'}
               </p>
             ) : (
               server.containers.map((c) => <ContainerRow key={c.id} container={c} stats={stats?.find((s) => s.name === c.name)} />)
@@ -147,6 +138,18 @@ export function Overview({
 
         <Section title="Details">
           <div className="divide-y divide-border/60 rounded-xl bg-card clay">
+            {server.url && (
+              <div className="flex items-center gap-3 px-4 py-3">
+                <span className="min-w-0 flex-1 text-sm">
+                  Address
+                  <span className="block truncate font-mono text-xs text-muted-foreground">{server.url}</span>
+                  <span className="block text-xs text-muted-foreground">On this computer only</span>
+                </span>
+                <ToolButton label={`Copy ${server.url}`} size="sm" onClick={() => copy(server.url!)}>
+                  <Copy className="size-4" strokeWidth={1.75} />
+                </ToolButton>
+              </div>
+            )}
             <label className="flex items-center gap-3 px-4 py-3">
               <span className="min-w-0 flex-1 text-sm">
                 Start when the computer starts
@@ -154,6 +157,23 @@ export function Overview({
               </span>
               <Switch checked={server.autostart} disabled={working} onCheckedChange={onAutostart} />
             </label>
+            <div className="flex items-center gap-3 px-4 py-3">
+              <span className="min-w-0 flex-1 text-sm">
+                {serverOrigin(server)}
+                <span className="block truncate text-xs text-muted-foreground">
+                  {source
+                    ? [`${source.app}${source.version ? ` ${source.version}` : ''}`, source.detached ? 'updated only by you' : source.latest === null ? 'no longer in the store' : 'updates from the store'].join(' · ')
+                    : server.local
+                      ? 'Run where it is; only you change it'
+                      : 'Only you change it'}
+                </span>
+              </span>
+              {source && !source.detached && (
+                <PillButton size="sm" onClick={() => onAction('detach')} disabled={working || !!server.busy}>
+                  Detach…
+                </PillButton>
+              )}
+            </div>
             <div className="flex items-center gap-3 px-4 py-3">
               <span className="min-w-0 flex-1 text-sm">
                 Folder
@@ -165,34 +185,50 @@ export function Overview({
             </div>
           </div>
         </Section>
+
+        {server.description && (
+          <Section title="About">
+            <p className="px-1 text-sm leading-relaxed whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">{server.description}</p>
+          </Section>
+        )}
       </div>
     </div>
   );
 }
 
-/** A port compose.yaml publishes: where it is here (and on the network), and Open for a web page. */
-function PortRow({ port, lan }: { port: ServerPort; lan: boolean }) {
-  const kind = port.web === true ? 'Web page' : port.protocol === 'udp' ? 'UDP' : port.web === false ? 'TCP' : 'Not running';
+/** What to sign in with: its app's default, or the password Din derived for it. */
+function SignIn({ credentials }: { credentials: NonNullable<ServerInfo['credentials']> }) {
+  const [shown, setShown] = useState(false);
   return (
-    <div className="flex items-center gap-3 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-mono text-sm">{port.url ?? `Port ${port.containerPort}, published when it runs`}</p>
-        <p className="truncate text-xs text-muted-foreground">
-          {kind} · {port.service}:{port.containerPort}
-          {lan && port.lanUrl && <> · {port.lanUrl} on your network</>}
-        </p>
+    <Section title="Sign In">
+      <div className="divide-y divide-border/60 rounded-xl bg-card clay">
+        {credentials.username && (
+          <div className="flex items-center gap-3 px-4 py-3">
+            <span className="min-w-0 flex-1 text-sm">
+              Username
+              <span className="block truncate font-mono text-xs text-muted-foreground">{credentials.username}</span>
+            </span>
+            <ToolButton label="Copy the username" size="sm" onClick={() => copy(credentials.username!, 'the username')}>
+              <Copy className="size-4" strokeWidth={1.75} />
+            </ToolButton>
+          </div>
+        )}
+        {credentials.password && (
+          <div className="flex items-center gap-3 px-4 py-3">
+            <span className="min-w-0 flex-1 text-sm">
+              Password
+              <span className="block truncate font-mono text-xs text-muted-foreground">{shown ? credentials.password : '••••••••••••'}</span>
+            </span>
+            <ToolButton label={shown ? 'Hide the password' : 'Show the password'} size="sm" onClick={() => setShown((s) => !s)}>
+              {shown ? <EyeOff className="size-4" strokeWidth={1.75} /> : <Eye className="size-4" strokeWidth={1.75} />}
+            </ToolButton>
+            <ToolButton label="Copy the password" size="sm" onClick={() => copy(credentials.password!, 'the password')}>
+              <Copy className="size-4" strokeWidth={1.75} />
+            </ToolButton>
+          </div>
+        )}
       </div>
-      {port.url && (
-        <ToolButton label={`Copy ${port.url}`} size="sm" onClick={() => copy(port.url!)}>
-          <Copy className="size-4" strokeWidth={1.75} />
-        </ToolButton>
-      )}
-      {port.web && port.url && (
-        <ToolButton label={`Open ${port.url}`} size="sm" onClick={() => void window.open(port.url!)}>
-          <ArrowUpRight className="size-4.5" strokeWidth={1.75} />
-        </ToolButton>
-      )}
-    </div>
+    </Section>
   );
 }
 
@@ -245,7 +281,8 @@ function Logs({ server }: { server: ServerInfo }) {
     <Section
       title="Logs"
       trailing={
-        server.services.length > 1 && (
+        server.services.length > 1 &&
+        server.services.length <= 6 && (
           <SegmentedControl
             label="Whose logs"
             value={shownService ?? ''}
@@ -265,13 +302,7 @@ function Logs({ server }: { server: ServerInfo }) {
         }}
         className="h-80 overflow-auto rounded-xl bg-foreground/[0.04] p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/85"
       >
-        {!hasAny
-          ? 'It hasn’t run yet.'
-          : error
-            ? cleanServersError(error)
-            : isLoading
-              ? 'Loading…'
-              : data?.trim() || 'Nothing yet.'}
+        {!hasAny ? 'It hasn’t run yet.' : error ? cleanServersError(error) : isLoading ? 'Loading…' : data?.trim() || 'Nothing yet.'}
       </pre>
     </Section>
   );

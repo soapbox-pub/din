@@ -1,6 +1,6 @@
 ---
 name: servers
-description: Run services that keep running on this computer (a media server, photo library, Nextcloud, a Nostr relay, a game server, a website, a bot) as servers in Din's Servers app, with `din servers`. Each is a folder in ~/Servers with a compose file, run by rootless Podman that starts with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers.
+description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are Umbrel apps, installed from app stores (Umbrel's own, and community stores added by https:// or nostr:// address) or run from a folder with umbrel-app.yml and docker-compose.yml; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers or the app stores.
 ---
 
 # Servers
@@ -10,130 +10,154 @@ closed and start when the computer does. `din servers` does everything it
 does: `din help servers` lists the commands, `din help servers <command>`
 gives a command's arguments.
 
-A **server** is a folder in `~/Servers/`, a plain Compose project with
-nothing of Din's in it. The folder's name is the server's name (`Nostr
-Relay` is fine), and its compose project is named from it as Docker Compose
-names one (`nostrrelay`), unless compose.yaml's top-level `name:` says
-otherwise:
+A **server is an Umbrel app**: a folder with `umbrel-app.yml` (its name,
+version, port…) and `docker-compose.yml`, and whatever else the app brings
+(`exports.sh`, `hooks/`, `*.template` files, `data/`). Din runs them the way
+umbrelOS does, so what runs on an Umbrel runs here, and a server written
+here runs on an Umbrel. In what you tell the user, they're servers; say
+Umbrel only where it matters (an app store's format).
 
-| File | What it is |
-|---|---|
-| `compose.yaml` | What runs: one container or several (an app and its database), from images, or built from a `Containerfile` in the folder. Its `ports:` are how it's reached |
-| `.env` | Its secrets and settings, read by compose (`${DB_PASSWORD}`); mode 600 |
-| `data/` | Where its containers keep what they store: bind mounts, `./data/<name>:/path` |
+## Installing one from a store
 
-Whether it starts with the computer, whether other devices can reach it and
-what's been approved are this computer's, kept by Din: change them with
-`din servers set`, never by adding files to the folder.
+Look in the stores first: most things people self-host are there already.
 
-Podman runs it rootless as the user, under the user's systemd
-(`din-server-<project>.service`), so `podman ps`, `podman logs`,
-`journalctl --user -u din-server-<project>` and `docker compose ps` in its
-folder work as usual. `docker` is Podman.
+```sh
+din servers search photos                 # store-id/app-id, name, tagline
+din servers app immich                    # what it is, what it needs, its sign-in
+din servers install immich                # copies it in and brings it up
+din servers show immich                   # state, address, sign-in, errors
+```
+
+`install` returns once it's copied; pulling images can take minutes (`show`
+says `Installing…`, then `Running`). Tell the user its address and sign-in
+(`show` has both) once it's up. An app that needs another (`Needs:`) wants
+that installed first. One that's installed already can be installed again
+with `--copy` where the app allows it (`din servers app` says): each copy
+is a server of its own, its id the app's with `-2`, `-3`.
+
+Stores: `din servers stores`, `add-store <url>` (a git repository in
+Umbrel's app store format, with `umbrel-app-store.yml`; `https://…` or
+`nostr://npub…/relay/repo`), `remove-store`, `refresh`. Add a store only
+when the user asks for it.
+
+## Updates
+
+A server installed from a store stays linked to it: `din servers list`
+shows `update to <version>` when the store has another, and `din servers
+update <id>` installs it (its files replaced with the store's, never
+`data/`; its images pulled; its update hooks run). If its files were changed
+since it was installed, `update` refuses: `--replace-changes` overwrites
+them, or `din servers detach <id>` unlinks it from the store so the changes
+stay and it gets no more updates. For a detached or local server, `update`
+pulls its images again.
 
 ## Making one
 
-For one image with a web page, let Din write it:
+When no store has it, write an Umbrel app in a folder of its own, in the
+user's projects (ask where if it isn't clear, e.g. `~/Projects/<name>`),
+then add it. It runs where it is, so editing the folder and restarting it
+is how it changes:
 
 ```sh
-din servers create "Uptime Kuma" --image docker.io/louislam/uptime-kuma:1 --port 3001 --keep /app/data
+din servers add ~/Projects/my-relay       # it must have umbrel-app.yml
+din servers restart my-relay              # after changing its files
 ```
 
-For anything more, write the folder yourself, then start it:
+`umbrel-app.yml`, the fields Din uses:
 
-```sh
-mkdir -p ~/Servers/immich/data && cd ~/Servers/immich
-# write compose.yaml (below)
-din servers secret immich DB_PASSWORD       # a random value in .env, unless it has one
-din servers start immich                    # checks it, writes its unit, starts it
-din servers show immich                     # state, ports, containers, errors
+```yaml
+manifestVersion: 1
+id: my-relay            # lowercase letters, digits and -; its server's id
+name: My Relay
+tagline: A Nostr relay for my friends
+category: social        # files, media, networking, social, developer, automation, finance, bitcoin, ai
+version: "1.0.0"
+port: 8470              # where it's opened on this computer: pick one 8100 and up that nothing uses
+description: >-
+  What it is, for the Servers app.
+icon: icon.svg          # an https:// URL, or a picture in the folder
+defaultUsername: ""     # shown to the user, if the app has a default sign-in
+defaultPassword: ""
+deterministicPassword: false   # true: the user signs in with $APP_PASSWORD, which Din shows them
+dependencies: []
 ```
 
-A folder in `~/Servers` with a `compose.yaml` is a server already; `din
-servers create … --compose file.yaml` copies a file into a new one. Name
-servers by what they are (`Immich`, `Home Assistant`); quote names with
-spaces in commands.
+`docker-compose.yml`, as Umbrel's apps write it:
 
-### Writing compose.yaml
+```yaml
+version: "3.7"
+services:
+  app_proxy:                  # not a container: says which service the port opens
+    environment:
+      APP_HOST: my-relay_web_1   # <id>_<service>_1
+      APP_PORT: 8080             # its port inside the container
+  web:
+    image: docker.io/scsibug/nostr-rs-relay:0.9.0
+    restart: on-failure
+    user: "1000:1000"          # runs as the user, so what it writes in data/ is theirs
+    volumes:
+      - ${APP_DATA_DIR}/data/db:/usr/src/app/db
+    environment:
+      SECRET: ${APP_SEED}
+```
 
-Follow the project's own compose file where it publishes one, changed to
-these rules:
+- **Images by their full name** with a tag (`docker.io/library/postgres:16`);
+  Din adds `docker.io/` where it's missing, but say it.
+- **Keep data in `${APP_DATA_DIR}/data/…`**, bind-mounted: removing a store
+  server sends the folder to the Trash; backing it up is copying the folder.
+- **Secrets**: `${APP_SEED}` and `${APP_PASSWORD}` are per-server secrets
+  Din derives; for more, `exports.sh` can
+  `export APP_MY_RELAY_KEY=$(derive_entropy "env-${app_entropy_identifier}-KEY")`.
+  Never write a secret into a file or tell it in chat unless the user asks.
+- **Containers reach each other** by their names (`my-relay_db_1`) on
+  Umbrel's network, `umbrel_main_network` (10.21.0.0/16). Don't publish
+  `ports:` for anything but what has to be reached other than by web page:
+  the `app_proxy` target is published at `port` already.
+- Other variables Din sets: `APP_ID`, `APP_DATA_DIR`, `APP_PROXY_PORT`,
+  `UMBREL_ROOT`, `DEVICE_HOSTNAME`, `DEVICE_DOMAIN_NAME` (`localhost`),
+  `NETWORK_IP`, `GATEWAY_IP`. Hooks (`hooks/pre-start` etc.) run with them,
+  as the user.
 
-- **Images by their full name**, `docker.io/library/postgres:16`, and pin a
-  major version where the project says to. Podman doesn't guess
-  `docker.io/`.
-- **`restart: unless-stopped`** on every long-running service.
-- **Keep data in `./data/<name>`**, bind-mounted: backups and moving it are
-  copying the folder, and removing the server leaves it in the Trash. Named
-  volumes go with `din servers remove`.
-- **Secrets from `.env`** (`${DB_PASSWORD}`), made with `din servers
-  secret`, never written into compose.yaml or told to the user in chat
-  unless they ask.
-- **Ports**: publish what people use (`"8080:80"`), and only that; Din keeps every published
-  port on 127.0.0.1 whatever you write. Other devices reach them only
-  after `din servers set <id> network lan`. Ports under 1024
-  on this computer need root: use 8080, not 80, on the left. Services talk
-  to each other by service name on their project's own network; don't
-  publish a database.
-- **The user's files**: a server may only bind folders inside its own. To
-  give one the user's media (`~/Videos`), it needs approving (below);
-  prefer a read-only mount (`:ro`).
-- **Rootless**: containers run in the user's user namespace. A container
-  that writes as a fixed uid (postgres is 999) owns those files as a
-  subordinate uid on this computer; that's expected. `userns_mode:
-  keep-id` makes the container's user the user's own, for apps that need
-  to write the user's files as them.
-
-### What needs approving
+## What needs approving
 
 Before a server starts, Din reads its compose file and lists what a server
 doesn't get unasked: `privileged`, `cap_add` beyond the defaults, host
 network/pid/ipc, `devices`, `security_opt` that turns protection off, and
-bind mounts, build contexts, env files, secrets or configs outside its
-folder. `din servers start` refuses until the user allows them; `din servers
-approve <id>` asks them on screen (the app's **Review and Allow…** does the
-same). Avoid needing it where you can, tell the user why where you can't,
+folders outside its own (the user's Downloads, say). `din servers start`
+refuses until the user allows them; `din servers approve <id>` asks them on
+screen. Avoid needing it where you can, tell the user why where you can't,
 and never work around it (with `podman run` by hand, say).
 
 ## Running it
 
 ```sh
-din servers list                 # id, state, name, address
+din servers list                 # id, name, state, address, updates
 din servers show <id>            # everything, with the error if it failed
 din servers logs <id> [--service db] [--tail 500]
 din servers stats <id>
 din servers stop|start|restart <id>
-din servers update <id>          # pull images again, rebuild, recreate what changed
 din servers set <id> autostart off
-din servers open <id>            # its first web page in the Web Browser (--port for another)
-din servers set <id> name "New"  # renames its folder; brought up again if running
-din servers remove <id>          # asks on screen; containers and volumes go, the folder to the Trash
+din servers set <id> name "Family Photos"
+din servers open <id>            # its page in the Web Browser
+din servers remove <id>          # asks on screen; a folder of the user's stays
 ```
 
-States: `starting` (pulling images, which can take minutes: watch `din
-servers show`), `running`, `degraded` (some containers stopped or
-unhealthy), `failed` (`show` and `logs` say why), `stopped`.
+States: `starting` (pulling images can take minutes), `running`, `degraded`
+(some containers stopped or unhealthy), `failed` (`show` and `logs` say
+why), `stopped`.
 
-After changing compose.yaml, `din servers restart <id>` (or `update` for new
-images). Edit `.env` and restart for new settings.
+Podman runs them rootless as the user, each a compose project named by its
+id under the user's systemd (`din-server-<id>.service`), so `podman ps`,
+`podman logs <id>_<service>_1` and `journalctl --user -u din-server-<id>`
+work. Its folder is `din servers show`'s; store servers are in
+`~/.local/share/din/servers/app-data/`. The compose file Din runs (its own,
+patched as Umbrel patches it) is in `~/.local/state/din/servers/<id>/`.
 
 ## Reaching it
 
-Its ports are what compose.yaml publishes; `din servers show` lists each
-with its address (`http://localhost:8080/`) and whether it answers as a web
-page. Pick host ports from 8100 up that nothing else uses.
-
-Renaming a server changes its compose project's name, and named volumes are
-named after that: give compose.yaml a top-level `name:` (its current
-project name, from `show`) before renaming one that has them.
-
-Other devices: `din servers set <id> network lan` asks the user on screen,
-then publishes its ports on every address and lets them through the
-firewall; their addresses on the network are in `show`. For the internet, use a
-tunnel the user chooses (Cloudflare Tunnel, Tor, WireGuard to a VPS), run as
-another service in the same compose file pointed at the app's service by
-name, so nothing needs opening at all; ask before exposing anything
-publicly.
+Servers are reachable from this computer only, at `http://localhost:<port>`.
+Don't offer to open them to the network or the internet: that isn't
+supported yet.
 
 ## The computer staying up
 

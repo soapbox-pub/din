@@ -41,7 +41,8 @@
     "mailparser": "^3.14.1",
     "nodemailer": "^10.3.1",
     "nostr-tools": "^2.23.3",
-    "tldts-experimental": "^7.4.19"
+    "tldts-experimental": "^7.4.19",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@basthon/xcas-wasm": "^0.1.5",

@@ -1,13 +1,12 @@
 {
   "name": "Servers",
-  "description": "Run your own services on this computer: a media server, a photo library, a relay, a game server. They keep running with Din closed, and start with the computer.",
+  "description": "Self-hosted apps on this computer, from Umbrel-compatible app stores or a folder of your own: a photo library, a media server, a relay, a Bitcoin node. They keep running with Din closed, and start with the computer.",
   "icons": [{ "src": "/icons/apps/servers.png", "sizes": "512x512", "type": "image/png" }],
   "start_url": "/",
   "launch_handler": { "client_mode": "focus-existing" },
   "din": {
     "permissions": ["servers", "features"],
-    "folders": ["~/Servers"],
     "window": { "size": { "width": 1100, "height": 760 }, "frame": "custom" },
-    "keywords": ["server", "self-host", "homelab", "Docker", "Podman", "compose", "container", "Proxmox", "Portainer", "Jellyfin", "Nextcloud", "relay", "service"]
+    "keywords": ["server", "self-host", "homelab", "Umbrel", "app store", "Docker", "Podman", "compose", "container", "Portainer", "Jellyfin", "Immich", "Nextcloud", "relay", "Bitcoin", "service"]
   }
 }
