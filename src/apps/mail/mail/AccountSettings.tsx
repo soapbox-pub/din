@@ -13,7 +13,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { CATEGORY_NAMES, MAIL_CATEGORIES, type InboxTabs, type MailAccount, type MailServer } from '@/lib/mail';
 import { announceSettings, useAccounts, useInboxTabs, useLiveUpdates, useMail, useSetAccountColor, useSetFillCodes, useSetInboxTabs, useSettingsChanges } from './api';
-import { AccountSetup } from './AccountSetup';
+import { useAccountSetup } from './accountSetupWindow';
 import { RulesSettings } from './RulesSettings';
 import { accountColor, accountDot } from './accounts';
 import { ColorPicker } from './LabelDialogs';
@@ -236,7 +236,8 @@ export function SettingsWindow({ initial, section = null }: { initial: string | 
   const accountsQuery = useAccounts();
   const accounts = accountsQuery.data ?? [];
   const [selected, setSelected] = useState<string | 'general' | 'rules'>(section ?? initial ?? 'general');
-  const [adding, setAdding] = useState(false);
+  // Add Account… opens its window; what it adds is chosen here.
+  const addAccount = useAccountSetup((accountId) => setSelected(accountId));
   const [remote, setRemote] = useState(() => localStorage.getItem(REMOTE_KEY) === 'always');
   const account = accounts.find((a) => a.id === selected);
   const mail = useMail();
@@ -262,7 +263,7 @@ export function SettingsWindow({ initial, section = null }: { initial: string | 
               trailing={accounts.length > 1 ? <span aria-hidden className={cn('size-2 shrink-0 rounded-full', accountDot(accounts, a.id))} /> : undefined}
             />
           ))}
-          <SidebarRow icon={Plus} label="Add Account…" onClick={() => setAdding(true)} />
+          <SidebarRow icon={Plus} label="Add Account…" onClick={() => addAccount(accounts.length === 0)} />
         </nav>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
@@ -315,17 +316,6 @@ export function SettingsWindow({ initial, section = null }: { initial: string | 
           )}
         </ContentPane>
       </div>
-      {adding && (
-        <AccountSetup
-          first={false}
-          onClose={() => setAdding(false)}
-          onAdded={(a) => {
-            setAdding(false);
-            setSelected(a.id);
-            announceSettings({ kind: 'account', accountId: a.id });
-          }}
-        />
-      )}
     </div>
   );
 }

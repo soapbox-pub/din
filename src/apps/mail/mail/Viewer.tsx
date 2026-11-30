@@ -25,7 +25,7 @@ import { markTabSeen, tabsSeen } from './tabs';
 import { DropdownEntries } from './MenuEntries';
 import { groupConversations, type Conversation } from './conversations';
 import { isSelection, messageTarget, savedViewer, type SavedWindow } from './restore';
-import { AccountSetup } from './AccountSetup';
+import { useAccountSetup } from './accountSetupWindow';
 import { Subscriptions, UnsubscribeDialog } from './Subscriptions';
 import { DialogButton, Overlay } from '@/shared/dialogs';
 import { ContentPane, PillButton, SearchField, ToolButton, Toolbar, ToolbarDivider } from '@/shared/appChrome';
@@ -189,7 +189,6 @@ export function Viewer() {
   const anchor = useRef<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden');
   const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
-  const [dialog, setDialog] = useState<{ kind: 'setup' } | null>(null);
   useSettingsChanges();
   // Whether the Assistant is set up and on, for Open in Assistant; checked again as the window comes forward.
   const [hasAssistant, setHasAssistant] = useState(false);
@@ -222,6 +221,12 @@ export function Viewer() {
     anchor.current = null;
     localStorage.setItem(SELECTION_KEY, JSON.stringify(s));
   }, []);
+
+  // Add a Mail Account, a window of its own: once it's added, the inbox, with its mail.
+  const addAccount = useAccountSetup((accountId) => {
+    setSelection({ kind: 'all', special: 'inbox' });
+    void qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', accountId] });
+  });
 
   const toggleSidebar = useCallback((open: boolean) => {
     setSidebarOpen(open);
@@ -751,7 +756,7 @@ export function Viewer() {
       switch (id) {
         case 'new': return newMessage(defaultAccount);
         case 'window': return void window.open(appLink('mail', { viewer: true }));
-        case 'add-account': return setDialog({ kind: 'setup' });
+        case 'add-account': return addAccount(accounts.length === 0);
         case 'settings': return openMailSettings();
         case 'sidebar': return toggleSidebar(!sidebarOpen);
         case 'unread-only': return filterUnread();
@@ -1007,7 +1012,7 @@ export function Viewer() {
                 onRefresh={refresh}
                 onMarkAllRead={setMarkingRead}
                 onAccountSettings={(accountId) => openMailSettings(accountId)}
-                onAddAccount={() => setDialog({ kind: 'setup' })}
+                onAddAccount={() => addAccount(accounts.length === 0)}
                 labels={labels}
                 onLabel={onLabel}
                 onNewLabel={(accountId) => setLabelDialog({ kind: 'new', accountId, apply: [] })}
@@ -1024,7 +1029,7 @@ export function Viewer() {
 
         <ContentPane inset={showSidebar && !noAccounts} className={showSidebar && noAccounts ? 'border-t-0' : undefined}>
           {noAccounts ? (
-            <Welcome onAdd={() => setDialog({ kind: 'setup' })} />
+            <Welcome onAdd={() => addAccount(true)} />
           ) : selection.kind === 'subscriptions' ? (
             <Subscriptions accounts={accounts} onShowMail={showListMail} />
           ) : current ? (
@@ -1058,17 +1063,6 @@ export function Viewer() {
         </ContentPane>
       </div>
 
-      {dialog?.kind === 'setup' && (
-        <AccountSetup
-          first={accounts.length === 0}
-          onClose={() => setDialog(null)}
-          onAdded={(a) => {
-            setDialog(null);
-            setSelection({ kind: 'all', special: 'inbox' });
-            void qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', a.id] });
-          }}
-        />
-      )}
       {markingRead && (
         <Overlay label="Mark All as Read" onClose={() => setMarkingRead(null)}>
           <div className="space-y-2 px-5 pt-5 pb-4">

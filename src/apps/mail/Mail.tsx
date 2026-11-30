@@ -5,6 +5,7 @@ import { blankSeed, escapeHtml, parseAddresses, type ComposeSeed } from './mail/
 import { Viewer } from './mail/Viewer';
 import { SettingsWindow } from './mail/AccountSettings';
 import { RuleWindow } from './mail/RuleWindow';
+import { AccountSetupWindow } from './mail/AccountSetup';
 import type { RuleSeed } from './mail/api';
 import { savedCompose } from './mail/restore';
 import './mail/mail.css';
@@ -99,6 +100,7 @@ export function Mail() {
   }, [saved]);
   if (settings) return <SettingsWindow initial={settings.account} section={settings.section} />;
   if (rule) return <RuleWindow seed={rule} />;
+  if (windowLaunch().params.window === 'add-account') return <AccountSetupWindow />;
   return seed ? (
     <Suspense>
       <Compose seed={seed} written={written} restored={saved ? { dirty: saved.dirty } : null} files={saved ? undefined : sharedFiles(windowLaunch())} />

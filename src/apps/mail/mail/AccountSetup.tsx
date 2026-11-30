@@ -1,13 +1,16 @@
 import { useState, type FormEvent } from 'react';
-import { ChevronLeft, Loader2 } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
-import { Overlay, DialogButton } from '@/shared/dialogs';
+import { Loader2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
-import type { MailAccount, MailServer, MailSettings } from '@/lib/mail';
-import { useMail } from './api';
+import type { MailServer, MailSettings } from '@/lib/mail';
+import { useWindowTitle } from '@/sdk/react';
+import { useParentLine } from '@/shared/childWindows';
+import { windowLaunch } from '@/shared/launch';
+import { PanelButton, PanelError, PanelField, PanelGroup, PanelNote, PanelPageHeader, PanelRow, PanelWindow } from '@/shared/panelWindow';
+import { useEscapeCloses } from '@/shared/useEscapeCloses';
+import { announceSettings, useMail } from './api';
+import type { AccountSetupMessage } from './accountSetupWindow';
 import { EMAIL } from './format';
 
 type Provider = NonNullable<MailSettings['provider']> | 'other';
@@ -60,35 +63,38 @@ function GoogleWordmark() {
 }
 
 function ServerFields({ title, value, onChange }: { title: string; value: MailServer; onChange: (s: MailServer) => void }) {
-  const id = title.toLowerCase().replace(/\s+/g, '-');
+  const id = title.toLowerCase().replace(/[^a-z]+/g, '-');
   return (
-    <fieldset className="space-y-2 rounded-xl bg-card clay p-3">
-      <legend className="px-1 text-xs font-medium text-muted-foreground">{title}</legend>
-      <div className="grid grid-cols-[1fr_88px] gap-2">
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-host`} className="text-xs">Server</Label>
+    <PanelGroup heading={title}>
+      <div className="grid grid-cols-[1fr_104px]">
+        <PanelField id={`${id}-host`} label="Server" className="pr-2">
           <Input id={`${id}-host`} value={value.host} onChange={(e) => onChange({ ...value, host: e.target.value.trim() })} placeholder="mail.example.com" spellCheck={false} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-port`} className="text-xs">Port</Label>
+        </PanelField>
+        <PanelField id={`${id}-port`} label="Port" className="pl-2">
           <Input id={`${id}-port`} inputMode="numeric" value={String(value.port || '')} onChange={(e) => onChange({ ...value, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} />
-        </div>
+        </PanelField>
       </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-user`} className="text-xs">User Name</Label>
+      <PanelField id={`${id}-user`} label="User Name">
         <Input id={`${id}-user`} value={value.user} onChange={(e) => onChange({ ...value, user: e.target.value.trim() })} spellCheck={false} autoComplete="off" />
-      </div>
-      <label className="flex items-center justify-between gap-3 pt-1 text-[13px]">
-        <span>Use TLS from the start <span className="text-muted-foreground">(otherwise STARTTLS)</span></span>
-        <Switch checked={value.secure} onCheckedChange={(secure) => onChange({ ...value, secure })} />
-      </label>
-    </fieldset>
+      </PanelField>
+      <PanelRow label="Use TLS from the start" detail="Otherwise STARTTLS" htmlFor={`${id}-tls`}>
+        <Switch id={`${id}-tls`} checked={value.secure} onCheckedChange={(secure) => onChange({ ...value, secure })} />
+      </PanelRow>
+    </PanelGroup>
   );
 }
 
-export function AccountSetup({ onClose, onAdded, first }: { onClose: () => void; onAdded: (a: MailAccount) => void; first: boolean }) {
+/**
+ * Add a Mail Account, in a window of its own (`{ window: 'add-account',
+ * first? }`): which provider, then the address and password, and the
+ * servers by hand when they can't be found. The account it adds is
+ * announced to Mail's windows, and the one that opened it chooses it.
+ */
+export function AccountSetupWindow() {
+  const params = windowLaunch().params;
+  const first = params.first === true;
+  const line = useParentLine<AccountSetupMessage, never>(params);
   const mail = useMail();
-  const qc = useQueryClient();
   const [provider, setProvider] = useState<Provider | null>(null);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -96,6 +102,8 @@ export function AccountSetup({ onClose, onAdded, first }: { onClose: () => void;
   const [servers, setServers] = useState<{ imap: MailServer; smtp: MailServer } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useWindowTitle('Add a Mail Account');
+  useEscapeCloses(!busy);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -115,8 +123,9 @@ export function AccountSetup({ onClose, onAdded, first }: { onClose: () => void;
       }
       setBusy('Signing in…');
       const account = await mail.addAccount({ name: address, fullName: fullName.trim(), email: address, password, imap: settings.imap, smtp: settings.smtp });
-      qc.setQueryData<MailAccount[]>(['mail', 'accounts'], (list) => [...(list ?? []), account]);
-      onAdded(account);
+      announceSettings({ kind: 'account', accountId: account.id });
+      line.post({ type: 'added', accountId: account.id });
+      window.close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       // Show what was tried, to fix by hand.
@@ -129,97 +138,110 @@ export function AccountSetup({ onClose, onAdded, first }: { onClose: () => void;
     }
   };
 
-  const hint = provider ? HINTS[provider] : undefined;
+  const back = () => {
+    setProvider(null);
+    setServers(null);
+    setError(null);
+  };
 
-  return (
-    <Overlay label="Add a mail account" onClose={busy ? () => {} : onClose} className="max-w-[440px]">
-      {!provider ? (
-        <div className="p-6">
-          <h2 className="text-center text-[15px] font-semibold">Choose a Mail account provider…</h2>
-          {first && <p className="mt-1 text-center text-[13px] text-muted-foreground">Mail reads and sends email from any account that has IMAP.</p>}
-          <ul className="mt-5 space-y-1.5">
-            {PROVIDERS.map((p) => (
-              <li key={p.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProvider(p.id);
-                    if (p.id === 'proton') setServers({ imap: { host: '127.0.0.1', port: 1143, secure: false, user: '' }, smtp: { host: '127.0.0.1', port: 1025, secure: false, user: '' } });
-                  }}
-                  className="flex h-12 w-full items-center justify-center rounded-xl bg-card clay text-lg outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
-                >
-                  <span className={p.className}>{p.id === 'gmail' ? <GoogleWordmark /> : p.label}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          <div className="mt-5 flex justify-end">
-            <DialogButton onClick={onClose}>{first ? 'Not Now' : 'Cancel'}</DialogButton>
-          </div>
-        </div>
-      ) : (
-        <form onSubmit={(e) => void submit(e)} className="flex min-h-0 flex-col">
-          <div className="min-h-0 space-y-4 overflow-y-auto p-6">
-            <div className="flex items-center gap-2">
-              <button type="button" aria-label="Back" onClick={() => { setProvider(null); setServers(null); setError(null); }} disabled={!!busy} className="grid size-7 place-items-center rounded-md hover:bg-accent">
-                <ChevronLeft className="size-4" />
-              </button>
-              <h2 className="text-[15px] font-semibold">{provider === 'other' ? 'Add a Mail Account' : `Sign in to ${NAMES[provider]}`}</h2>
-            </div>
-            {hint && <p className="rounded-lg bg-muted/60 px-3 py-2 text-[13px] text-muted-foreground">{hint}</p>}
-            {error && (
-              <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] break-words text-destructive">
-                {error}
-              </p>
-            )}
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-name">Name</Label>
-              <Input id="mail-name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name, as people see it" autoComplete="name" />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-email">Email Address</Label>
-              <Input
-                id="mail-email"
-                type="email"
-                autoFocus
-                value={email}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setEmail(v);
-                  if (servers && provider !== 'proton') setServers(null);
-                  if (provider === 'proton') setServers((s) => s && { imap: { ...s.imap, user: v.trim() }, smtp: { ...s.smtp, user: v.trim() } });
+  if (!provider) {
+    return (
+      <PanelWindow
+        title="Add a Mail Account"
+        icon="/icons/apps/mail.png"
+        description={first ? 'Mail reads and sends email from any account that has IMAP. Choose your account’s provider.' : 'Choose your account’s provider.'}
+        footer={<PanelButton onClick={() => window.close()}>{first ? 'Not Now' : 'Cancel'}</PanelButton>}
+      >
+        <ul className="flex flex-col gap-2" aria-label="Providers">
+          {PROVIDERS.map((p) => (
+            <li key={p.id}>
+              <button
+                type="button"
+                autoFocus={p.id === 'icloud'}
+                onClick={() => {
+                  setProvider(p.id);
+                  if (p.id === 'proton') setServers({ imap: { host: '127.0.0.1', port: 1143, secure: false, user: '' }, smtp: { host: '127.0.0.1', port: 1025, secure: false, user: '' } });
                 }}
-                placeholder="name@example.com"
-                autoComplete="email"
-                spellCheck={false}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mail-password">Password</Label>
-              <Input id="mail-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
-            </div>
-            {servers && (
-              <div className="space-y-3">
-                <ServerFields title="Incoming Mail (IMAP)" value={servers.imap} onChange={(imap) => setServers({ ...servers, imap })} />
-                <ServerFields title="Outgoing Mail (SMTP)" value={servers.smtp} onChange={(smtp) => setServers({ ...servers, smtp })} />
-              </div>
-            )}
-          </div>
-          <div className="flex items-center gap-2 border-t border-border/60 px-6 py-3">
-            {busy ? (
-              <span className="flex flex-1 items-center gap-2 text-[13px] text-muted-foreground">
-                <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> {busy}
-              </span>
-            ) : (
-              <button type="button" onClick={() => setServers((s) => s ?? { imap: { host: '', port: 993, secure: true, user: email.trim() }, smtp: { host: '', port: 465, secure: true, user: email.trim() } })} className={cn('flex-1 text-left text-[13px] text-ink-accent hover:underline', servers && 'invisible')}>
-                Server settings…
+                className="flex h-12 w-full items-center justify-center rounded-xl bg-card text-lg clay outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/60"
+              >
+                <span className={p.className}>{p.id === 'gmail' ? <GoogleWordmark /> : p.label}</span>
               </button>
-            )}
-            <DialogButton type="button" onClick={onClose} disabled={!!busy}>Cancel</DialogButton>
-            <DialogButton type="submit" variant="primary" disabled={!!busy || !email || !password}>Sign In</DialogButton>
-          </div>
-        </form>
-      )}
-    </Overlay>
+            </li>
+          ))}
+        </ul>
+      </PanelWindow>
+    );
+  }
+
+  const hint = HINTS[provider];
+  return (
+    <PanelWindow
+      title="Add a Mail Account"
+      icon="/icons/apps/mail.png"
+      pageKey={provider}
+      onKeyDown={(e) => {
+        if (e.key === 'Backspace' && e.target === e.currentTarget && !busy) back();
+      }}
+      footer={
+        <>
+          {busy ? (
+            <span className="mr-auto flex items-center gap-2 text-sm text-muted-foreground" role="status">
+              <Loader2 className="size-4.5 animate-spin motion-reduce:animate-none" aria-hidden /> {busy}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setServers((s) => s ?? { imap: { host: '', port: 993, secure: true, user: email.trim() }, smtp: { host: '', port: 465, secure: true, user: email.trim() } })}
+              className={cn('mr-auto rounded-full px-1 text-sm text-ink-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60', servers && 'invisible')}
+            >
+              Server Settings…
+            </button>
+          )}
+          <PanelButton onClick={() => window.close()} disabled={!!busy}>
+            Cancel
+          </PanelButton>
+          <PanelButton type="submit" form="mail-account-form" variant="primary" disabled={!!busy || !email || !password}>
+            Sign In
+          </PanelButton>
+        </>
+      }
+    >
+      <PanelPageHeader title={provider === 'other' ? 'Other Mail Account' : `Sign in to ${NAMES[provider]}`} onBack={back} />
+      {hint && <PanelNote className="text-sm">{hint}</PanelNote>}
+      {error && <PanelError onDismiss={() => setError(null)}>{error}</PanelError>}
+      <form id="mail-account-form" onSubmit={(e) => void submit(e)} className="contents">
+        <PanelGroup label="Account">
+          <PanelField id="mail-name" label="Name">
+            <Input id="mail-name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name, as people see it" autoComplete="name" />
+          </PanelField>
+          <PanelField id="mail-email" label="Email Address">
+            <Input
+              id="mail-email"
+              type="email"
+              autoFocus
+              value={email}
+              onChange={(e) => {
+                const v = e.target.value;
+                setEmail(v);
+                if (servers && provider !== 'proton') setServers(null);
+                if (provider === 'proton') setServers((s) => s && { imap: { ...s.imap, user: v.trim() }, smtp: { ...s.smtp, user: v.trim() } });
+              }}
+              placeholder="name@example.com"
+              autoComplete="email"
+              spellCheck={false}
+            />
+          </PanelField>
+          <PanelField id="mail-password" label="Password">
+            <Input id="mail-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+          </PanelField>
+        </PanelGroup>
+        {servers && (
+          <>
+            <ServerFields title="Incoming Mail (IMAP)" value={servers.imap} onChange={(imap) => setServers({ ...servers, imap })} />
+            <ServerFields title="Outgoing Mail (SMTP)" value={servers.smtp} onChange={(smtp) => setServers({ ...servers, smtp })} />
+          </>
+        )}
+      </form>
+    </PanelWindow>
   );
 }
