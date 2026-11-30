@@ -104,7 +104,7 @@ export interface FsBridge {
   purge(name?: string): Promise<void>;
   /** The Trash's files folder (created when missing). */
   trashDir(): Promise<string>;
-  /** Everything the Properties dialog shows about a path. */
+  /** Everything Files' Properties window shows about a path. */
   details(path: string): Promise<FsDetails>;
   /** Total size and item counts beneath a folder. */
   du(path: string): Promise<FsDiskUsage>;

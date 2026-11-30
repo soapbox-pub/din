@@ -349,7 +349,7 @@ expose('fs', {
   trashDir: () => ipcRenderer.invoke('fs:trashDir'),
 
   /**
-   * Everything the Properties dialog shows about a path.
+   * Everything Files' Properties window shows about a path.
    * @param {string} path
    */
   details: (path) => ipcRenderer.invoke('fs:details', path),

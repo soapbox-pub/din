@@ -60,6 +60,7 @@ import { windowLaunchFiles } from '@/shared/fileHandles';
 import { useDin, useWindowFocused, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
 import { appLink, canOpenApp, windowLaunch } from '@/shared/launch';
 import { TabStrip } from '@/shared/TabStrip';
+import { useChildLine } from '@/shared/childWindows';
 import { adoptedTab, useDinTabTransfer } from '@/shared/dinTabTransfer';
 import { dinWindowMove } from '@/shared/dinWindowMove';
 import { BarsStaggeredIcon } from '@/components/icons/BarsStaggeredIcon';
@@ -96,7 +97,8 @@ import { EntryView } from './files/EntryViews';
 import { GRID_ZOOMS } from './files/layout';
 import type { SortKey, SortOrder, ViewMode } from './files/EntryViews';
 import { Sidebar } from './files/Sidebar';
-import { CompressDialog, ConfirmDialog, PropertiesDialog, ShortcutsDialog } from './files/Dialogs';
+import { ConfirmDialog } from './files/Dialogs';
+import { FILES_WINDOW_SIZES, openFilesWindow, type CompressMessage } from './files/childWindows';
 import { FileViewerBody } from '@/shared/FileViewerBody';
 import { canDropInto, draggedFiles, dropCopies, endFilesDrag, startFilesDrag, takeDrop } from './files/drag';
 import { broadcastInvalidate, onInvalidate, popUndo, pushUndo, runUndo } from './files/windows';
@@ -481,12 +483,8 @@ function useSharedBookmarks(home: string | undefined) {
   };
 }
 
-type Dialog =
-  | { type: 'properties'; names: string[] }
-  | { type: 'compress'; names: string[]; error: string | null; pending: boolean }
-  | { type: 'delete'; names: string[]; reason?: string }
-  | { type: 'emptyTrash' }
-  | { type: 'shortcuts' };
+/** What a tab asks in a dialog; Properties, Compress and Keyboard Shortcuts are windows (files/childWindows.ts). */
+type Dialog = { type: 'delete'; names: string[]; reason?: string } | { type: 'emptyTrash' };
 
 /** `feature`: the optional feature what failed needs, whose Install button goes beside it. */
 type Status = { kind: 'busy' | 'error' | 'info'; text: string; feature?: string } | null;
@@ -1071,24 +1069,31 @@ function FileBrowserTab({
     void fs.cancelExtract(extractJob);
   }, [extractJob, fs]);
 
+  // Compress… is a window of its own, on this tab's line: it makes the
+  // archive, and this tab shows it selected (if it's still in that folder)
+  // and can undo it.
+  const compressLine = useChildLine<never, CompressMessage>((message) => {
+    if (message.type !== 'compressed') return;
+    const out = message.path;
+    refresh(parentPath(out));
+    if (parentPath(out) === cwd) setPending({ names: [basename(out)] });
+    pushUndo(din, `creation of “${basename(out)}”`, { kind: 'trash', paths: [out] });
+    requestAnimationFrame(focusView);
+  });
   const compress = useCallback(
-    (names: string[], fileName: string) => {
-      if (cwd === null) return;
-      setDialog({ type: 'compress', names, error: null, pending: true });
-      fs.compress(cwd, names, fileName).then(
-        (out) => {
-          setDialog(null);
-          refresh(cwd);
-          setPending({ names: [basename(out)] });
-          pushUndo(din, `creation of “${basename(out)}”`, { kind: 'trash', paths: [out] });
-          requestAnimationFrame(focusView);
-        },
-        (error: unknown) =>
-          setDialog({ type: 'compress', names, error: cleanFsError(error), pending: false }),
-      );
+    (names: string[]) => {
+      if (cwd !== null && names.length > 0) compressLine.open({ window: 'compress', dir: cwd, names }, FILES_WINDOW_SIZES.compress);
     },
-    [din, cwd, fs, refresh, focusView],
+    [cwd, compressLine],
   );
+  /** Properties of these items in this folder (none: the folder itself), in a window of their own. */
+  const showProperties = useCallback(
+    (names: string[]) => {
+      if (cwd !== null) openFilesWindow({ window: 'properties', dir: cwd, names });
+    },
+    [cwd],
+  );
+  const showShortcuts = useCallback(() => openFilesWindow({ window: 'shortcuts' }), []);
 
   const restore = useCallback(
     (names: string[]) => {
@@ -1340,7 +1345,7 @@ function FileBrowserTab({
       if (key === 'Home' && home.data) return handled(), navigate(home.data);
       if (key === 'Enter' && !inField) {
         handled();
-        setDialog({ type: 'properties', names: selectedNames });
+        showProperties(selectedNames);
         return;
       }
     }
@@ -1386,7 +1391,7 @@ function FileBrowserTab({
         });
         return;
       }
-      if (key === '/' || key === '?') return handled(), setDialog({ type: 'shortcuts' });
+      if (key === '/' || key === '?') return handled(), showShortcuts();
     }
     if (ctrl || e.altKey) return;
 
@@ -1427,7 +1432,7 @@ function FileBrowserTab({
         }
         return;
       case 'F1':
-        return handled(), setDialog({ type: 'shortcuts' });
+        return handled(), showShortcuts();
       case 'Escape':
         handled();
         if (quickLook) setQuickLook(false);
@@ -1752,10 +1757,10 @@ function FileBrowserTab({
                 Empty Trash…
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onSelect={() => setDialog({ type: 'properties', names: [] })}>
+            <DropdownMenuItem onSelect={() => showProperties([])}>
               Folder Properties
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setDialog({ type: 'shortcuts' })}>
+            <DropdownMenuItem onSelect={showShortcuts}>
               Keyboard Shortcuts <DropdownMenuShortcut>F1</DropdownMenuShortcut>
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -1777,10 +1782,7 @@ function FileBrowserTab({
               onRemoveBookmark={bookmarks.remove}
               onDrop={transfer}
               onEmptyTrash={() => setDialog({ type: 'emptyTrash' })}
-              onProperties={(p) => {
-                if (p !== cwd) navigate(p);
-                setDialog({ type: 'properties', names: [] });
-              }}
+              onProperties={(p) => openFilesWindow({ window: 'properties', dir: p, names: [] })}
             />
           </div>
         )}
@@ -1978,9 +1980,7 @@ function FileBrowserTab({
                         )}
                         <ContextMenuItem
                           disabled={inSubfolder}
-                          onSelect={() =>
-                            setDialog({ type: 'compress', names: selectedNames, error: null, pending: false })
-                          }
+                          onSelect={() => compress(selectedNames)}
                         >
                           Compress…
                         </ContextMenuItem>
@@ -2035,7 +2035,7 @@ function FileBrowserTab({
                       Delete Permanently… <ContextMenuShortcut>Shift+Del</ContextMenuShortcut>
                     </ContextMenuItem>
                     <ContextMenuSeparator />
-                    <ContextMenuItem onSelect={() => setDialog({ type: 'properties', names: selectedNames })}>
+                    <ContextMenuItem onSelect={() => showProperties(selectedNames)}>
                       Properties <ContextMenuShortcut>Alt+Enter</ContextMenuShortcut>
                     </ContextMenuItem>
                   </>
@@ -2079,7 +2079,7 @@ function FileBrowserTab({
                         Empty Trash…
                       </ContextMenuItem>
                     )}
-                    <ContextMenuItem onSelect={() => setDialog({ type: 'properties', names: [] })}>
+                    <ContextMenuItem onSelect={() => showProperties([])}>
                       Properties
                     </ContextMenuItem>
                   </>
@@ -2180,29 +2180,6 @@ function FileBrowserTab({
           </div>
         )}
 
-        {dialog?.type === 'properties' && cwd && (
-          <PropertiesDialog
-            dir={cwd}
-            entries={dialog.names.map((n) => entries[byName.get(n) ?? -1]).filter(Boolean)}
-            onClose={() => {
-              setDialog(null);
-              focusView();
-            }}
-          />
-        )}
-        {dialog?.type === 'compress' && (
-          <CompressDialog
-            defaultName={dialog.names.length === 1 ? dialog.names[0].replace(/(\.[^.]+)+$/, '') || dialog.names[0] : 'Archive'}
-            count={dialog.names.length}
-            pending={dialog.pending}
-            error={dialog.error}
-            onSubmit={(fileName) => compress(dialog.names, fileName)}
-            onCancel={() => {
-              setDialog(null);
-              focusView();
-            }}
-          />
-        )}
         {dialog?.type === 'delete' && dialog.names.length > 0 && (
           <ConfirmDialog
             title={`Delete ${describe(dialog.names)} permanently?`}
@@ -2224,14 +2201,6 @@ function FileBrowserTab({
             pending={status?.kind === 'busy'}
             onConfirm={emptyTrash}
             onCancel={() => {
-              setDialog(null);
-              focusView();
-            }}
-          />
-        )}
-        {dialog?.type === 'shortcuts' && (
-          <ShortcutsDialog
-            onClose={() => {
               setDialog(null);
               focusView();
             }}
