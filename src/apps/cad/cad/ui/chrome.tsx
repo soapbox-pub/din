@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 import { DropdownMenu as Menu } from 'radix-ui';
 import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useDialogFrame } from '@/shared/dialogWindows';
+import { DialogPanel } from '@/shared/dialogWindowFrame';
 import { FOCUS, keepFocus } from './style';
 
 /**
@@ -176,18 +178,7 @@ export function Button({ primary, className, ...props }: React.ComponentProps<'b
   );
 }
 
-/** A dark dialog inside the window, AutoCAD style: title bar, body, buttons on the right. */
-export function Dialog({
-  title,
-  onCancel,
-  onOk,
-  okLabel = 'OK',
-  cancelLabel = 'Cancel',
-  children,
-  footer,
-  width = 420,
-  className,
-}: {
+type DialogProps = {
   title: string;
   onCancel: () => void;
   onOk?: () => void;
@@ -197,7 +188,41 @@ export function Dialog({
   footer?: React.ReactNode;
   width?: number;
   className?: string;
-}) {
+  /** How wide its body runs in a window of its own; wide when `width` is over 560. */
+  windowWidth?: 'normal' | 'wide';
+};
+
+/** AutoCAD's dark gray, under a dialog's body in a window of its own. */
+export const DIALOG_SURFACE = 'rounded-[4px] bg-[#333a45] p-4 text-[12.5px] text-[#e3e8ef] [color-scheme:dark]';
+
+/**
+ * A dialog: in a window of its own when CAD opened one for it
+ * (src/shared/dialogWindows.ts), dressed as Windows does with its body on
+ * AutoCAD's gray; otherwise a dark dialog over the drawing.
+ */
+export function Dialog(props: DialogProps) {
+  const frame = useDialogFrame();
+  if (!frame) return <OverlayDialog {...props} />;
+  const { title, onCancel, onOk, okLabel, cancelLabel, children, footer, width = 420, windowWidth } = props;
+  return (
+    <DialogPanel title={title} onCancel={onCancel} onOk={onOk} okLabel={okLabel} cancelLabel={cancelLabel ?? (onOk ? 'Cancel' : 'Close')} extra={footer} width={windowWidth ?? (width > 560 ? 'wide' : 'normal')}>
+      {children}
+    </DialogPanel>
+  );
+}
+
+/** A dark dialog inside the window, AutoCAD style: title bar, body, buttons on the right. */
+function OverlayDialog({
+  title,
+  onCancel,
+  onOk,
+  okLabel = 'OK',
+  cancelLabel = 'Cancel',
+  children,
+  footer,
+  width = 420,
+  className,
+}: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;

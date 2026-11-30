@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
+import { bundledIconProps } from '@/shared/iconSizes';
 import { DEFAULT_DIMSTYLE, type Block, type DimStyle, type Drawing, type TextStyle } from '../model';
 import { boxValid, emptyBox } from '../geom';
 import { entityGeom, primBox } from '../prims';
@@ -23,7 +24,7 @@ export function UnitsDialog({ drawing, onCancel, onOk }: { drawing: Drawing; onC
   );
   const sample = (1.5).toFixed(h.luprec);
   return (
-    <Dialog title="Drawing Units" onCancel={onCancel} onOk={() => onOk(h)} width={460}>
+    <Dialog title="Drawing Units" onCancel={onCancel} onOk={() => onOk(h)} width={460} windowWidth="wide">
       <div className="grid grid-cols-2 gap-x-6 gap-y-1">
         <fieldset className="space-y-1">
           <legend className="mb-1 text-[12px] font-semibold text-[#dfe4ec]">Length</legend>
@@ -393,6 +394,23 @@ export function DimStyleDialog({ drawing, onCancel, onOk }: { drawing: Drawing; 
             </div>
           </div>
         )}
+      </div>
+    </Dialog>
+  );
+}
+
+// ---- About ------------------------------------------------------------------------------------
+
+export function AboutDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Dialog title="About CAD" onCancel={onClose} cancelLabel="Close" width={440}>
+      <div className="flex gap-4">
+        <img {...bundledIconProps('/icons/apps/cad.png')} alt="" className="size-16" />
+        <div className="space-y-2 text-[12.5px] text-[#c4ccd7]">
+          <p className="text-[15px] font-semibold text-white">CAD</p>
+          <p>2D drafting that opens DWG drawings from AutoCAD R13 through AutoCAD 2018 and later and DXF files of any version, and saves AutoCAD 2000 DWG files every AutoCAD and DWG viewer reads, or AutoCAD 2004 DXF for programs that only take DXF.</p>
+          <p className="text-[11.5px] text-[#8e98a6]">DWG reading by LibreDWG (GPL-3.0). AutoCAD is a trademark of Autodesk, Inc.; CAD isn’t affiliated with Autodesk.</p>
+        </div>
       </div>
     </Dialog>
   );

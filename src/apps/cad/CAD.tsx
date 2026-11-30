@@ -57,7 +57,10 @@ import { CAP, ensureFonts, fontFamily } from './cad/text';
 import { findTextStyle } from './cad/model';
 import { Ribbon, type RibbonTabId } from './cad/ui/ribbon';
 import { LayerManager, PropertiesPalette, type LayerIsolation } from './cad/ui/palettes';
-import { DimStyleDialog, DraftingDialog, InsertDialog, TextStyleDialog, UnitsDialog, type DraftSettings } from './cad/ui/dialogs';
+import type { DraftSettings } from './cad/ui/dialogs';
+import { DIALOG_SIZES, type DimStyleResult, type InsertResult, type TextStyleResult } from './cad/ui/cadDialogs';
+import { useDialogWindows } from '@/shared/dialogWindows';
+import { DialogWindow } from '@/shared/dialogWindowFrame';
 import { DropdownMenu as Menu } from 'radix-ui';
 import { Button, Dialog, MenuContent, MenuItem, MenuSeparator } from './cad/ui/chrome';
 import { FOCUS, keepFocus } from './cad/ui/style';
@@ -267,6 +270,9 @@ function CADWindow() {
   const [cursorInfo, setCursorInfo] = useState<Vec | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const dialogWindows = useDialogWindows();
+  // Only a question over the drawing holds its keys; the rest are windows of their own.
+  const modal = dialog?.kind === 'unsaved' || dialog?.kind === 'dropped';
   const [layersOpen, setLayersOpen] = useState(false);
   const [layersPos, setLayersPos] = useState<Vec | null>(null);
   const [layerIso, setLayerIso] = useState<LayerIsolation>(null);
@@ -1695,10 +1701,10 @@ function CADWindow() {
 
   // Keys go to the window: at first, and after dialogs close.
   useEffect(() => {
-    if (dialog || textEdit) return;
+    if (modal || textEdit) return;
     const a = document.activeElement;
     if (!a || a === document.body || !rootRef.current?.contains(a)) rootRef.current?.focus({ preventScroll: true });
-  }, [dialog, textEdit, noDoc]);
+  }, [modal, textEdit, noDoc]);
 
   // ---- Title bar ------------------------------------------------------------------------------------
 
@@ -2104,8 +2110,11 @@ function CADWindow() {
       </div>
 
       {dialog?.kind === 'units' && doc && (
-        <UnitsDialog
-          drawing={doc}
+        <DialogWindow<Drawing['header']>
+          windows={dialogWindows}
+          name="units"
+          data={() => docRef.current}
+          size={DIALOG_SIZES.units}
           onCancel={() => setDialog(null)}
           onOk={(h) => {
             setDialog(null);
@@ -2114,8 +2123,11 @@ function CADWindow() {
         />
       )}
       {dialog?.kind === 'drafting' && (
-        <DraftingDialog
-          s={settings}
+        <DialogWindow<DraftSettings>
+          windows={dialogWindows}
+          name="drafting"
+          params={{ settings }}
+          size={DIALOG_SIZES.drafting}
           onCancel={() => setDialog(null)}
           onOk={(v) => {
             setDialog(null);
@@ -2124,8 +2136,11 @@ function CADWindow() {
         />
       )}
       {dialog?.kind === 'insert' && doc && (
-        <InsertDialog
-          drawing={doc}
+        <DialogWindow<InsertResult>
+          windows={dialogWindows}
+          name="insert"
+          data={() => docRef.current}
+          size={DIALOG_SIZES.insert}
           onCancel={() => {
             const r = dialog.resolve;
             setDialog(null);
@@ -2139,10 +2154,13 @@ function CADWindow() {
         />
       )}
       {dialog?.kind === 'textstyle' && doc && (
-        <TextStyleDialog
-          drawing={doc}
+        <DialogWindow<TextStyleResult>
+          windows={dialogWindows}
+          name="textstyle"
+          data={() => docRef.current}
+          size={DIALOG_SIZES.textstyle}
           onCancel={() => setDialog(null)}
-          onOk={(styles, cur) => {
+          onOk={([styles, cur]) => {
             setDialog(null);
             const d = docRef.current!;
             commit('Text Style', { ...d, textStyles: styles, header: { ...d.header, textstyle: cur } });
@@ -2150,30 +2168,22 @@ function CADWindow() {
         />
       )}
       {dialog?.kind === 'dimstyle' && doc && (
-        <DimStyleDialog
-          drawing={doc}
+        <DialogWindow<DimStyleResult>
+          windows={dialogWindows}
+          name="dimstyle"
+          data={() => docRef.current}
+          size={DIALOG_SIZES.dimstyle}
           onCancel={() => setDialog(null)}
-          onOk={(styles, cur) => {
+          onOk={([styles, cur]) => {
             setDialog(null);
             const d = docRef.current!;
-            // Dimensions in a changed style get drawn again.
-            const changed = new Set(styles.filter((s) => d.dimStyles.find((o) => o.name === s.name) !== s).map((s) => s.name));
+            // Dimensions in a changed style get drawn again: a style the window changed is a new object.
+            const changed = new Set(styles.filter((s) => JSON.stringify(d.dimStyles.find((o) => o.name === s.name)) !== JSON.stringify(s)).map((s) => s.name));
             commit('Dimension Style', { ...d, dimStyles: styles, header: { ...d.header, dimstyle: cur }, entities: d.entities.map((e) => (e.type === 'dim' && changed.has(e.style) ? { ...e, block: undefined } : e)) });
           }}
         />
       )}
-      {dialog?.kind === 'about' && (
-        <Dialog title="About CAD" onCancel={() => setDialog(null)} cancelLabel="Close" width={440}>
-          <div className="flex gap-4">
-            <img {...bundledIconProps('/icons/apps/cad.png')} alt="" className="size-16" />
-            <div className="space-y-2 text-[12.5px] text-[#c4ccd7]">
-              <p className="text-[15px] font-semibold text-white">CAD</p>
-              <p>2D drafting that opens DWG drawings from AutoCAD R13 through AutoCAD 2018 and later and DXF files of any version, and saves AutoCAD 2000 DWG files every AutoCAD and DWG viewer reads, or AutoCAD 2004 DXF for programs that only take DXF.</p>
-              <p className="text-[11.5px] text-[#8e98a6]">DWG reading by LibreDWG (GPL-3.0). AutoCAD is a trademark of Autodesk, Inc.; CAD isn’t affiliated with Autodesk.</p>
-            </div>
-          </div>
-        </Dialog>
-      )}
+      {dialog?.kind === 'about' && <DialogWindow<void> windows={dialogWindows} name="about" size={DIALOG_SIZES.about} onCancel={() => setDialog(null)} onOk={() => setDialog(null)} />}
       {dialog?.kind === 'dropped' && (
         <Dialog title="Opening" onCancel={() => setDialog(null)} cancelLabel="OK" width={440}>
           <p className="text-[12.5px] text-[#dfe4ec]">Some objects in this drawing can’t be shown or kept here: {dialog.text}.</p>
