@@ -24,6 +24,9 @@ import {
   type Negative,
 } from './formats';
 import { CATEGORIES, FUNCTIONS } from './functions';
+import type { BorderResult, FormatPart, FormatResult } from './formatResult';
+
+export type { BorderResult, FormatResult } from './formatResult';
 import type { BorderSide, BorderStyle, Font, HAlign, Style, VAlign } from './model';
 import { formatValue } from './numfmt';
 import type { Scalar } from './values';
@@ -120,20 +123,6 @@ function Swatches({ theme, value, onPick, none }: { theme: Theme; value: string 
 
 // ---- Format Cells ---------------------------------------------------------------------------------
 
-export interface BorderResult {
-  top?: BorderSide | null;
-  bottom?: BorderSide | null;
-  left?: BorderSide | null;
-  right?: BorderSide | null;
-  insideH?: BorderSide | null;
-  insideV?: BorderSide | null;
-}
-
-export interface FormatResult {
-  patch: (s: Style) => Style;
-  borders: BorderResult | null;
-  merge: boolean | null;
-}
 
 const NEG_LABELS: Record<Negative, (s: string) => React.ReactNode> = {
   '-': (s) => `-${s}`,
@@ -197,8 +186,8 @@ export function FormatCellsDialog({
   onCancel: () => void;
 }) {
   const [tab, setTab] = useState<FormatTab>(initialTab);
-  const [touched, setTouched] = useState(new Set<string>());
-  const touch = (k: string) => setTouched((t) => new Set(t).add(k));
+  const [touched, setTouched] = useState(new Set<FormatPart>());
+  const touch = (k: FormatPart) => setTouched((t) => new Set(t).add(k));
   // Number
   const [code, setCode] = useState(style.numFmt);
   const [cat, setCat] = useState<FmtCategory>(categoryOf(style.numFmt));
@@ -273,19 +262,8 @@ export function FormatCellsDialog({
   const ok = () => {
     const t = touched;
     onOk({
-      patch: (s) => {
-        let n = { ...s };
-        if (t.has('numFmt')) n.numFmt = code;
-        if (t.has('h')) n.h = h;
-        if (t.has('v')) n.v = v;
-        if (t.has('indent')) n.indent = indent || undefined;
-        if (t.has('wrap')) n.wrap = wrap || undefined;
-        if (t.has('shrink')) n.shrink = shrink || undefined;
-        if (t.has('rotate')) n.rotate = rotate > 0 ? rotate : rotate < 0 ? 90 - rotate : undefined;
-        if (t.has('font')) n = { ...n, font: { ...font } };
-        if (t.has('fill')) n.fill = fill;
-        return n;
-      },
+      touched: [...t],
+      values: { numFmt: code, h, v, indent, wrap, shrink, rotate, font, fill },
       borders: t.has('border') ? borders : null,
       merge: t.has('merge') ? merge : null,
     });
@@ -655,27 +633,31 @@ export interface FindOptions {
   workbook: boolean;
 }
 
-export function FindDialog({ replace, initial, onFind, onReplace, onReplaceAll, onClose }: { replace: boolean; initial: string; onFind: (o: FindOptions) => string | null; onReplace: (o: FindOptions) => string | null; onReplaceAll: (o: FindOptions) => string; onClose: () => void }) {
+/** What Find and Replace says after a search, now or once the document answers. */
+type FindAnswer = string | null | Promise<string | null>;
+
+export function FindDialog({ replace, initial, onFind, onReplace, onReplaceAll, onClose }: { replace: boolean; initial: string; onFind: (o: FindOptions) => FindAnswer; onReplace: (o: FindOptions) => FindAnswer; onReplaceAll: (o: FindOptions) => FindAnswer; onClose: () => void }) {
   const [tab, setTab] = useState<'find' | 'replace'>(replace ? 'replace' : 'find');
   const [o, setO] = useState<FindOptions>({ what: initial, with: '', matchCase: false, entire: false, inFormulas: true, byColumns: false, workbook: false });
   const [more, setMore] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const set = (p: Partial<FindOptions>) => setO((x) => ({ ...x, ...p }));
+  const say = (answer: FindAnswer) => void Promise.resolve(answer).then(setMsg);
   return (
     <OfficeDialog
       title="Find and Replace"
       onCancel={onClose}
-      onOk={() => setMsg(onFind(o))}
+      onOk={() => say(onFind(o))}
       width={480}
       footer={
         <>
           {tab === 'replace' && (
             <>
-              <OfficeButton onClick={() => setMsg(onReplaceAll(o))}>Replace All</OfficeButton>
-              <OfficeButton onClick={() => setMsg(onReplace(o))}>Replace</OfficeButton>
+              <OfficeButton onClick={() => say(onReplaceAll(o))}>Replace All</OfficeButton>
+              <OfficeButton onClick={() => say(onReplace(o))}>Replace</OfficeButton>
             </>
           )}
-          <OfficeButton primary onClick={() => setMsg(onFind(o))}>
+          <OfficeButton primary onClick={() => say(onFind(o))}>
             Find Next
           </OfficeButton>
           <OfficeButton onClick={onClose}>Close</OfficeButton>
@@ -978,12 +960,12 @@ export function NameManagerDialog({ names, onEdit, onDelete, onNew, onClose }: {
   );
 }
 
-export function DefineNameDialog({ initial, onOk, onCancel }: { initial: { name: string; formula: string }; onOk: (name: string, formula: string) => string | null; onCancel: () => void }) {
+export function DefineNameDialog({ initial, onOk, onCancel }: { initial: { name: string; formula: string }; onOk: (name: string, formula: string) => string | null | Promise<string | null>; onCancel: () => void }) {
   const [name, setName] = useState(initial.name);
   const [formula, setFormula] = useState(`=${initial.formula}`);
   const [error, setError] = useState<string | null>(null);
   return (
-    <OfficeDialog title={initial.name ? 'Edit Name' : 'New Name'} onOk={() => setError(onOk(name.trim(), formula.replace(/^=/, '').trim()))} onCancel={onCancel} width={420}>
+    <OfficeDialog title={initial.name ? 'Edit Name' : 'New Name'} onOk={() => void Promise.resolve(onOk(name.trim(), formula.replace(/^=/, '').trim())).then(setError)} onCancel={onCancel} width={420}>
       <Field label="Name:">
         <input data-autofocus value={name} onChange={(e) => setName(e.target.value)} className={cn(FIELD, 'w-60')} />
       </Field>

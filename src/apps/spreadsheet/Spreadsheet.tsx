@@ -25,6 +25,7 @@ import {
 } from '@/shared/office/chrome';
 import { stepFontSize } from '@/shared/office/fonts';
 import { extOf, useOfficeFile } from '@/shared/office/useOfficeFile';
+import { useOfficeWindows } from '@/shared/office/officeWindows';
 import {
   cellKey,
   cellName,
@@ -45,22 +46,17 @@ import { readDelimited, writeDelimited, parseDelimited } from './sheet/csv';
 import {
   ChoiceDialog,
   DefineNameDialog,
-  FindDialog,
-  FormatCellsDialog,
   GoToDialog,
-  InsertFunctionDialog,
-  LinkDialog,
   MessageDialog,
-  MoveSheetDialog,
-  NameManagerDialog,
   NumberDialog,
   PickListDialog,
-  RemoveDuplicatesDialog,
-  SortDialog,
   ZoomDialog,
   type FindOptions,
   type FormatResult,
+  type NameRow,
 } from './sheet/dialogs';
+import { patchStyle } from './sheet/formatResult';
+import type { SheetWindows } from './sheet/windows';
 import { autoClose, coloredRefs, normalizeFormula, suggest } from './sheet/editing';
 import { todaySerial, nowSerial } from './sheet/dates';
 import { autofitHeight, autofitWidth, fitRowsOnLoad } from './sheet/fit';
@@ -143,24 +139,29 @@ interface Edit {
 
 type Clip = ops.Clip;
 
+/** The dialogs asked over the workbook: a quick question, a value or a message. */
 type Dialog =
-  | { kind: 'format'; tab: FormatTab }
-  | { kind: 'function'; category?: string }
-  | { kind: 'find'; replace: boolean }
   | { kind: 'goto' }
   | { kind: 'size'; what: 'row' | 'col' | 'std' }
   | { kind: 'insert' }
   | { kind: 'delete' }
   | { kind: 'zoom' }
-  | { kind: 'moveSheet' }
   | { kind: 'unhide' }
   | { kind: 'message'; title: string; text: React.ReactNode }
+  | { kind: 'defineName'; name: string; formula: string }
+  | null;
+
+/** Every dialog, those in windows of their own (sheet/windows.ts) too. */
+type DialogRequest =
+  | Dialog
+  | { kind: 'format'; tab: FormatTab }
+  | { kind: 'function'; category?: string }
+  | { kind: 'find'; replace: boolean }
+  | { kind: 'moveSheet' }
   | { kind: 'sort'; g: Range; header: boolean }
   | { kind: 'dups'; g: Range; header: boolean }
   | { kind: 'names' }
-  | { kind: 'defineName'; name: string; formula: string; old?: string }
-  | { kind: 'link' }
-  | null;
+  | { kind: 'link' };
 
 const isFormulaText = (t: string) => t.startsWith('=');
 const one = (r: number, c: number): Range => ({ r0: r, c0: c, r1: r, c1: c });
@@ -185,7 +186,7 @@ export function Spreadsheet() {
   const zoom = view.zoom;
   const [edit, setEdit] = useState<Edit | null>(null);
   const [clip, setClip] = useState<Clip | null>(null);
-  const [dialog, setDialog] = useState<Dialog>(null);
+  const [dialog, setModal] = useState<Dialog>(null);
   const [backstage, setBackstage] = useState<BackstagePage | null>(null);
   const [tab, setTab] = useState('home');
   const [collapsed, setCollapsed] = useState(false);
@@ -225,7 +226,7 @@ export function Spreadsheet() {
   if (circKey !== circSeen) {
     setCircSeen(circKey);
     if (circKey && circSeen !== 'loaded' && hist.index > 0) {
-      setDialog({
+      setModal({
         kind: 'message',
         title: 'Spreadsheet',
         text: 'There are one or more circular references where a formula refers to its own cell either directly or indirectly. This might cause them to calculate incorrectly.\n\nTry removing or changing these references, or moving the formulas to different cells.',
@@ -1096,7 +1097,7 @@ export function Spreadsheet() {
   };
 
   const applyFormatResult = (res: FormatResult) => {
-    let out = ops.formatRanges(wb, si, sel.ranges, res.patch);
+    let out = ops.formatRanges(wb, si, sel.ranges, (st) => patchStyle(res, st));
     if (res.borders) {
       const b = res.borders;
       for (const g of sel.ranges) {
@@ -1399,6 +1400,182 @@ export function Spreadsheet() {
     const v: Scalar = text ? text : cell && (cell.v !== null || cell.f !== undefined) ? cell.v : url.replace(/^#/, '');
     const next: Cell = cell?.f !== undefined && !text ? { ...cell, s } : { v, s };
     push(ops.updateSheet(wb, si, (x) => ({ ...ops.withCells(x, [[k, next]]), links: new Map(x.links).set(k, url) })), 'Insert Hyperlink');
+  };
+
+  const removeLink = () => {
+    const k = cellKey(sel.active.r, sel.active.c);
+    push(
+      ops.updateSheet(wb, si, (x) => {
+        const links = new Map(x.links);
+        links.delete(k);
+        return { ...x, links };
+      }),
+      'Remove Hyperlink',
+    );
+  };
+
+  /** The workbook's names as Name Manager lists them. */
+  const nameRows = (): NameRow[] =>
+    wb.names
+      .filter((n) => !n.hidden)
+      .map((n) => {
+        const v = evaluateText(calc, n.formula, n.sheet ?? si);
+        const shown = typeof v === 'object' && v !== null && !isErr(v) && 'kind' in v ? (v.kind === 'ref' ? String(calc.value(v.sheet, v.r0, v.c0) ?? '') : '{…}') : v === null ? '' : typeof v === 'number' ? numberToText(v) : String(v);
+        return { name: n.name, formula: n.formula, scope: n.sheet === null ? 'Workbook' : (wb.sheets[n.sheet]?.name ?? ''), value: shown };
+      });
+
+  /** Move or Copy's OK: the active sheet moved, or a copy of it put, before sheet `before`. */
+  const moveOrCopySheet = (before: number, copy: boolean) => {
+    if (copy) {
+      const out = ops.duplicateSheet(wb, si, before);
+      push(out, 'Copy Sheet', before);
+      setActive(before);
+    } else if (before !== si && before !== si + 1) {
+      const to = before > si ? before - 1 : before;
+      push(ops.moveSheet(wb, si, to), 'Move Sheet', to);
+      setActive(to);
+    }
+  };
+
+  /** Defines a name (or changes one, `old`), or says why it won't do. */
+  const defineName = (name: string, formula: string, old?: string): string | null => {
+    if (!/^[A-Za-z_\\][\w.]*$/.test(name) || /^[A-Za-z]{1,3}\d+$/.test(name) || /^(r|c)$/i.test(name)) return 'The name you entered is not valid.';
+    if (wb.names.some((n) => n.name.toLowerCase() === name.toLowerCase() && n.name !== old)) return 'The name already exists. Enter a unique name.';
+    try {
+      parseFormula(formula);
+    } catch {
+      return 'There’s a problem with the reference.';
+    }
+    const names = wb.names.filter((n) => n.name !== old);
+    names.push({ name, formula, sheet: null });
+    push({ ...wb, names }, 'Define Name');
+    return null;
+  };
+
+  const findAnswer = (o: FindOptions): string | null => {
+    const hit = findNext(o);
+    if (!hit) return 'Spreadsheet couldn’t find what you were looking for.';
+    findState.current = hit;
+    setActive(hit.sheet);
+    setSelFor(wb.sheets[hit.sheet].id, selOf(hit.r, hit.c));
+    requestAnimationFrame(() => gridApi.current?.reveal(hit.r, hit.c));
+    return `${quoteSheet(wb.sheets[hit.sheet].name)}!${cellName(hit.r, hit.c)}`;
+  };
+
+  const replaceAnswer = (o: FindOptions): string | null => {
+    if (!o.what) return null;
+    const cell = sheet.cells.get(cellKey(sel.active.r, sel.active.c));
+    const rep = cell ? replaceIn(cell, o) : null;
+    if (rep) push(ops.setCell(wb, si, sel.active.r, sel.active.c, rep), 'Replace');
+    const hit = findNext(o);
+    if (hit) {
+      findState.current = hit;
+      setActive(hit.sheet);
+      setSelFor(wb.sheets[hit.sheet].id, selOf(hit.r, hit.c));
+    }
+    return rep ? 'Replaced.' : hit ? null : 'Spreadsheet couldn’t find a match.';
+  };
+
+  const replaceAllAnswer = (o: FindOptions): string | null => {
+    if (!o.what) return null;
+    let out = wb;
+    let n = 0;
+    const sheetsTo = o.workbook ? [...wb.sheets.keys()] : [si];
+    for (const s of sheetsTo) {
+      const updates: [number, Cell | null][] = [];
+      for (const [k, cell] of wb.sheets[s].cells) {
+        const rep = replaceIn(cell, o);
+        if (rep) {
+          updates.push([k, rep]);
+          n++;
+        }
+      }
+      if (updates.length) out = ops.updateSheet(out, s, (x) => ops.withCells(x, updates));
+    }
+    if (n) push(out, 'Replace All');
+    return n ? `All done. We made ${n} replacement${n === 1 ? '' : 's'}.` : 'Spreadsheet couldn’t find anything to replace.';
+  };
+
+  // ---- Dialog windows ----------------------------------------------------------------------------------
+
+  /** The range Sort or Remove Duplicates was opened on. */
+  const sortTarget = useRef<{ g: Range; header: boolean }>({ g: one(0, 0), header: false });
+  const windows = useOfficeWindows<SheetWindows>({
+    format: {
+      size: { width: 660, height: 560 },
+      state: () => {
+        const v = value(sel.active.r, sel.active.c);
+        return { style: activeStyle, theme: wb.theme, sample: isErr(v) ? v.code : v, date1904: wb.date1904, multi: multiCell, merged: !!mergeAt(sheet, sel.active.r, sel.active.c) };
+      },
+      act: (res) => applyFormatResult(res),
+    },
+    function: {
+      size: { width: 560, height: 520 },
+      state: () => ({ recent: recentFns }),
+      act: (name) => cmd.useFunction(name),
+    },
+    find: {
+      size: { width: 520, height: 300 },
+      state: () => null,
+      act: ({ op, o }) => (op === 'find' ? findAnswer(o) : op === 'replace' ? replaceAnswer(o) : replaceAllAnswer(o)),
+      gone: () => (findState.current = null),
+    },
+    moveSheet: {
+      size: { width: 380, height: 380 },
+      state: () => ({ sheets: wb.sheets.map((s) => s.name), current: si }),
+      act: ({ before, copy }) => moveOrCopySheet(before, copy),
+    },
+    sort: {
+      size: { width: 560, height: 360 },
+      state: () => {
+        const { g, header } = sortTarget.current;
+        return { columns: columnsOf(g, header), header, initial: Math.max(g.c0, Math.min(g.c1, sel.active.c)) };
+      },
+      act: ({ levels, header }) => sortBy(levels, sortTarget.current.g, header),
+    },
+    dups: {
+      size: { width: 440, height: 400 },
+      state: () => ({ columns: columnsOf(sortTarget.current.g, sortTarget.current.header), header: sortTarget.current.header }),
+      act: ({ cols, header }) => {
+        const res = ops.removeDuplicates(wb, si, sortTarget.current.g, cols, header, (r, cc) => value(r, cc));
+        if (res.removed) push(res.wb, 'Remove Duplicates');
+        setModal({ kind: 'message', title: 'Spreadsheet', text: res.removed ? `${res.removed} duplicate value${res.removed === 1 ? '' : 's'} found and removed; ${res.left} unique value${res.left === 1 ? '' : 's'} remain.` : 'No duplicate values found.' });
+      },
+    },
+    names: {
+      size: { width: 660, height: 420 },
+      live: true,
+      state: () => ({ names: nameRows(), selection: `${quoteSheet(sheet.name)}!${absRef(lastRange)}` }),
+      act: (a) => (a.op === 'delete' ? (push({ ...wb, names: wb.names.filter((x) => x.name !== a.name) }, 'Delete Name'), null) : defineName(a.name, a.formula, a.old)),
+    },
+    link: {
+      size: { width: 480, height: 260 },
+      state: () => ({ text: activeCell && typeof activeCell.v === 'string' ? activeCell.v : '', url: sheet.links.get(cellKey(sel.active.r, sel.active.c)) ?? '' }),
+      act: (a) => (a.op === 'set' ? insertLink(a.text, a.url) : removeLink()),
+    },
+  });
+
+  /** Asks a dialog: over the workbook, or in a window of its own. */
+  const setDialog = (d: DialogRequest) => {
+    switch (d?.kind) {
+      case 'format':
+        return windows.open('format', { tab: d.tab });
+      case 'function':
+        return windows.open('function', d.category ? { category: d.category } : {});
+      case 'find':
+        findState.current = null;
+        return windows.open('find', { replace: d.replace });
+      case 'sort':
+      case 'dups':
+        sortTarget.current = { g: d.g, header: d.header };
+        return windows.open(d.kind);
+      case 'moveSheet':
+      case 'names':
+      case 'link':
+        return windows.open(d.kind);
+      default:
+        setModal(d);
+    }
   };
 
   // ---- Grid gestures ---------------------------------------------------------------------------------
@@ -2135,82 +2312,6 @@ export function Spreadsheet() {
         </MenuContent>
       </Menu.Root>
 
-      {dialog?.kind === 'format' && (
-        <FormatCellsDialog
-          initialTab={dialog.tab}
-          style={activeStyle}
-          theme={wb.theme}
-          sample={value(sel.active.r, sel.active.c)}
-          date1904={wb.date1904}
-          multi={multiCell}
-          merged={!!mergeAt(sheet, sel.active.r, sel.active.c)}
-          onOk={(res) => {
-            setDialog(null);
-            applyFormatResult(res);
-          }}
-          onCancel={() => setDialog(null)}
-        />
-      )}
-      {dialog?.kind === 'function' && (
-        <InsertFunctionDialog
-          initialCategory={dialog.category}
-          recent={recentFns}
-          onOk={(name) => {
-            setDialog(null);
-            cmd.useFunction(name);
-          }}
-          onCancel={() => setDialog(null)}
-        />
-      )}
-      {dialog?.kind === 'find' && (
-        <FindDialog
-          replace={dialog.replace}
-          initial=""
-          onClose={() => {
-            setDialog(null);
-            findState.current = null;
-          }}
-          onFind={(o) => {
-            const hit = findNext(o);
-            if (!hit) return 'Spreadsheet couldn’t find what you were looking for.';
-            findState.current = hit;
-            setActive(hit.sheet);
-            setSelFor(wb.sheets[hit.sheet].id, selOf(hit.r, hit.c));
-            requestAnimationFrame(() => gridApi.current?.reveal(hit.r, hit.c));
-            return `${quoteSheet(wb.sheets[hit.sheet].name)}!${cellName(hit.r, hit.c)}`;
-          }}
-          onReplace={(o) => {
-            const cell = sheet.cells.get(cellKey(sel.active.r, sel.active.c));
-            const rep = cell ? replaceIn(cell, o) : null;
-            if (rep) push(ops.setCell(wb, si, sel.active.r, sel.active.c, rep), 'Replace');
-            const hit = findNext(o);
-            if (hit) {
-              findState.current = hit;
-              setActive(hit.sheet);
-              setSelFor(wb.sheets[hit.sheet].id, selOf(hit.r, hit.c));
-            }
-            return rep ? 'Replaced.' : hit ? null : 'Spreadsheet couldn’t find a match.';
-          }}
-          onReplaceAll={(o) => {
-            let out = wb;
-            let n = 0;
-            const sheetsTo = o.workbook ? [...wb.sheets.keys()] : [si];
-            for (const s of sheetsTo) {
-              const updates: [number, Cell | null][] = [];
-              for (const [k, cell] of wb.sheets[s].cells) {
-                const rep = replaceIn(cell, o);
-                if (rep) {
-                  updates.push([k, rep]);
-                  n++;
-                }
-              }
-              if (updates.length) out = ops.updateSheet(out, s, (x) => ops.withCells(x, updates));
-            }
-            if (n) push(out, 'Replace All');
-            return n ? `All done. We made ${n} replacement${n === 1 ? '' : 's'}.` : 'Spreadsheet couldn’t find anything to replace.';
-          }}
-        />
-      )}
       {dialog?.kind === 'goto' && (
         <GoToDialog
           names={visibleNames}
@@ -2280,25 +2381,6 @@ export function Spreadsheet() {
           onCancel={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'moveSheet' && (
-        <MoveSheetDialog
-          sheets={wb.sheets.map((s) => s.name)}
-          current={si}
-          onOk={(before, copy) => {
-            setDialog(null);
-            if (copy) {
-              const out = ops.duplicateSheet(wb, si, before);
-              push(out, 'Copy Sheet', before);
-              setActive(before);
-            } else if (before !== si && before !== si + 1) {
-              const to = before > si ? before - 1 : before;
-              push(ops.moveSheet(wb, si, to), 'Move Sheet', to);
-              setActive(to);
-            }
-          }}
-          onCancel={() => setDialog(null)}
-        />
-      )}
       {dialog?.kind === 'unhide' && (
         <PickListDialog
           title="Unhide"
@@ -2314,88 +2396,14 @@ export function Spreadsheet() {
           onCancel={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'sort' && (
-        <SortDialog
-          columns={columnsOf(dialog.g, dialog.header)}
-          initialHeader={dialog.header}
-          initial={Math.max(dialog.g.c0, Math.min(dialog.g.c1, sel.active.c))}
-          onOk={(levels, h) => {
-            setDialog(null);
-            sortBy(levels, dialog.g, h);
-          }}
-          onCancel={() => setDialog(null)}
-        />
-      )}
-      {dialog?.kind === 'dups' && (
-        <RemoveDuplicatesDialog
-          columns={columnsOf(dialog.g, dialog.header)}
-          initialHeader={dialog.header}
-          onOk={(c, h) => {
-            const res = ops.removeDuplicates(wb, si, dialog.g, c, h, (r, cc) => value(r, cc));
-            if (res.removed) push(res.wb, 'Remove Duplicates');
-            setDialog({ kind: 'message', title: 'Spreadsheet', text: res.removed ? `${res.removed} duplicate value${res.removed === 1 ? '' : 's'} found and removed; ${res.left} unique value${res.left === 1 ? '' : 's'} remain.` : 'No duplicate values found.' });
-          }}
-          onCancel={() => setDialog(null)}
-        />
-      )}
-      {dialog?.kind === 'names' && (
-        <NameManagerDialog
-          names={wb.names
-            .filter((n) => !n.hidden)
-            .map((n) => {
-              const v = evaluateText(calc, n.formula, n.sheet ?? si);
-              const shown = typeof v === 'object' && v !== null && !isErr(v) && 'kind' in v ? (v.kind === 'ref' ? String(calc.value(v.sheet, v.r0, v.c0) ?? '') : '{…}') : v === null ? '' : typeof v === 'number' ? numberToText(v) : String(v);
-              return { name: n.name, formula: n.formula, scope: n.sheet === null ? 'Workbook' : wb.sheets[n.sheet]?.name ?? '', value: shown };
-            })}
-          onNew={() => setDialog({ kind: 'defineName', name: '', formula: `${quoteSheet(sheet.name)}!${absRef(lastRange)}` })}
-          onEdit={(name) => {
-            const n = wb.names.find((x) => x.name === name);
-            if (n) setDialog({ kind: 'defineName', name: n.name, formula: n.formula, old: n.name });
-          }}
-          onDelete={(name) => push({ ...wb, names: wb.names.filter((x) => x.name !== name) }, 'Delete Name')}
-          onClose={() => setDialog(null)}
-        />
-      )}
       {dialog?.kind === 'defineName' && (
         <DefineNameDialog
           initial={{ name: dialog.name, formula: dialog.formula }}
           onOk={(name, formula) => {
-            if (!/^[A-Za-z_\\][\w.]*$/.test(name) || /^[A-Za-z]{1,3}\d+$/.test(name) || /^(r|c)$/i.test(name)) return 'The name you entered is not valid.';
-            if (wb.names.some((n) => n.name.toLowerCase() === name.toLowerCase() && n.name !== dialog.old)) return 'The name already exists. Enter a unique name.';
-            try {
-              parseFormula(formula);
-            } catch {
-              return 'There’s a problem with the reference.';
-            }
-            const names = wb.names.filter((n) => n.name !== dialog.old);
-            names.push({ name, formula, sheet: null });
-            push({ ...wb, names }, 'Define Name');
-            setDialog(dialog.old !== undefined ? { kind: 'names' } : null);
-            return null;
+            const problem = defineName(name, formula);
+            if (!problem) setDialog(null);
+            return problem;
           }}
-          onCancel={() => setDialog(dialog.old !== undefined ? { kind: 'names' } : null)}
-        />
-      )}
-      {dialog?.kind === 'link' && (
-        <LinkDialog
-          initial={{ text: activeCell && typeof activeCell.v === 'string' ? activeCell.v : '', url: sheet.links.get(cellKey(sel.active.r, sel.active.c)) ?? '' }}
-          onOk={(text, url) => {
-            setDialog(null);
-            insertLink(text, url);
-          }}
-          onRemove={
-            sheet.links.has(cellKey(sel.active.r, sel.active.c))
-              ? () => {
-                  setDialog(null);
-                  const k = cellKey(sel.active.r, sel.active.c);
-                  push(ops.updateSheet(wb, si, (x) => {
-                    const links = new Map(x.links);
-                    links.delete(k);
-                    return { ...x, links };
-                  }), 'Remove Hyperlink');
-                }
-              : undefined
-          }
           onCancel={() => setDialog(null)}
         />
       )}

@@ -1,4 +1,4 @@
-import { cloneElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { cloneElement, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu as Menu, Popover } from 'radix-ui';
 import {
   ArrowLeft,
@@ -23,9 +23,11 @@ import {
   X,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
-import { useDin, useWindowAccent, WindowControls, WindowDragRegion } from '@/sdk/react';
+import { useDin, useWindowAccent, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
 import { cn } from '@/lib/utils';
+import { PanelWindow } from '@/shared/panelWindow';
 import { AERO_CSS } from './aero';
+import { DialogHostContext } from './dialogHost';
 import { ACCENTS, AppContext, FIELD, FOCUS, keepFocus, refocusFrame, useOfficeApp, type OfficeApp } from './accent';
 import { FONT_CHOICES, fontStack } from '@/shared/office/fonts';
 import { folderOf, removeRecent } from './useOfficeFile';
@@ -865,17 +867,7 @@ export function OfficeButton({ primary, className, ...props }: React.ComponentPr
   );
 }
 
-export function OfficeDialog({
-  title,
-  children,
-  onOk,
-  onCancel,
-  okLabel = 'OK',
-  cancelLabel = 'Cancel',
-  okDisabled,
-  width = 400,
-  footer,
-}: {
+interface OfficeDialogProps {
   title: string;
   children: React.ReactNode;
   onOk?: () => void;
@@ -886,7 +878,19 @@ export function OfficeDialog({
   width?: number;
   /** Replaces the OK / Cancel buttons. */
   footer?: React.ReactNode;
-}) {
+}
+
+/**
+ * One of Office's dialogs: in the document's window, a modal box over it;
+ * as a dialog window's own (`OfficeWindowFrame`, officeWindows.tsx), that
+ * window, dressed as a Windows 7 dialog. The same body serves both.
+ */
+export function OfficeDialog(props: OfficeDialogProps) {
+  return useContext(DialogHostContext) ? <WindowedDialog {...props} /> : <OverlayDialog {...props} />;
+}
+
+/** Focuses a dialog's first field, and answers its Escape and Enter. */
+function useDialogKeys({ onOk, onCancel, okDisabled }: Pick<OfficeDialogProps, 'onOk' | 'onCancel' | 'okDisabled'>) {
   const ref = useRef<HTMLDivElement>(null);
   const okRef = useRef(onOk);
   useEffect(() => {
@@ -896,6 +900,55 @@ export function OfficeDialog({
     const el = ref.current;
     if (el && !el.contains(document.activeElement)) (el.querySelector<HTMLElement>('[autofocus],[data-autofocus],input,select,button.primary') ?? el).focus();
   }, []);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onCancel();
+    } else if (e.key === 'Enter' && onOk && !okDisabled && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement)) {
+      e.preventDefault();
+      // Fields commit what's typed on blur; OK then sees it.
+      (document.activeElement as HTMLElement | null)?.blur();
+      requestAnimationFrame(() => okRef.current?.());
+    }
+  };
+  return { ref, onKeyDown };
+}
+
+function DialogButtons({ onOk, onCancel, okLabel = 'OK', cancelLabel = 'Cancel', okDisabled }: OfficeDialogProps) {
+  return (
+    <>
+      {onOk && (
+        <OfficeButton primary className="primary" onClick={onOk} disabled={okDisabled}>
+          {okLabel}
+        </OfficeButton>
+      )}
+      <OfficeButton onClick={onCancel}>{cancelLabel}</OfficeButton>
+    </>
+  );
+}
+
+/** A dialog that's a window of its own: PanelWindow's Windows look, with the dialog's body and buttons in it. */
+function WindowedDialog(props: OfficeDialogProps) {
+  const { title, children, footer } = props;
+  const app = useOfficeApp();
+  useWindowTitle(title);
+  const { ref, onKeyDown } = useDialogKeys(props);
+  return (
+    <div ref={ref} tabIndex={-1} onKeyDown={onKeyDown} className="relative h-full w-full outline-none">
+      <PanelWindow look="windows" bare title={title} icon={ACCENTS[app].icon} footer={footer ?? <DialogButtons {...props} />}>
+        {/* A dialog this window opens (Name Manager's Edit Name) floats over it. */}
+        <DialogHostContext.Provider value={false}>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 select-text">{children}</div>
+        </DialogHostContext.Provider>
+      </PanelWindow>
+    </div>
+  );
+}
+
+function OverlayDialog(props: OfficeDialogProps) {
+  const { title, children, onCancel, width = 400, footer } = props;
+  const { ref, onKeyDown } = useDialogKeys(props);
   return (
     <div className="absolute inset-0 z-50 grid place-items-center bg-black/25 p-4" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       <div
@@ -904,18 +957,7 @@ export function OfficeDialog({
         aria-modal
         aria-label={title}
         tabIndex={-1}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            onCancel();
-          } else if (e.key === 'Enter' && onOk && !okDisabled && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement)) {
-            e.preventDefault();
-            // Fields commit what's typed on blur; OK then sees it.
-            (document.activeElement as HTMLElement | null)?.blur();
-            requestAnimationFrame(() => okRef.current?.());
-          }
-        }}
+        onKeyDown={onKeyDown}
         className="flex max-h-full max-w-full flex-col overflow-hidden rounded-[6px] border border-black/50 bg-[linear-gradient(#cddff3,#b4cbe8_28px,#c3d6ee)] px-[6px] pb-[6px] text-[13px] text-[#1b1b1b] shadow-[0_8px_28px_rgba(0,0,0,0.4),inset_0_0_0_1px_rgba(255,255,255,0.55)] outline-none select-text"
         style={{ width }}
       >
@@ -936,18 +978,7 @@ export function OfficeDialog({
         </div>
         <div className="flex min-h-0 flex-col overflow-hidden border border-[#8ea4c1] bg-white">
           <div className="min-h-0 overflow-y-auto px-4 py-3">{children}</div>
-          <div className="flex shrink-0 justify-end gap-2 border-t border-[#dfdfdf] bg-[#f0f0f0] px-3 py-2.5">
-          {footer ?? (
-            <>
-              {onOk && (
-                <OfficeButton primary className="primary" onClick={onOk} disabled={okDisabled}>
-                  {okLabel}
-                </OfficeButton>
-              )}
-              <OfficeButton onClick={onCancel}>{cancelLabel}</OfficeButton>
-            </>
-          )}
-          </div>
+          <div className="flex shrink-0 justify-end gap-2 border-t border-[#dfdfdf] bg-[#f0f0f0] px-3 py-2.5">{footer ?? <DialogButtons {...props} />}</div>
         </div>
       </div>
     </div>
