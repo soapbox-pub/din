@@ -387,13 +387,13 @@ export function AppLauncherPopover({ trigger, sidebar }: {
       }}
     >
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      {/* Radix aligns to this point, the primary monitor's middle (the viewport spans every monitor); the panel shifts up by half its own height. */}
+      {/* Radix aligns to this point, the primary monitor's middle; the panel shifts up by half its own height. A fixed element's containing block is already the primary monitor (<body>, or #shell while a page is fullscreen; MonitorsProvider), so it's placed from there, not by the monitor's offset in the viewport, which put it off the screen when a monitor sits above or left of the primary. */}
       {centered && createPortal(
         <PopoverAnchor asChild>
           <span
             aria-hidden
             className="pointer-events-none fixed size-0"
-            style={{ left: primary.x + primary.width / 2, top: primary.y + primary.height / 2 }}
+            style={{ left: primary.width / 2, top: primary.height / 2 }}
           />
         </PopoverAnchor>,
         portalContainer(),
