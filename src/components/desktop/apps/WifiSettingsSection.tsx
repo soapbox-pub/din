@@ -5,7 +5,6 @@ import { TorControls } from '@/components/desktop/TorControls';
 import { VpnControls } from '@/components/desktop/VpnControls';
 import { WifiSignalIcon } from '@/components/desktop/WifiIndicator';
 import { DeviceRowButton } from '@/components/desktop/apps/DetailsPage';
-import { AddNetworkDialog } from '@/components/desktop/apps/WifiForms';
 import { WifiNetworkDetails } from '@/components/desktop/apps/WifiNetworkDetails';
 import { Button } from '@/components/ui/button';
 import {
@@ -19,8 +18,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
+import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
 import { useSavedNetworks, useWifiMutations, useWifiNetworks, useWifiStatus } from '@/hooks/useWifi';
 import { cn } from '@/lib/utils';
+import { WIFI_ADD_NETWORK_APP_ID, wifiAddNetworkParams } from '@/lib/wifiWindows';
 import {
   cleanWifiError,
   getWifiBridge,
@@ -41,14 +42,15 @@ type View = { kind: 'list' } | { kind: 'saved' } | { kind: 'details'; uuid: stri
 /**
  * Settings → Wi-Fi, through NetworkManager (`window.dinos.wifi`; see
  * electron/network.mts). The list of networks nearby to join, Add network for
- * hidden ones and enterprise sign-in, Saved networks, and each saved
- * network's own page (WifiNetworkDetails) to change how it connects.
- * `join` (from the menu bar) opens the sign-in form for an enterprise
- * network.
+ * hidden ones and enterprise sign-in (a window of its own,
+ * WifiAddNetworkWindow), Saved networks, and each saved network's own page
+ * (WifiNetworkDetails) to change how it connects. `join` (from the menu bar)
+ * opens the sign-in window for an enterprise network.
  */
 export function WifiSettingsSection({ join }: { join?: { ssid: string; nonce: unknown } }) {
   const [view, setView] = useState<View>({ kind: 'list' });
-  const [adding, setAdding] = useState<{ ssid?: string; security?: WifiSecurity } | null>(null);
+  const openChild = useOpenChildWindow();
+  const addNetwork = (initial: { ssid?: string; security?: WifiSecurity }) => openChild(WIFI_ADD_NETWORK_APP_ID, wifiAddNetworkParams(initial));
   const status = useWifiStatus();
   const radioEnabled = status.data?.radioEnabled ?? false;
   const hasAdapter = status.data?.device != null;
@@ -60,9 +62,9 @@ export function WifiSettingsSection({ join }: { join?: { ssid: string; nonce: un
     if (join && join.nonce !== lastJoin.current) {
       lastJoin.current = join.nonce;
       setView({ kind: 'list' });
-      setAdding({ ssid: join.ssid, security: 'wpa-eap' });
+      openChild(WIFI_ADD_NETWORK_APP_ID, wifiAddNetworkParams({ ssid: join.ssid, security: 'wpa-eap' }));
     }
-  }, [join]);
+  }, [join, openChild]);
 
   if (!getWifiBridge()) {
     return (
@@ -75,20 +77,15 @@ export function WifiSettingsSection({ join }: { join?: { ssid: string; nonce: un
     );
   }
 
-  const dialog = adding && <AddNetworkDialog initial={adding} onClose={() => setAdding(null)} />;
-
   if (view.kind === 'details') {
     const network = saved.data?.find((n) => n.uuid === view.uuid);
     return (
-      <>
-        <WifiNetworkDetails
-          key={view.uuid}
-          uuid={view.uuid}
-          scanned={network ? networks.data?.find((n) => n.ssid === network.ssid) : undefined}
-          onBack={() => setView({ kind: view.from })}
-        />
-        {dialog}
-      </>
+      <WifiNetworkDetails
+        key={view.uuid}
+        uuid={view.uuid}
+        scanned={network ? networks.data?.find((n) => n.ssid === network.ssid) : undefined}
+        onBack={() => setView({ kind: view.from })}
+      />
     );
   }
 
@@ -105,15 +102,12 @@ export function WifiSettingsSection({ join }: { join?: { ssid: string; nonce: un
   }
 
   return (
-    <>
-      <NetworkListView
-        saved={saved.data}
-        onDetails={(uuid) => setView({ kind: 'details', uuid, from: 'list' })}
-        onSaved={() => setView({ kind: 'saved' })}
-        onAdd={(initial) => setAdding(initial)}
-      />
-      {dialog}
-    </>
+    <NetworkListView
+      saved={saved.data}
+      onDetails={(uuid) => setView({ kind: 'details', uuid, from: 'list' })}
+      onSaved={() => setView({ kind: 'saved' })}
+      onAdd={addNetwork}
+    />
   );
 }
 

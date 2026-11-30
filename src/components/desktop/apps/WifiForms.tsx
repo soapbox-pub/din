@@ -1,40 +1,20 @@
 import { useId, useState } from 'react';
-import { ChevronDown, Eye, EyeOff, FileKey, Loader2, TriangleAlert } from 'lucide-react';
+import { Eye, EyeOff, FileKey, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
 import { useFilePicker } from '@/contexts/FilePickerContext';
-import { useWifiMutations } from '@/hooks/useWifi';
-import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/utils';
-import { cleanWifiError, SECURITY_LABELS } from '@/lib/wifi';
-import type { WifiMacMode, WifiMetered, WifiSecurity } from '@/lib/wifi';
-import {
-  DEFAULT_IP,
-  eapDraftFrom,
-  eapFromDraft,
-  ipDraftFrom,
-  ipErrors,
-  ipFromDraft,
-  MAC_OPTIONS,
-  METERED_OPTIONS,
-  NO_PROXY,
-  passwordError,
-  PHASE2_OPTIONS,
-  proxyDraftFrom,
-  proxyErrors,
-  proxyFromDraft,
-} from '@/lib/wifiForm';
+import { ipErrors, PHASE2_OPTIONS, proxyErrors } from '@/lib/wifiForm';
 import type { EapDraft, IpDraft, ProxyDraft } from '@/lib/wifiForm';
-import { settingsCard } from '@/shared/settingsChromeStyles';
 
 /**
  * The pieces Wi-Fi settings are edited with: the fields for a password, IP
  * settings, a proxy and an enterprise sign-in, each with its own draft and
- * validation, and the Add network dialog that puts them together. Modeled on
+ * validation, put together by the Add network window (WifiAddNetworkWindow) and a
+ * saved network's page (WifiNetworkDetails). Modeled on
  * Android's: every option it has, nothing NetworkManager adds on top.
  */
 
@@ -404,154 +384,5 @@ export function EapFields({
         <PasswordField label="Password" value={draft.password} placeholder={passwordPlaceholder} onChange={(password) => set({ password })} />
       )}
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Add network
-// ---------------------------------------------------------------------------
-
-const SECURITY_OPTIONS = (Object.keys(SECURITY_LABELS) as WifiSecurity[]).map((value) => ({
-  value,
-  label: SECURITY_LABELS[value],
-}));
-
-/**
- * Add network: a network typed in by hand (a hidden one, say, or one with
- * settings of its own before the first join), and the full sign-in form a
- * work or school (802.1X) network needs. Saves it and tries to join.
- */
-export function AddNetworkDialog({
-  initial,
-  onClose,
-}: {
-  initial: { ssid?: string; security?: WifiSecurity };
-  onClose: () => void;
-}) {
-  const { add } = useWifiMutations();
-  const { toast } = useToast();
-  const fixedSsid = initial.ssid !== undefined;
-  const [ssid, setSsid] = useState(initial.ssid ?? '');
-  const [security, setSecurity] = useState<WifiSecurity>(initial.security ?? 'wpa-psk');
-  const [password, setPassword] = useState('');
-  const [eap, setEap] = useState<EapDraft>(() => eapDraftFrom(null));
-  const [advanced, setAdvanced] = useState(false);
-  const [hidden, setHidden] = useState(false);
-  const [metered, setMetered] = useState<WifiMetered>('auto');
-  const [mac, setMac] = useState<Exclude<WifiMacMode, 'default'>>('device');
-  const [ip, setIp] = useState<IpDraft>(() => ipDraftFrom(DEFAULT_IP));
-  const [proxy, setProxy] = useState<ProxyDraft>(() => proxyDraftFrom(NO_PROXY));
-  const [error, setError] = useState<string | null>(null);
-
-  const ssidValid = ssid.length > 0 && new TextEncoder().encode(ssid).length <= 32;
-  const needsPassword = security === 'wpa-psk' || security === 'sae' || security === 'wep';
-  const pwError = needsPassword ? passwordError(security, password) : null;
-  const eapResult = security === 'wpa-eap' ? eapFromDraft(eap, true) : null;
-  const ipResult = ipFromDraft(ip);
-  const proxyResult = proxyFromDraft(proxy);
-  const valid =
-    ssidValid && !pwError && (security !== 'wpa-eap' || eapResult !== null) && ipResult !== null && proxyResult !== null;
-
-  const submit = () => {
-    if (!valid || add.isPending || !ipResult || !proxyResult) return;
-    setError(null);
-    add.mutate(
-      {
-        ssid,
-        security,
-        hidden,
-        metered,
-        mac,
-        ip: ipResult,
-        proxy: proxyResult,
-        ...(needsPassword ? { password } : {}),
-        ...(eapResult ? { eap: eapResult.eap, password: eapResult.password, keyPassword: eapResult.keyPassword } : {}),
-      },
-      {
-        onSuccess: (result) => {
-          if (result.connected) {
-            toast({ title: `Connected to ${ssid}` });
-          } else {
-            toast({
-              title: `Saved ${ssid}`,
-              description: result.error
-                ? `Couldn't connect: ${result.error}`
-                : 'It isn’t in range now; this computer joins it when it is.',
-            });
-          }
-          onClose();
-        },
-        onError: (e) => setError(cleanWifiError(e)),
-      },
-    );
-  };
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && !add.isPending && onClose()}>
-      <DialogContent className="max-h-[90%] overflow-y-auto sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{fixedSsid ? `Join ${initial.ssid}` : 'Add network'}</DialogTitle>
-          <DialogDescription>
-            {fixedSsid
-              ? 'This network asks you to sign in with an account.'
-              : 'Join a hidden network, or one that needs settings of its own.'}
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          {!fixedSsid && (
-            <TextField label="Network name" value={ssid} autoFocus placeholder="Enter the SSID" onChange={setSsid} error={ssid && !ssidValid ? 'At most 32 bytes' : null} />
-          )}
-          {!fixedSsid && (
-            <SelectField label="Security" value={security} options={SECURITY_OPTIONS} onChange={setSecurity} />
-          )}
-          {needsPassword && (
-            <PasswordField label="Password" value={password} autoFocus={fixedSsid} onChange={setPassword} error={password ? pwError : null} />
-          )}
-          {security === 'wpa-eap' && <EapFields draft={eap} onChange={setEap} />}
-
-          <button
-            type="button"
-            className="flex items-center gap-1 self-start rounded text-sm text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            aria-expanded={advanced}
-            onClick={() => setAdvanced((a) => !a)}
-          >
-            <ChevronDown className={cn('size-4 transition-transform motion-reduce:transition-none', advanced && 'rotate-180')} aria-hidden />
-            Advanced options
-          </button>
-          {advanced && (
-            <div className={cn(settingsCard, 'flex flex-col gap-3 px-4 py-3')}>
-              {!fixedSsid && (
-                <SwitchField label="Hidden network" description="Look for this network even when it doesn't broadcast its name." checked={hidden} onChange={setHidden} />
-              )}
-              <SelectField label="Metered" value={metered} options={METERED_OPTIONS} onChange={setMetered} />
-              <ProxyFields draft={proxy} onChange={setProxy} />
-              <IpFields draft={ip} onChange={setIp} />
-              <SelectField label="Privacy" value={mac} options={MAC_OPTIONS} onChange={setMac} />
-            </div>
-          )}
-
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="ghost" disabled={add.isPending} onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={!valid || add.isPending}>
-              {add.isPending && <Loader2 className="size-4 animate-spin" aria-hidden />}
-              {fixedSsid ? 'Connect' : 'Save'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, Copy, Loader2, Pencil, QrCode, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { useState } from 'react';
+import { Loader2, Pencil, QrCode, Trash2, Wifi, WifiOff } from 'lucide-react';
 import { WifiSignalIcon } from '@/components/desktop/WifiIndicator';
 import {
   ActionButton,
@@ -15,18 +15,15 @@ import {
   ToggleRow,
 } from '@/components/desktop/apps/DetailsPage';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { QRCodeCanvas } from '@/components/ui/qrcode';
-import { Skeleton } from '@/components/ui/skeleton';
+import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
 import { useWifiDetails, useWifiMutations } from '@/hooks/useWifi';
+import { WIFI_SHARE_APP_ID, wifiShareParams } from '@/lib/wifiWindows';
 import {
   bandLabel,
   cleanWifiError,
-  getWifiBridge,
   SECURITY_LABELS,
   signalLabel,
   subnetMask,
-  wifiQrPayload,
 } from '@/lib/wifi';
 import type { WifiChanges, WifiDetails, WifiNetwork } from '@/lib/wifi';
 import { EapFields, IpFields, PasswordField, ProxyFields, SelectField } from '@/components/desktop/apps/WifiForms';
@@ -44,8 +41,6 @@ import {
   proxySummary,
   shownMac,
 } from '@/lib/wifiForm';
-import { settingsCard } from '@/shared/settingsChromeStyles';
-import { cn } from '@/lib/utils';
 
 /**
  * One saved network, the way Android shows it: what it's connected with
@@ -66,7 +61,7 @@ export function WifiNetworkDetails({
   const details = useWifiDetails(uuid);
   const { activate, disconnect, forget, update } = useWifiMutations();
   const [error, setError] = useState<string | null>(null);
-  const [sharing, setSharing] = useState(false);
+  const openChild = useOpenChildWindow();
 
   const data = details.data;
   const onError = (e: unknown) => setError(cleanWifiError(e));
@@ -135,7 +130,7 @@ export function WifiNetworkDetails({
               icon={QrCode}
               label="Share"
               disabled={data.security === 'wpa-eap'}
-              onClick={() => setSharing(true)}
+              onClick={() => openChild(WIFI_SHARE_APP_ID, wifiShareParams(uuid))}
             />
           </ActionButtons>
 
@@ -195,7 +190,6 @@ export function WifiNetworkDetails({
         </>
       )}
 
-      {sharing && data && <ShareDialog details={data} onClose={() => setSharing(false)} />}
     </DetailsPage>
   );
 }
@@ -437,70 +431,5 @@ function ProxyEditor({ details, pending, onSave }: EditorProps) {
         onSave={() => proxy && onSave({ proxy }, () => setEditing(false))}
       />
     </EditableRow>
-  );
-}
-
-/** A QR code a phone's camera joins the network from, and the password in words. */
-function ShareDialog({ details, onClose }: { details: WifiDetails; onClose: () => void }) {
-  const [state, setState] = useState<{ password: string | null; error: string | null } | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    const bridge = getWifiBridge();
-    if (!bridge) return;
-    bridge
-      .secret(details.uuid)
-      .then((password) => !cancelled && setState({ password, error: null }))
-      .catch((e: unknown) => !cancelled && setState({ password: null, error: cleanWifiError(e) }));
-    return () => {
-      cancelled = true;
-    };
-  }, [details.uuid]);
-
-  const payload = state ? wifiQrPayload(details, state.password) : null;
-  const open = details.security === 'open' || details.security === 'owe';
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-sm">
-        <DialogHeader>
-          <DialogTitle>Share “{details.ssid}”</DialogTitle>
-          <DialogDescription>Scan this QR code with a phone's camera to join the network.</DialogDescription>
-        </DialogHeader>
-        {state === null ? (
-          <Skeleton className="mx-auto size-56 rounded-lg" />
-        ) : state.error || !payload ? (
-          <p className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {state.error ?? "This network's password isn't saved, so it can't be shared."}
-          </p>
-        ) : (
-          <div className="flex flex-col items-center gap-4">
-            <div className="rounded-xl bg-white p-3">
-              <QRCodeCanvas value={payload} size={224} />
-            </div>
-            {!open && state.password && (
-              <div className={cn(settingsCard, 'flex w-full items-center gap-2 px-3 py-2')}>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs text-muted-foreground">Wi-Fi password</p>
-                  <p className="break-all font-mono text-sm text-foreground select-text">{state.password}</p>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Copy password"
-                  onClick={() => {
-                    if (!state.password) return;
-                    void navigator.clipboard.writeText(state.password).then(() => setCopied(true));
-                  }}
-                >
-                  {copied ? <Check className="size-4.5" strokeWidth={1.75} /> : <Copy className="size-4.5" strokeWidth={1.75} />}
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
   );
 }

@@ -13,6 +13,7 @@ import { dinManifest, dinManifests, manifestActions, manifestIcon, manifestProto
 import { FINGERPRINT_SETUP_APP_ID } from '@/lib/lock';
 import { PROGRAM_SIGNER_APP_ID } from '@/lib/programSignerWindows';
 import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
+import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
 
 const DinAppFrame = lazy(() =>
   import('@/components/desktop/DinAppFrame').then((m) => ({ default: m.DinAppFrame })),
@@ -45,6 +46,12 @@ const UserscriptInstallWindow = lazy(() =>
 );
 const AddPrinterWindow = lazy(() =>
   import('@/components/desktop/apps/AddPrinterWindow').then((m) => ({ default: m.AddPrinterWindow })),
+);
+const WifiAddNetworkWindow = lazy(() =>
+  import('@/components/desktop/apps/WifiAddNetworkWindow').then((m) => ({ default: m.WifiAddNetworkWindow })),
+);
+const WifiShareWindow = lazy(() =>
+  import('@/components/desktop/apps/WifiShareWindow').then((m) => ({ default: m.WifiShareWindow })),
 );
 const OpenWithWindow = lazy(() =>
   import('@/components/desktop/apps/OpenWithWindow').then((m) => ({ default: m.OpenWithWindow })),
@@ -417,6 +424,34 @@ export const APPS: readonly AppDefinition[] = [
     icon: '/icons/apps/settings.png',
     component: AddPrinterWindow,
     defaultSize: { width: 480, height: 520 },
+    floating: true,
+    hidden: true,
+    singleInstance: true,
+    dockAs: 'settings',
+  },
+  {
+    // Settings → Wi-Fi's Add network, and the sign-in a work or school
+    // network asks for when it's joined, beside Settings rather than over
+    // it. Hidden from the launcher; opened with wifiAddNetworkParams().
+    id: WIFI_ADD_NETWORK_APP_ID,
+    name: 'Add Network',
+    icon: '/icons/apps/settings.png',
+    component: WifiAddNetworkWindow,
+    defaultSize: { width: 480, height: 600 },
+    floating: true,
+    hidden: true,
+    singleInstance: true,
+    dockAs: 'settings',
+  },
+  {
+    // A saved network's Share: its QR code and password, to keep beside
+    // whatever's joining it. Hidden from the launcher; opened with
+    // wifiShareParams(uuid).
+    id: WIFI_SHARE_APP_ID,
+    name: 'Share Network',
+    icon: '/icons/apps/settings.png',
+    component: WifiShareWindow,
+    defaultSize: { width: 400, height: 560 },
     floating: true,
     hidden: true,
     singleInstance: true,
