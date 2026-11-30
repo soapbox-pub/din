@@ -24,6 +24,7 @@ import {
 } from '@/shared/office/chrome';
 import { stepFontSize } from '@/shared/office/fonts';
 import { parseXml } from '@/shared/office/ooxml';
+import { useOfficeWindows } from '@/shared/office/officeWindows';
 import { extOf, useOfficeFile } from '@/shared/office/useOfficeFile';
 import {
   applyStyle,
@@ -39,18 +40,8 @@ import {
   wordCount,
 } from './word/commands';
 import { EDITOR_CSS } from './word/css';
-import {
-  FontDialog,
-  InsertTableDialog,
-  LinkDialog,
-  PageSetupDialog,
-  ParagraphDialog,
-  ReplaceDialog,
-  WordCountDialog,
-  ZoomDialog,
-  type FontValues,
-  type ParagraphValues,
-} from './word/dialogs';
+import { InsertTableDialog, ZoomDialog, type FontValues, type ParagraphValues } from './word/dialogs';
+import type { FindQuery, WordWindows } from './word/windows';
 import { FindHighlight, findKey, findMatches, listKey, listLabels, pagination, relayout, type LayoutResult, type PageGeometry } from './word/layout';
 import { isBulleted, levelOf, listKind } from './word/numbering';
 import { Ruler } from './word/ruler';
@@ -86,15 +77,8 @@ const TABS: RibbonTab[] = [
   { id: 'view', label: 'View' },
 ];
 
-type DialogState =
-  | { kind: 'font'; initial: FontValues }
-  | { kind: 'paragraph'; initial: ParagraphValues }
-  | { kind: 'table' }
-  | { kind: 'link'; text: string; href: string; hasSelection: boolean }
-  | { kind: 'replace'; find: string }
-  | { kind: 'count' }
-  | { kind: 'pageSetup' }
-  | { kind: 'zoom' };
+/** The dialogs asked over the document: a quick question. The rest are windows of their own (word/windows.ts). */
+type DialogState = { kind: 'table' } | { kind: 'zoom' };
 
 interface HFEdit {
   kind: 'header' | 'footer';
@@ -186,7 +170,6 @@ export function WordProcessor() {
   const [layout, setLayout] = useState<LayoutResult>({ pages: 1, pageStarts: [0] });
   const [caretPage, setCaretPage] = useState(0);
   const [dialog, setDialog] = useState<DialogState | null>(null);
-  const [replaceMsg, setReplaceMsg] = useState<string | null>(null);
   const [hfEdit, setHfEdit] = useState<HFEdit | null>(null);
   const [hfEditor, setHfEditor] = useState<Editor | null>(null);
   const [painter, setPainter] = useState<{ marks: JSONContent['marks']; para: Partial<ParaAttrs> } | null>(null);
@@ -673,7 +656,7 @@ export function WordProcessor() {
     },
     style: (st) => active && applyStyle(active, st),
     find: openNav,
-    replace: () => setDialog({ kind: 'replace', find: findQuery }),
+    replace: () => windows.open('replace', { find: findQuery }),
     selectAll: () => active?.chain().focus().selectAll().run(),
     paragraphDialog: () => openParagraphDialog(),
     fontDialog: () => openFontDialog(),
@@ -710,7 +693,7 @@ export function WordProcessor() {
     dateTime: () => active?.chain().focus().insertContent(new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })).run(),
     symbol: (ch) => active?.chain().focus().insertContent(ch).run(),
     margins: (m) => updateSection({ mTop: m.top * 96, mBottom: m.bottom * 96, mLeft: m.left * 96, mRight: m.right * 96 }),
-    pageSetup: () => setDialog({ kind: 'pageSetup' }),
+    pageSetup: () => windows.open('pageSetup'),
     orientation: (landscape) => {
       const { pageW, pageH } = docRef.current.section;
       if (landscape === pageW > pageH) return;
@@ -723,7 +706,7 @@ export function WordProcessor() {
     setIndent: (side, inches) => active && setParagraphs(active, side === 'left' ? { indLeft: inches * 96 } : { indRight: inches * 96 }),
     setSpacing: (side, pt) => active && setParagraphs(active, side === 'before' ? { spBefore: pt } : { spAfter: pt }),
     spelling: () => updateSettings({ spellcheck: !spellcheck }),
-    wordCount: () => setDialog({ kind: 'count' }),
+    wordCount: () => windows.open('count'),
     web: (on) => setWeb(on),
     navPane: () => (navPane ? setNavPane(false) : openNav()),
     ruler: () => updateSettings({ ruler: !ruler }),
@@ -797,13 +780,12 @@ export function WordProcessor() {
     return () => dom.removeEventListener(AUTO_LIST_EVENT, on);
   }, [mounted]);
 
-  function openFontDialog() {
-    if (!active) return;
+  /** What the Font dialog starts from: the selection's character formatting. */
+  function fontValues(): FontValues | null {
+    if (!active) return null;
     const run = currentRun(active, sheet);
     const color = active.getAttributes('textStyle').color as string | undefined;
-    setDialog({
-      kind: 'font',
-      initial: {
+    return {
         font: run.font,
         size: run.size,
         bold: active.isActive('bold'),
@@ -813,12 +795,38 @@ export function WordProcessor() {
         superscript: active.isActive('superscript'),
         subscript: active.isActive('subscript'),
         color: color ? color.replace('#', '').toUpperCase() : null,
-      },
-    });
+    };
   }
 
-  function openParagraphDialog() {
-    if (!active) return;
+  function openFontDialog() {
+    if (active) windows.open('font');
+  }
+
+  /** Font's OK: the selection's character formatting set to it. */
+  function applyFont(v: FontValues) {
+    const c = active?.chain().focus();
+    if (!c) return;
+    c.setFontFamily(v.font).setFontSize(`${v.size}pt`);
+    if (v.bold) c.setBold();
+    else c.unsetBold();
+    if (v.italic) c.setItalic();
+    else c.unsetItalic();
+    if (v.underline) c.setUnderline();
+    else c.unsetUnderline();
+    if (v.strike) c.setStrike();
+    else c.unsetStrike();
+    if (v.superscript) c.setSuperscript();
+    else c.unsetSuperscript();
+    if (v.subscript) c.setSubscript();
+    else c.unsetSubscript();
+    if (v.color) c.setColor(`#${v.color}`);
+    else c.unsetColor();
+    c.run();
+  }
+
+  /** What the Paragraph dialog starts from: the paragraph's formatting, its style's where it has none. */
+  function paragraphValues(): ParagraphValues | null {
+    if (!active) return null;
     const para = currentParagraph(active);
     const a = (para?.attrs ?? {}) as Partial<ParaAttrs>;
     const eff = effectivePara(sheet, a.styleId ?? null);
@@ -827,9 +835,7 @@ export function WordProcessor() {
     const line = a.line ?? eff.line ?? 1;
     const mode: ParagraphValues['lineMode'] =
       rule === 'exact' ? 'exactly' : rule === 'atLeast' ? 'atLeast' : Math.abs(line - 1) < 0.01 ? 'single' : Math.abs(line - 1.5) < 0.01 ? '1.5' : Math.abs(line - 2) < 0.01 ? 'double' : 'multiple';
-    setDialog({
-      kind: 'paragraph',
-      initial: {
+    return {
         align: (a.align ?? eff.align ?? 'left') as ParagraphValues['align'],
         indLeft: Math.round(((a.indLeft ?? eff.indLeft ?? 0) / 96) * 100) / 100,
         indRight: Math.round(((a.indRight ?? eff.indRight ?? 0) / 96) * 100) / 100,
@@ -839,15 +845,83 @@ export function WordProcessor() {
         spAfter: a.spAfter ?? eff.spAfter ?? 0,
         lineMode: mode,
         lineAt: line,
-      },
+    };
+  }
+
+  function openParagraphDialog() {
+    if (active) windows.open('paragraph');
+  }
+
+  /** Paragraph's OK: the selected paragraphs set to it. */
+  function applyParagraph(v: ParagraphValues) {
+    if (!active) return;
+    const multiple = v.lineMode === 'single' ? 1 : v.lineMode === '1.5' ? 1.5 : v.lineMode === 'double' ? 2 : v.lineAt;
+    setParagraphs(active, {
+      align: v.align,
+      indLeft: v.indLeft * 96,
+      indRight: v.indRight * 96,
+      indFirst: v.special === 'none' ? 0 : (v.special === 'hanging' ? -1 : 1) * v.by * 96,
+      spBefore: v.spBefore,
+      spAfter: v.spAfter,
+      line: multiple,
+      lineRule: v.lineMode === 'exactly' ? 'exact' : v.lineMode === 'atLeast' ? 'atLeast' : 'auto',
     });
   }
 
-  function openLinkDialog() {
-    if (!active) return;
+  /** What Insert Hyperlink starts from: the selected text and the link it's in. */
+  function linkValues() {
+    if (!active) return null;
     const { from, to, empty } = active.state.selection;
     const href = (active.getAttributes('link').href as string | undefined) ?? '';
-    setDialog({ kind: 'link', text: active.state.doc.textBetween(from, to), href, hasSelection: !empty });
+    return { text: active.state.doc.textBetween(from, to), href, hasSelection: !empty };
+  }
+
+  function openLinkDialog() {
+    if (active) windows.open('link');
+  }
+
+  /** Insert Hyperlink's OK: the selection (or the link it's in) linked, or the text put in linked. */
+  function applyLink(text: string, href: string) {
+    const at = linkValues();
+    if (!active || !at) return;
+    if (at.hasSelection || at.href) active.chain().focus().extendMarkRange('link').setLink({ href }).run();
+    else active.chain().focus().insertContent({ type: 'text', text: text || href, marks: [{ type: 'link', attrs: { href } }] }).run();
+  }
+
+  // Find and Replace, each answering what to say in its window.
+  function findNext({ q, matchCase, wholeWord }: FindQuery): string | null {
+    if (!editor) return null;
+    const matches = findMatches(editor.state.doc, q, matchCase, wholeWord);
+    if (!matches.length) return 'We couldn’t find what you were looking for.';
+    const head = editor.state.selection.to;
+    const m = matches.find((x) => x.from >= head) ?? matches[0];
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, m.from, m.to)).scrollIntoView());
+    return null;
+  }
+
+  function replaceNext({ q, matchCase, wholeWord }: FindQuery, r: string): string | null {
+    if (!editor) return null;
+    const { from, to } = editor.state.selection;
+    const sel = editor.state.doc.textBetween(from, to);
+    if (sel && (matchCase ? sel === q : sel.toLowerCase() === q.toLowerCase())) editor.chain().insertContentAt({ from, to }, r).run();
+    const matches = findMatches(editor.state.doc, q, matchCase, wholeWord);
+    const head = editor.state.selection.to;
+    const m = matches.find((x) => x.from >= head) ?? matches[0];
+    if (m) editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, m.from, m.to)).scrollIntoView());
+    return m ? null : 'All done. There are no more matches.';
+  }
+
+  function replaceAll({ q, matchCase, wholeWord }: FindQuery, r: string): string | null {
+    if (!editor) return null;
+    const matches = findMatches(editor.state.doc, q, matchCase, wholeWord);
+    const tr = editor.state.tr;
+    for (const m of [...matches].reverse()) {
+      const marks = editor.state.doc.resolve(m.from + 1).marks();
+      if (r) tr.replaceWith(m.from, m.to, editor.state.schema.text(r, marks));
+      else tr.delete(m.from, m.to);
+    }
+    editor.view.dispatch(tr);
+    return `All done. We made ${matches.length} replacement${matches.length === 1 ? '' : 's'}.`;
   }
 
   // Format painter: the next selection made with the mouse takes the formatting.
@@ -885,7 +959,7 @@ export function WordProcessor() {
     else if (ctrl && !shift && key === 'w') file.requestClose();
     else if (ctrl && !shift && key === 'p' ) void print();
     else if (ctrl && !shift && key === 'f') openNav();
-    else if (ctrl && !shift && key === 'h') setDialog({ kind: 'replace', find: findQuery });
+    else if (ctrl && !shift && key === 'h') windows.open('replace', { find: findQuery });
     else if (ctrl && !shift && key === 'k') openLinkDialog();
     else if (ctrl && !shift && key === 'd') openFontDialog();
     else if (ctrl && !shift && !alt && key === 'e' && ed) setParagraphs(ed, { align: state.align === 'center' ? 'left' : 'center' });
@@ -931,14 +1005,14 @@ export function WordProcessor() {
   const tplCss = useMemo(() => styleCss(TPL_STYLES, '.wp-tpl .wp-doc'), []);
   const gallery = useMemo(() => galleryStyles(doc.styles), [doc.styles]);
 
-  const stats = useMemo(() => (dialog?.kind === 'count' && editor ? wordCount(editor.state.doc) : null), [dialog, editor]);
-  const [words, setWords] = useState(0);
+  const [counts, setCounts] = useState<ReturnType<typeof wordCount> | null>(null);
+  const words = counts?.words ?? 0;
   useEffect(() => {
     if (!editor) return;
     let t = 0;
     const update = () => {
       clearTimeout(t);
-      t = window.setTimeout(() => setWords(wordCount(editor.state.doc).words), 250);
+      t = window.setTimeout(() => setCounts(wordCount(editor.state.doc)), 250);
     };
     update();
     editor.on('update', update);
@@ -990,6 +1064,27 @@ export function WordProcessor() {
   const { section } = doc;
   const pages = web ? 1 : layout.pages;
   const totalH = pages * (section.pageH + GAP) - GAP;
+
+  // The bigger dialogs, in windows of their own over this one, each telling this document what to do.
+  const windows = useOfficeWindows<WordWindows>({
+    font: { size: { width: 560, height: 520 }, state: fontValues, act: applyFont },
+    paragraph: { size: { width: 540, height: 520 }, state: paragraphValues, act: applyParagraph },
+    link: {
+      size: { width: 500, height: 260 },
+      state: linkValues,
+      act: (a) => {
+        if (a.op === 'set') applyLink(a.text, a.href);
+        else active?.chain().focus().extendMarkRange('link').unsetLink().run();
+      },
+    },
+    replace: {
+      size: { width: 520, height: 280 },
+      state: () => null,
+      act: (a) => (a.op === 'find' ? findNext(a) : a.op === 'replace' ? replaceNext(a, a.r) : replaceAll(a, a.r)),
+    },
+    count: { size: { width: 380, height: 320 }, live: true, state: () => (counts ? { ...counts, pages } : null), act: () => {} },
+    pageSetup: { size: { width: 480, height: 480 }, state: () => docRef.current.section, act: (sec) => updateSection(sec) },
+  });
   const saveStatus = file.saving ? 'Saving…' : file.status?.startsWith('Couldn’t') ? file.status : file.dirty ? '' : file.handle ? 'Saved' : '';
 
 
@@ -1223,7 +1318,7 @@ export function WordProcessor() {
         <StatusText>
           Page {Math.min(caretPage + 1, pages)} of {pages}
         </StatusText>
-        <StatusText onClick={() => setDialog({ kind: 'count' })} title="Word Count">
+        <StatusText onClick={() => windows.open('count')} title="Word Count">
           {words.toLocaleString()} {words === 1 ? 'word' : 'words'}
         </StatusText>
         <StatusText className="hidden md:inline">English (United States)</StatusText>
@@ -1237,129 +1332,12 @@ export function WordProcessor() {
         <ZoomSlider zoom={zoom} onZoom={zoomTo} onDialog={() => setDialog({ kind: 'zoom' })} />
       </StatusBar>
 
-      {dialog?.kind === 'font' && (
-        <FontDialog
-          initial={dialog.initial}
-          onCancel={() => setDialog(null)}
-          onOk={(v) => {
-            setDialog(null);
-            const c = active?.chain().focus();
-            if (!c) return;
-            c.setFontFamily(v.font).setFontSize(`${v.size}pt`);
-            if (v.bold) c.setBold();
-            else c.unsetBold();
-            if (v.italic) c.setItalic();
-            else c.unsetItalic();
-            if (v.underline) c.setUnderline();
-            else c.unsetUnderline();
-            if (v.strike) c.setStrike();
-            else c.unsetStrike();
-            if (v.superscript) c.setSuperscript();
-            else c.unsetSuperscript();
-            if (v.subscript) c.setSubscript();
-            else c.unsetSubscript();
-            if (v.color) c.setColor(`#${v.color}`);
-            else c.unsetColor();
-            c.run();
-          }}
-        />
-      )}
-      {dialog?.kind === 'paragraph' && (
-        <ParagraphDialog
-          initial={dialog.initial}
-          onCancel={() => setDialog(null)}
-          onOk={(v) => {
-            setDialog(null);
-            if (!active) return;
-            const multiple = v.lineMode === 'single' ? 1 : v.lineMode === '1.5' ? 1.5 : v.lineMode === 'double' ? 2 : v.lineAt;
-            setParagraphs(active, {
-              align: v.align,
-              indLeft: v.indLeft * 96,
-              indRight: v.indRight * 96,
-              indFirst: v.special === 'none' ? 0 : (v.special === 'hanging' ? -1 : 1) * v.by * 96,
-              spBefore: v.spBefore,
-              spAfter: v.spAfter,
-              line: multiple,
-              lineRule: v.lineMode === 'exactly' ? 'exact' : v.lineMode === 'atLeast' ? 'atLeast' : 'auto',
-            });
-          }}
-        />
-      )}
       {dialog?.kind === 'table' && (
         <InsertTableDialog
           onCancel={() => setDialog(null)}
           onOk={(c, r) => {
             setDialog(null);
             cmd.table(c, r);
-          }}
-        />
-      )}
-      {dialog?.kind === 'link' && (
-        <LinkDialog
-          initialText={dialog.text}
-          initialHref={dialog.href}
-          hasSelection={dialog.hasSelection}
-          onCancel={() => setDialog(null)}
-          onRemove={dialog.href ? () => (setDialog(null), active?.chain().focus().extendMarkRange('link').unsetLink().run()) : undefined}
-          onOk={(text, href) => {
-            setDialog(null);
-            if (!active) return;
-            if (dialog.hasSelection || dialog.href) active.chain().focus().extendMarkRange('link').setLink({ href }).run();
-            else active.chain().focus().insertContent({ type: 'text', text: text || href, marks: [{ type: 'link', attrs: { href } }] }).run();
-          }}
-        />
-      )}
-      {dialog?.kind === 'replace' && (
-        <ReplaceDialog
-          initialFind={dialog.find}
-          message={replaceMsg}
-          onCancel={() => {
-            setDialog(null);
-            setReplaceMsg(null);
-            editor?.commands.focus();
-          }}
-          onFind={(q, mc, ww) => {
-            if (!editor) return;
-            const matches = findMatches(editor.state.doc, q, mc, ww);
-            if (!matches.length) return setReplaceMsg('We couldn’t find what you were looking for.');
-            const head = editor.state.selection.to;
-            const m = matches.find((x) => x.from >= head) ?? matches[0];
-            editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, m.from, m.to)).scrollIntoView());
-            setReplaceMsg(null);
-          }}
-          onReplace={(q, r, mc, ww) => {
-            if (!editor) return;
-            const { from, to } = editor.state.selection;
-            const sel = editor.state.doc.textBetween(from, to);
-            if (sel && (mc ? sel === q : sel.toLowerCase() === q.toLowerCase())) editor.chain().insertContentAt({ from, to }, r).run();
-            const matches = findMatches(editor.state.doc, q, mc, ww);
-            const head = editor.state.selection.to;
-            const m = matches.find((x) => x.from >= head) ?? matches[0];
-            if (m) editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, m.from, m.to)).scrollIntoView());
-            else setReplaceMsg('All done. There are no more matches.');
-          }}
-          onReplaceAll={(q, r, mc, ww) => {
-            if (!editor) return;
-            const matches = findMatches(editor.state.doc, q, mc, ww);
-            const tr = editor.state.tr;
-            for (const m of [...matches].reverse()) {
-              const marks = editor.state.doc.resolve(m.from + 1).marks();
-              if (r) tr.replaceWith(m.from, m.to, editor.state.schema.text(r, marks));
-              else tr.delete(m.from, m.to);
-            }
-            editor.view.dispatch(tr);
-            setReplaceMsg(`All done. We made ${matches.length} replacement${matches.length === 1 ? '' : 's'}.`);
-          }}
-        />
-      )}
-      {dialog?.kind === 'count' && stats && <WordCountDialog stats={{ ...stats, pages }} onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'pageSetup' && (
-        <PageSetupDialog
-          section={section}
-          onCancel={() => setDialog(null)}
-          onOk={(sec) => {
-            setDialog(null);
-            updateSection(sec);
           }}
         />
       )}
