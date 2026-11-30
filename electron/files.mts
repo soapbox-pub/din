@@ -640,11 +640,12 @@ async function inspectArchive(archive: string, signal?: AbortSignal): Promise<Ar
     }
   }
   if (failure !== null) throw archiveError(failure);
-  // None of them.
+  // None of them: unzip or tar, sandboxed as they would be.
   try {
-    const stdout = archive.toLowerCase().endsWith('.zip')
-      ? await run('unzip', ['-Z1', archive])
-      : await run('tar', ['-tf', archive]);
+    const options = { read: source.volumes, signal, maxBuffer: LISTING_BUFFER };
+    const { stdout } = archive.toLowerCase().endsWith('.zip')
+      ? await runArchiveTool('unzip', ['-Z1', archive], options)
+      : await runArchiveTool('tar', ['-tf', archive], options);
     return { entries: stdout.split('\n').filter(Boolean), bytes: null };
   } catch (e) {
     throw isMissing(e) ? noArchiveTool() : archiveError(e);
@@ -744,12 +745,12 @@ async function extractInto(archive: string, dest: string, signal: AbortSignal): 
     }
   }
   if (failure !== null) throw archiveError(failure);
-  // None of them.
+  // None of them: unzip or tar, sandboxed as they would be.
   try {
     if (lower.endsWith('.zip') || lower.endsWith('.jar')) {
-      await run('unzip', ['-q', archive, '-d', dest]);
+      await runArchiveTool('unzip', ['-q', archive, '-d', dest], { read: [archive], write: dest, signal });
     } else {
-      await run('tar', ['-xf', archive, '-C', dest]);
+      await runArchiveTool('tar', ['-xf', archive, '-C', dest], { read: [archive], write: dest, signal });
     }
     return { damaged: [], incomplete: false };
   } catch (error) {
@@ -932,8 +933,14 @@ async function compress(dir: string, names: string[], outName: string): Promise<
   }
 }
 
-/** What's inside an archive, for the Preview window. */
+/**
+ * What's inside an archive, for the Preview window and Quick Look. It's read
+ * as soon as the archive is looked at, without the user asking to open it,
+ * so never unsandboxed: an archive tool's bug would have everything Din has.
+ * (Extracting, which the user asks for, still runs where bubblewrap can't.)
+ */
 async function listArchive(archive: string) {
+  if (!(await canSandbox())) throw new Error('Can’t look inside archives here without a sandbox (bubblewrap). Extract it to see what’s inside.');
   const { entries } = await inspectArchive(archive);
   return {
     entries: entries.slice(0, MAX_ARCHIVE_LISTING),
