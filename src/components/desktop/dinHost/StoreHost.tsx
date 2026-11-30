@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { canTryOn, useTryOn } from '@/components/desktop/dinHost/storeTryOn';
-import { PublishThemePackage, type PublishTarget } from '@/components/desktop/apps/PublishThemePackage';
+import { usePublishThemePackage } from '@/hooks/usePublishThemePackage';
 import { InstalledAppsContext } from '@/contexts/InstalledAppsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useAppContext } from '@/hooks/useAppContext';
@@ -114,7 +114,7 @@ export function StoreHost({ api, push, appName }: { api: Ref<StoreHandlers>; pus
   const linuxInstalled = useInstalledFlatpaks();
   const linuxBusy = useFlatpaksBusy();
   const { choose: chooseAppFolder } = useChooseAppFolder();
-  const [publishing, setPublishing] = useState<PublishTarget | null>(null);
+  const publish = usePublishThemePackage();
   const [asking, setAsking] = useState<Question[]>([]);
   const [trial, setTrial] = useState<Trial | null>(null);
   const [streak, setStreak] = useState<Streak | null>(null);
@@ -417,7 +417,7 @@ export function StoreHost({ api, push, appName }: { api: Ref<StoreHandlers>; pus
       const name = String(fileName);
       if (!isSkinFileName(name)) fail('That isn’t a skin’s file name');
       if (!user) fail('Sign in to publish to Nostr');
-      setPublishing({ type: 'skin', id: name, name: name.replace(/\.[^.]+$/, '').replace(/_/g, ' ') });
+      publish({ type: 'skin', id: name, name: name.replace(/\.[^.]+$/, '').replace(/_/g, ' ') });
     },
     'store.addFolderApp': async () => {
       if (!canAddFileApps()) fail('Apps can’t be added from folders here');
@@ -429,7 +429,6 @@ export function StoreHost({ api, push, appName }: { api: Ref<StoreHandlers>; pus
 
   return (
     <>
-      <PublishThemePackage target={publishing} onClose={() => setPublishing(null)} />
       <AlertDialog open={!!current} onOpenChange={(open) => !open && settle(false)}>
         {current && (
           <AlertDialogContent>

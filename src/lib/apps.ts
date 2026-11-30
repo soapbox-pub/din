@@ -14,6 +14,7 @@ import { FINGERPRINT_SETUP_APP_ID } from '@/lib/lock';
 import { PROGRAM_SIGNER_APP_ID } from '@/lib/programSignerWindows';
 import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
 import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
+import { PUBLISH_PACKAGE_APP_ID } from '@/lib/publishPackageWindows';
 
 const DinAppFrame = lazy(() =>
   import('@/components/desktop/DinAppFrame').then((m) => ({ default: m.DinAppFrame })),
@@ -52,6 +53,9 @@ const WifiAddNetworkWindow = lazy(() =>
 );
 const WifiShareWindow = lazy(() =>
   import('@/components/desktop/apps/WifiShareWindow').then((m) => ({ default: m.WifiShareWindow })),
+);
+const PublishThemePackageWindow = lazy(() =>
+  import('@/components/desktop/apps/PublishThemePackage').then((m) => ({ default: m.PublishThemePackageWindow })),
 );
 const OpenWithWindow = lazy(() =>
   import('@/components/desktop/apps/OpenWithWindow').then((m) => ({ default: m.OpenWithWindow })),
@@ -456,6 +460,20 @@ export const APPS: readonly AppDefinition[] = [
     hidden: true,
     singleInstance: true,
     dockAs: 'settings',
+  },
+  {
+    // Publish to Nostr… for a cursor theme, icon theme, skin or browser
+    // extension, a child of the window it's published from (Settings, the
+    // App Store, the Web Browser) and under its tile (a `dockAs` launch
+    // param). Hidden from the launcher; opened with usePublishThemePackage().
+    id: PUBLISH_PACKAGE_APP_ID,
+    name: 'Publish to Nostr',
+    icon: '/icons/apps/app-store.png',
+    component: PublishThemePackageWindow,
+    defaultSize: { width: 520, height: 640 },
+    floating: true,
+    hidden: true,
+    singleInstance: true,
   },
   {
     // One app's info, as Android's App info: from the Dock's, the taskbar's

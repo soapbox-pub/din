@@ -1,7 +1,6 @@
-import { useState } from 'react';
 import { Check, MoreHorizontal, Share, Store, Trash2 } from 'lucide-react';
 import { GlyphTile } from '@/shared/AppIcon';
-import { PublishThemePackage, type PublishTarget } from '@/components/desktop/apps/PublishThemePackage';
+import { usePublishThemePackage } from '@/hooks/usePublishThemePackage';
 import { Button } from '@/components/ui/button';
 import {
   ContextMenu,
@@ -48,7 +47,7 @@ export function IconThemePicker() {
   const { remove } = useThemePackageActions();
   const { open } = useWindowActions();
   const { toast } = useToast();
-  const [publishing, setPublishing] = useState<PublishTarget | null>(null);
+  const publish = usePublishThemePackage();
 
   if (status.isLoading || themes.isLoading) {
     return <Skeleton className="h-40 w-full bg-foreground/10" aria-hidden />;
@@ -110,7 +109,7 @@ export function IconThemePicker() {
               selected={theme === option.id}
               disabled={!canChange}
               onChoose={() => choose(option.id)}
-              onPublish={() => setPublishing({ type: 'icon', id: option.id, name: option.name })}
+              onPublish={() => publish({ type: 'icon', id: option.id, name: option.name })}
               onRemove={() => removeTheme(option)}
             />
           ))}
@@ -133,7 +132,6 @@ export function IconThemePicker() {
           {setTheme.error instanceof Error ? setTheme.error.message : 'Could not change the icons.'}
         </p>
       )}
-      <PublishThemePackage target={publishing} onClose={() => setPublishing(null)} />
     </div>
   );
 }

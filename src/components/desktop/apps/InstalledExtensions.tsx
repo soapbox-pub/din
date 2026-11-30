@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { FileArchive, FolderOpen, MoreHorizontal, Puzzle, RotateCw, Share, Store, Trash2 } from 'lucide-react';
 import { SectionHeader } from '@/shared/store/common';
-import { PublishThemePackage, type PublishTarget } from '@/components/desktop/apps/PublishThemePackage';
+import { usePublishThemePackage } from '@/hooks/usePublishThemePackage';
 import { UserscriptsSection } from '@/components/desktop/apps/UserscriptManager';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -66,7 +66,7 @@ export function InstalledExtensions({
   const { pickFile } = useFilePicker();
   const queryClient = useQueryClient();
   const { data: extensions } = useCrxExtensions();
-  const [publishing, setPublishing] = useState<PublishTarget | null>(null);
+  const publish = usePublishThemePackage({ label: 'View in Extensions', open: onViewPublished });
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: CRX_EXTENSIONS_KEY });
 
@@ -125,7 +125,7 @@ export function InstalledExtensions({
     {
       label: 'Publish to Nostr…',
       icon: <Share />,
-      run: () => setPublishing({ type: 'extension', id: extension.id, name: extension.name, summary: extension.description }),
+      run: () => publish({ type: 'extension', id: extension.id, name: extension.name, summary: extension.description }),
     },
     { label: 'Remove', icon: <Trash2 />, run: () => void uninstall(extension), destructive: true },
   ];
@@ -210,11 +210,6 @@ export function InstalledExtensions({
         </section>
       )}
 
-      <PublishThemePackage
-        target={publishing}
-        onClose={() => setPublishing(null)}
-        onView={{ label: 'View in Extensions', open: onViewPublished }}
-      />
     </>
   );
 }

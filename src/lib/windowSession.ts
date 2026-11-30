@@ -11,6 +11,7 @@ import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
 import { PROGRAM_SIGNER_APP_ID } from '@/lib/programSignerWindows';
 import { ASSISTANT_BROWSER_APP_ID } from '@/lib/agentBrowser';
 import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
+import { PUBLISH_PACKAGE_APP_ID } from '@/lib/publishPackageWindows';
 
 /**
  * The windows Din had open, kept on this device so the next start reopens
@@ -43,7 +44,7 @@ export const MAX_WINDOW_STATE_BYTES = 512 * 1024;
  * with Din (a page's DevTools or pop-up, an unrecognized native window) or
  * are one-off tools.
  */
-const NOT_RESTORED = new Set(['devtools', WEB_POPUP_APP_ID, 'installer', 'customize', 'native-window', 'screenshot', PROVIDER_WINDOW_APP_ID, PRINT_WINDOW_APP_ID, FILE_PICKER_APP_ID, ADD_PRINTER_APP_ID, CONNECT_APP_APP_ID, USERSCRIPT_INSTALL_APP_ID, FOLDER_APP_WINDOW_ID, APP_INFO_APP_ID, OPEN_WITH_APP_ID, FINGERPRINT_SETUP_APP_ID, PROGRAM_SIGNER_APP_ID, COMMAND_CONFIRM_APP_ID, ASSISTANT_BROWSER_APP_ID, WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID]);
+const NOT_RESTORED = new Set(['devtools', WEB_POPUP_APP_ID, 'installer', 'customize', 'native-window', 'screenshot', PROVIDER_WINDOW_APP_ID, PRINT_WINDOW_APP_ID, FILE_PICKER_APP_ID, ADD_PRINTER_APP_ID, CONNECT_APP_APP_ID, USERSCRIPT_INSTALL_APP_ID, FOLDER_APP_WINDOW_ID, APP_INFO_APP_ID, OPEN_WITH_APP_ID, FINGERPRINT_SETUP_APP_ID, PROGRAM_SIGNER_APP_ID, COMMAND_CONFIRM_APP_ID, ASSISTANT_BROWSER_APP_ID, WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID, PUBLISH_PACKAGE_APP_ID]);
 
 /**
  * Launch params that only mean something to the run that set them: a native

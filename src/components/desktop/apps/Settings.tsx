@@ -221,7 +221,7 @@ import { useFilePicker } from '@/contexts/FilePickerContext';
 import { getSystemCursorBridge } from '@/lib/systemCursor';
 import { getIconThemeBridge } from '@/lib/iconTheme';
 import { IconThemePicker } from '@/components/desktop/apps/IconThemePicker';
-import { PublishThemePackage, type PublishTarget } from '@/components/desktop/apps/PublishThemePackage';
+import { usePublishThemePackage } from '@/hooks/usePublishThemePackage';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { AppIcon } from '@/shared/AppIcon';
 import type { SystemCursorTheme } from '@/lib/systemCursor';
@@ -4676,7 +4676,7 @@ function SystemCursorPicker() {
   const { toast } = useToast();
   const { config, updateConfig } = useAppContext();
   const { open } = useWindowActions();
-  const [publishing, setPublishing] = useState<PublishTarget | null>(null);
+  const publish = usePublishThemePackage();
 
   if (status.isLoading || themes.isLoading) {
     return <Skeleton className="h-40 w-full bg-foreground/10" aria-hidden />;
@@ -4783,7 +4783,7 @@ function SystemCursorPicker() {
                 selected={theme === option.id}
                 disabled={!canChange || busy}
                 onChoose={() => choose({ theme: option.id, size })}
-                onPublish={() => setPublishing({ type: 'cursor', id: option.id, name: option.name })}
+                onPublish={() => publish({ type: 'cursor', id: option.id, name: option.name })}
                 onRemove={() => remove(option)}
               />
             ))}
@@ -4861,7 +4861,6 @@ function SystemCursorPicker() {
           {setCursor.error instanceof Error ? setCursor.error.message : 'Could not change the cursor.'}
         </p>
       )}
-      <PublishThemePackage target={publishing} onClose={() => setPublishing(null)} />
     </div>
   );
 }
