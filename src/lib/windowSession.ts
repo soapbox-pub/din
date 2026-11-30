@@ -136,6 +136,8 @@ export interface LiveSession {
     /** The floating geometry of a tile being dragged, which is what's saved. */
     lifted: { x: number; y: number; width: number; height: number } | null;
     workspace: number;
+    /** The window it's a child window of, if it is one: those don't come back. */
+    parent?: string;
   }[];
   trees: Record<string, TileNode>;
   active: Record<string, number>;
@@ -244,7 +246,8 @@ export function snapshotSession(
   keep: (w: LiveSession['windows'][number]) => boolean = () => true,
 ): SavedSession {
   const windows = live.windows
-    .filter((w) => !w.closing && !NOT_RESTORED.has(w.appId) && keep(w))
+    // A child window (an app's settings, a form) goes with what opened it.
+    .filter((w) => !w.closing && w.parent === undefined && !NOT_RESTORED.has(w.appId) && keep(w))
     // A native window of an app Din couldn't name can't be started again.
     .filter((w) => typeof w.params?.xid !== 'number' || isNative(w.appId))
     .sort((a, b) => a.z - b.z)

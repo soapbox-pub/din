@@ -235,6 +235,22 @@ export interface WindowState {
    * is (mounted, so its app keeps its state) and doesn't count for focus.
    */
   away: boolean;
+  /**
+   * The window this one belongs to, by id: the one that opened it as a
+   * window of its own (an app's settings, a form, a file's properties, a
+   * window it opens with `window.open(url, '_blank', 'popup')`). It opens
+   * centered over that window, stays above it, is minimized, shown, moved
+   * to another workspace and closed with it, as a macOS app's child windows
+   * are; it still takes focus on its own, so clicking the window under it
+   * gives that window the keyboard without burying it.
+   */
+  parent?: string;
+  /**
+   * Derived on every commit: the stacking order its parent paints at, when
+   * it has one, so it paints just above it (windowStackZ) whichever of the
+   * two was focused last.
+   */
+  ownerZ?: number;
 }
 
 /**
@@ -281,9 +297,62 @@ export const SCRATCHPAD_BACKDROP_Z = 500_000;
  * them all. With tiling off nothing is a tile, so it's `z` alone.
  */
 export function windowStackZ(w: WindowState): number {
-  if (w.workspace === SCRATCHPAD) return w.z + SCRATCHPAD_BACKDROP_Z;
+  // A child window paints just above its parent, even when the parent was
+  // focused after it: each focus step is two, the odd one between them its
+  // children's.
+  const owned = w.ownerZ !== undefined && w.ownerZ >= w.z;
+  const z = owned ? w.ownerZ! * 2 + 1 : w.z * 2;
+  if (w.workspace === SCRATCHPAD) return z + SCRATCHPAD_BACKDROP_Z;
   const layer = w.presentation === 'screen' ? 2 : w.pinned ? 1 : 0;
-  return w.z + (w.tiled && !w.maximized && !w.zoomed && layer === 0 ? 0 : FLOATING_LAYER_Z + layer * 10_000);
+  return z + (w.tiled && !w.maximized && !w.zoomed && layer === 0 ? 0 : FLOATING_LAYER_Z + layer * 10_000);
+}
+
+/** A window's children: those it opened as windows of its own, not closing. */
+export function childWindows(windows: WindowState[], id: string): WindowState[] {
+  return windows.filter((w) => w.parent === id && !w.closing);
+}
+
+/**
+ * Child windows kept with their parents: minimized, shown again and moved
+ * to another workspace when it is, and `ownerZ` derived so each paints
+ * above it. A child whose parent is gone is on its own.
+ */
+function linkChildren(prev: WmState, next: WmState): WmState {
+  if (!next.windows.some((w) => w.parent !== undefined || w.ownerZ !== undefined)) return next;
+  const byId = new Map(next.windows.map((w) => [w.id, w]));
+  const before = new Map(prev.windows.map((w) => [w.id, w]));
+  // The parent's own effective order, through any chain of parents.
+  const effective = new Map<string, number>();
+  const orderOf = (w: WindowState, seen: Set<string>): number => {
+    const known = effective.get(w.id);
+    if (known !== undefined) return known;
+    const parent = w.parent !== undefined && !seen.has(w.parent) ? byId.get(w.parent) : undefined;
+    const z = parent && !parent.closing ? Math.max(w.z, orderOf(parent, new Set(seen).add(w.id))) : w.z;
+    effective.set(w.id, z);
+    return z;
+  };
+  let changed = false;
+  const windows = next.windows.map((w) => {
+    const parent = w.parent !== undefined ? byId.get(w.parent) : undefined;
+    let out = w;
+    if (!parent) {
+      if (w.ownerZ !== undefined) out = { ...w, ownerZ: undefined };
+    } else {
+      const ownerZ = orderOf(parent, new Set([w.id]));
+      if (w.ownerZ !== ownerZ) out = { ...out, ownerZ };
+      const was = before.get(parent.id);
+      // What just happened to the parent happens to it.
+      if (was && was.minimized !== parent.minimized && out.minimized !== parent.minimized) {
+        out = { ...out, minimized: parent.minimized };
+      }
+      if (was && was.workspace !== parent.workspace && out.workspace !== parent.workspace) {
+        out = { ...out, workspace: parent.workspace };
+      }
+    }
+    if (out !== w) changed = true;
+    return out;
+  });
+  return changed ? { ...next, windows } : next;
 }
 
 /** The focused window: the highest one on screen, or null. */
@@ -837,7 +906,7 @@ export function useWindows(
     (fn: (s: WmState) => WmState) => {
       setState((s) => {
         const next = fn(s);
-        return next === s ? s : settle(s, next, getAreas(), getTiling());
+        return next === s ? s : settle(s, linkChildren(s, next), getAreas(), getTiling());
       });
     },
     [getAreas, getTiling],
@@ -949,8 +1018,12 @@ export function useWindows(
    * `replaceParams`: a single-instance app's window takes these params in
    * place of its last launch's rather than merged into them (a share, whose
    * launch must not inherit another's conversation or files).
+   *
+   * `parent`: the window opening this one as a child window of its own
+   * (WindowState's `parent`): it opens centered over it, on its workspace,
+   * floating, and stays with it.
    */
-  const open = useCallback((requestedId: string, requestedParams?: WindowParams, options?: { newWindow?: boolean; replaceParams?: boolean }) => {
+  const open = useCallback((requestedId: string, requestedParams?: WindowParams, options?: { newWindow?: boolean; replaceParams?: boolean; parent?: string }) => {
     let appId = requestedId;
     let params = requestedParams;
     let app = getApp(appId);
@@ -1014,7 +1087,8 @@ export function useWindows(
     const launchMonitor = getLaunchMonitor() ?? currentMonitor.current;
     // Dialogs and small tools float in the tiling layout, as Hyprland's
     // window rules have them.
-    const floating = params?.floating === true || app.floating === true;
+    const parentId = options?.parent;
+    const floating = params?.floating === true || app.floating === true || parentId !== undefined;
     // A native app started again by the saved session maps its windows
     // where they were.
     const placed = typeof params?.xid === 'number' ? takeNativePlacement(appId) : null;
@@ -1044,6 +1118,24 @@ export function useWindows(
         (area
           ? ws.filter((w) => w.workspace === workspace && areaOf(areas, w) === area).length
           : ws.length) * CASCADE_PX;
+      // A child window: centered over its parent, below its title bar at
+      // least, on its workspace, kept inside its monitor; each more of
+      // its children cascades from there.
+      const parent = parentId !== undefined ? ws.find((w) => w.id === parentId && !w.closing) : undefined;
+      const child = parent
+        ? (() => {
+            const over = windowRect(parent, areas);
+            const home = homeArea(areas, parent)?.bounds ?? null;
+            const step = childWindows(ws, parent.id).length * CASCADE_PX;
+            let x = over.x + Math.round((over.width - size.width) / 2) + step;
+            let y = over.y + Math.max(48, Math.round((over.height - size.height) / 2)) + step;
+            if (home) {
+              x = Math.max(home.x, Math.min(x, home.x + home.width - size.width));
+              y = Math.max(home.y, Math.min(y, home.y + home.height - size.height));
+            }
+            return { x, y, workspace: parent.workspace, parent: parent.id };
+          })()
+        : null;
       const windows: WindowState[] = [
         ...ws,
         {
@@ -1075,6 +1167,7 @@ export function useWindows(
           tiled: null,
           slot: null,
           away: false,
+          ...child,
           ...(placed && {
             x: placed.x,
             y: placed.y,
@@ -1108,17 +1201,22 @@ export function useWindows(
    * A built-in app with unsaved work may likewise ask first (closeGuards).
    */
   const close = useCallback((id: string) => {
-    const xid = liveNativeWindow(windowsRef.current.find((w) => w.id === id));
-    if (xid !== null) {
-      closeNativeWindow(xid);
-      return;
-    }
-    if (closeIntercepted(id)) return;
-    setWindows((ws) =>
-      ws.some((w) => w.id === id && !w.closing)
-        ? ws.map((w) => (w.id === id ? { ...w, closing: true } : w))
-        : ws,
-    );
+    const closeOne = (id: string) => {
+      const xid = liveNativeWindow(windowsRef.current.find((w) => w.id === id));
+      if (xid !== null) {
+        closeNativeWindow(xid);
+        return;
+      }
+      if (closeIntercepted(id)) return;
+      setWindows((ws) =>
+        ws.some((w) => w.id === id && !w.closing)
+          ? ws.map((w) => (w.id === id ? { ...w, closing: true } : w))
+          : ws,
+      );
+      // Its child windows close with it, each asked as it would be on its own.
+      for (const child of childWindows(windowsRef.current, id)) closeOne(child.id);
+    };
+    closeOne(id);
   }, [setWindows]);
 
   const closeApp = useCallback((appId: string) => {

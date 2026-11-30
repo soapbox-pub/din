@@ -59,6 +59,22 @@ another window of it, for what doesn't belong in a dialog (its settings, an
 import, a form), named by a `window` launch parameter (`{ window: 'settings' }`):
 only launches from elsewhere go to the window it has, the one without one.
 
+### Child windows
+
+Opened as a popup (`window.open(url, '_blank', 'popup')`, the web's way of
+asking for one, or `din.app.launch(url, files, { popup: true })`), the new
+window of the app's own is a **child window** of the one that opened it, as
+a macOS app's panels are: it opens centered over it, on its workspace and
+floating, paints above it whichever of the two was focused last, is
+minimized, shown again and moved to another workspace with it, and closes
+when it does (each asked first, as on its own). It's still the app's window,
+under its tile in the Dock, and it isn't brought back with the session.
+`openChildWindow(params, size)` and `launchChildWindow` in
+`src/shared/childWindows.ts` open one, `childChannel(name)` carries what the
+windows tell each other, and `PanelWindow` (`src/shared/panelWindow.tsx`)
+lays it out. The desktop's own windows do the same with
+`useWindowActions().open(id, params, { parent: windowId })`.
+
 ```ts
 useOnLaunch(({ params }) => {
   if (params.show === 'mini') showMini();   // the Mini Player shortcut's url is "/?show=mini"

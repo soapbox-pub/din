@@ -510,10 +510,10 @@ export function installDin(transport: Transport): void {
       readied = true;
       tell('app.ready');
     },
-    launch: async (url, files) => {
+    launch: async (url, files, options) => {
       const target = appTarget(url);
       if (!target) throw new TypeError(`Not an app's URL: ${String(url)}`);
-      await request('app.open', { ...target, handles: await idsOf(files) });
+      await request('app.open', { ...target, ...(options?.popup && target.self ? { popup: true } : {}), handles: await idsOf(files) });
     },
     openFiles: async (files, app) => request('app.openFiles', { handles: (await idsOf(files)) ?? [], ...(app ? { app } : {}) }),
     openWithApps: async (file) => {
@@ -818,7 +818,10 @@ export function installDin(transport: Transport): void {
   // anywhere on the desktop: into an installed app that owns the site,
   // mailto: in Mail, nostr: in its viewer, bitcoin: in Wallet, monero: and
   // other schemes in the app that opens them, else the Web Browser. Like a noopener open, it returns no window.
-  define('open', (url?: string | URL, target?: string) => {
+  // A window of the app's own asked for as a popup (`'popup'` in its
+  // features, as the web asks for one) is a child window of this one: over
+  // it, above it, closed with it.
+  define('open', (url?: string | URL, target?: string, features?: string) => {
     if (url === undefined || String(url) === '') return null;
     const href = new URL(String(url), location.href).href;
     if (target === '_self' || target === '_parent' || target === '_top') {
@@ -826,7 +829,7 @@ export function installDin(transport: Transport): void {
       return window;
     }
     const launch = appTarget(href);
-    if (launch) tell('app.open', launch);
+    if (launch) tell('app.open', launch.self && wantsPopup(features) ? { ...launch, popup: true } : launch);
     else tell('app.openUrl', { url: href });
     return null;
   });
@@ -1564,4 +1567,21 @@ export function installDin(transport: Transport): void {
     else window.addEventListener('load', () => app.ready(), { once: true });
     resolveReady();
   });
+}
+
+/**
+ * Whether `window.open`'s features ask for a popup, as the web reads them
+ * (HTML's "check if a popup window is requested", its `popup` key alone):
+ * `'popup'`, `'popup=yes'`, `'popup=1'`, `'popup=true'`.
+ */
+function wantsPopup(features: string | undefined): boolean {
+  if (!features) return false;
+  for (const token of features.split(/[\s,]+/)) {
+    const [key, value] = token.split('=', 2).map((part) => part.trim().toLowerCase());
+    if (key !== 'popup') continue;
+    if (value === undefined || value === '' || value === 'yes' || value === 'true') return true;
+    const n = Number.parseInt(value, 10);
+    return !Number.isNaN(n) && n !== 0;
+  }
+  return false;
 }

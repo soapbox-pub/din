@@ -200,9 +200,11 @@ export interface DinApp {
   /**
    * Launch an app, as `window.open` does for its URL, handing the new
    * window files the app holds (they come to its `launchQueue`). Rejects
-   * with a TypeError for a URL that isn't an app's.
+   * with a TypeError for a URL that isn't an app's. With `popup`, a new
+   * window of this app is a child window of this one, as `window.open(url,
+   * '_blank', 'popup')` opens it.
    */
-  launch(url: string | URL, files: FileSystemHandle[]): Promise<void>;
+  launch(url: string | URL, files: FileSystemHandle[], options?: { popup?: boolean }): Promise<void>;
   /**
    * Open files in whichever app the desktop has for them (Files' default),
    * or in `app`, one of `openWithApps`' (an installed Linux or Windows

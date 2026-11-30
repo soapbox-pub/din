@@ -470,7 +470,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
   useLayoutEffect(() => {
     handlers.current = {
       'app.ready': () => setReady(true),
-      'app.open': async ({ url, self, handles }) => {
+      'app.open': async ({ url, self, popup, handles }) => {
         const target = self === true ? appId : linkedAppId(url);
         if (!target) return;
         // Only what an app may open, with what it may say (appLaunchPolicy):
@@ -495,8 +495,13 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         // Who asked, which the opened app reads as `din.app.opener`.
         // An app's own window.open opens another window of it, even for a
         // single-instance app (its settings, a form): only launches from
-        // elsewhere go to the window it has.
-        live.current.actions.open(target, { ...clean, ...files, ...(readOnlyPaths.length > 0 ? { readOnlyPaths } : {}), opener: appId }, { newWindow: self === true });
+        // elsewhere go to the window it has. One it asked for as a popup is
+        // this window's child window: over it, above it, closed with it.
+        live.current.actions.open(
+          target,
+          { ...clean, ...files, ...(readOnlyPaths.length > 0 ? { readOnlyPaths } : {}), opener: appId },
+          { newWindow: self === true, ...(self === true && popup === true && windowId ? { parent: windowId } : {}) },
+        );
       },
       'app.openFiles': async ({ handles, app }) => {
         for (const id of handles) {

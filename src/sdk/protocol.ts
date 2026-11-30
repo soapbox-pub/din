@@ -205,8 +205,10 @@ export interface Requests {
   /**
    * Launch the app at a URL (`din://<id>/`, its parameters in the query),
    * or with `self` a new window of this app, with files for its `launchQueue`.
+   * With `popup` too, that window is a child window of the asking one: it
+   * opens over it, stays above it and closes with it.
    */
-  'app.open': [{ url: string; self: boolean; handles?: string[] }, void];
+  'app.open': [{ url: string; self: boolean; popup?: boolean; handles?: string[] }, void];
   /** Open files in the desktop's app for them, or `app`, one of `app.openWithApps`'. */
   'app.openFiles': [{ handles: string[]; app?: string }, void];
   /** The installed apps that open a file, by its type (Open With). */
