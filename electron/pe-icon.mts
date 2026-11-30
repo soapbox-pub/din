@@ -28,6 +28,12 @@ const MAX_ICON_BYTES = 4 * 1024 * 1024;
 const MAX_VERSION_BYTES = 64 * 1024;
 /** Resource directory entries looked at in one directory. */
 const MAX_DIR_ENTRIES = 4096;
+/**
+ * An icon's images tried, best first, before giving up: a group may list
+ * thousands, all naming one big image that won't decode, and each try reads
+ * it and hands it to the image decoder.
+ */
+const MAX_IMAGES_TRIED = 8;
 
 const RT_ICON = 3;
 const RT_GROUP_ICON = 14;
@@ -191,7 +197,7 @@ async function bestIcon(resources: Resources): Promise<Buffer | null> {
     images.push({ px, bits, id: group.readUInt16LE(at + 12) });
   }
   images.sort((a, b) => iconScore(b) - iconScore(a));
-  for (const image of images) {
+  for (const image of images.slice(0, MAX_IMAGES_TRIED)) {
     const data = await resources.data(RT_ICON, image.id, MAX_ICON_BYTES);
     const png = data && (await iconToPng(data));
     if (png) return png;
@@ -235,7 +241,7 @@ export async function icoFileIcon(file: string): Promise<Buffer | null> {
     });
   }
   images.sort((a, b) => iconScore(b) - iconScore(a));
-  for (const image of images) {
+  for (const image of images.slice(0, MAX_IMAGES_TRIED)) {
     const png = await iconToPng(data.subarray(image.offset, image.offset + image.size));
     if (png) return png;
   }
