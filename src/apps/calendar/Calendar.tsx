@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2, PanelLeft, Plus, RefreshCw } from 'lucide-react';
 import {
   AlertDialog,
@@ -31,7 +31,8 @@ import { ContentPane, PillButton, SegmentedControl, SidebarTitle, SidebarTitleIc
 import { sidebarWidthClass, toolIcon } from '@/shared/appChromeStyles';
 import { locale, rangeOf, startOfDay, step, titleOf, type View } from './calendar/dates';
 import { EventDetails } from './calendar/EventDetails';
-import { EventEditor } from './calendar/EventEditor';
+import { editingInfo, editorSources, EVENT_WINDOW_SIZE, type EditorOffer, type FromEditor, type ToEditor } from './calendar/eventWindow';
+import { useChildLine } from '@/shared/childWindows';
 import { eventLink, type EventAction, type Shown } from './calendar/menu';
 import { MonthView } from './calendar/MonthView';
 import { blankDraft, defaultSlot, draftOf, useNow, ViewContext, type Draft, type ViewActions } from './calendar/model';
@@ -111,11 +112,6 @@ export function Calendar() {
   });
   const [date, setDate] = useState<Date>(() => (saved ? parseIsoDate(saved.date) : targetOf(windowLaunch()).date) ?? new Date());
   const [selected, setSelected] = useState<{ key: string; rect: DOMRect } | null>(null);
-  const [editor, setEditor] = useState<Editor | null>(() => {
-    if (!('new' in windowLaunch().params) || wasReopened()) return null;
-    const [start, end] = defaultSlot(new Date());
-    return { draft: blankDraft(start, end, false, storedTarget()), editing: null };
-  });
   const [deleting, setDeleting] = useState<Shown | null>(null);
   const [naming, setNaming] = useState<{ source: Source | null; title: string } | null>(null);
   const [deletingCalendar, setDeletingCalendar] = useState<Source | null>(null);
@@ -168,6 +164,47 @@ export function Calendar() {
 
   useWindowTitle(titleOf(view, date));
 
+  // The event editor is a window of its own, on this window's line
+  // (calendar/eventWindow.ts): it's told the calendars it can offer, and
+  // hands back the draft, which this window saves. Which event each open
+  // editor changes is kept here, by the editor's id.
+  const editors = useRef(new Map<string, Shown | null>());
+  const offer = useMemo(
+    (): EditorOffer => ({
+      sources: editorSources(sources),
+      canPublish: !!pubkey,
+      nostrLists: (calendar?.calendars ?? []).map((c) => ({ coord: c.coord, title: c.title })),
+    }),
+    [sources, pubkey, calendar],
+  );
+  const saveRef = useRef<((editor: Editor) => Promise<boolean>) | null>(null);
+  const [asked, setAsked] = useState(0);
+  // What came of a save, told the editor that asked.
+  const [answer, setAnswer] = useState<ToEditor | null>(null);
+  const editorLine = useChildLine<ToEditor, FromEditor>((message) => {
+    // A new editor asks what to offer: told below, as it is whenever that changes.
+    if (message.type === 'ready') return setAsked((n) => n + 1);
+    const save = saveRef.current;
+    if (!save || !editors.current.has(message.id)) return;
+    const editing = editors.current.get(message.id) ?? null;
+    void save({ draft: message.draft, editing }).then((ok) => {
+      if (ok) editors.current.delete(message.id);
+      setAnswer({ type: ok ? 'done' : 'failed', id: message.id });
+    });
+  });
+  useEffect(() => {
+    if (answer) editorLine.post(answer);
+  }, [editorLine, answer]);
+  useEffect(() => editorLine.post({ type: 'offer', ...offer }), [editorLine, offer, asked]);
+  const openEditor = useCallback(
+    ({ draft, editing }: Editor) => {
+      const id = crypto.randomUUID();
+      editors.current.set(id, editing);
+      editorLine.open({ window: 'event', id, draft, editing: editingInfo(editing) }, EVENT_WINDOW_SIZE);
+    },
+    [editorLine],
+  );
+
   // Launched again (the menu bar's clock, a shortcut): go where it says.
   useOnLaunch((launch) => {
     const t = targetOf(launch);
@@ -175,7 +212,7 @@ export function Calendar() {
     if (t.view) setView(t.view);
     if ('new' in launch.params) {
       const [start, end] = defaultSlot(t.date ?? new Date());
-      setEditor({ draft: blankDraft(start, end, false, defaultTarget()), editing: null });
+      openEditor({ draft: blankDraft(start, end, false, defaultTarget()), editing: null });
     }
   });
 
@@ -215,10 +252,11 @@ export function Calendar() {
   /** Ask relays to delete a Nostr event, and take it out of the user's NIP-52 calendars. */
   const unpublish = (s: Shown & { kind: 'nostr' }, failure: string) => run([deletionTemplate(s.e), ...membershipChanges(s.e.coord, null, null)], failure);
 
-  const save = async ({ draft, editing }: Editor) => {
+  /** Save what an editor window made: whether it was. */
+  const save = async ({ draft, editing }: Editor): Promise<boolean> => {
     const failure = editing ? 'Couldn’t save the event' : 'Couldn’t add the event';
     if (draft.target === NOSTR) {
-      if (!pubkey) return;
+      if (!pubkey) return false;
       const previous = editing?.kind === 'nostr' ? editing.e : null;
       const template = eventTemplate(draft, previous);
       const d = template.tags.find((t) => t[0] === 'd')![1];
@@ -227,23 +265,35 @@ export function Calendar() {
       // An event that became all-day (or stopped being) is a new kind, at a new address.
       if (previous && previous.coord !== coord) templates.push(deletionTemplate(previous));
       templates.push(...membershipChanges(previous?.coord ?? null, coord, draft.calendar));
-      if (!(await run(templates, failure))) return;
+      if (!(await run(templates, failure))) return false;
       // Moved from this computer onto Nostr: it's kept there now.
       if (editing?.kind === 'local') await change((fs) => deleteLocalEvent(fs, editing.e), 'Couldn’t remove the copy on this computer');
     } else {
       const target = localSources.find((s) => s.id === draft.target)?.local;
-      if (!target) return;
+      if (!target) return false;
       const saved = await change((fs) => saveLocalEvent(fs, target, draft, editing?.kind === 'local' ? editing.e : null), failure);
-      if (!saved) return;
+      if (!saved) return false;
       localStorage.setItem(TARGET_KEY, draft.target);
       if (editing?.kind === 'nostr') await unpublish(editing, 'Couldn’t delete the public copy');
     }
-    setEditor(null);
     setDate(new Date(draft.start));
     toast(draft.target === NOSTR && editing?.kind !== 'nostr' ? 'Event published' : editing ? 'Event saved' : 'Event added', {
       body: describeWhen({ allDay: draft.allDay, start: draft.start, end: draft.end }, locale),
     });
+    return true;
   };
+
+  useEffect(() => {
+    saveRef.current = save;
+  });
+  // The New Event shortcut's launch starts one, once.
+  const startedNew = useRef(false);
+  useEffect(() => {
+    if (startedNew.current || !('new' in windowLaunch().params) || wasReopened()) return;
+    startedNew.current = true;
+    const [start, end] = defaultSlot(new Date());
+    openEditor({ draft: blankDraft(start, end, false, storedTarget()), editing: null });
+  });
 
   const remove = async (s: Shown) => {
     setSelected(null);
@@ -261,12 +311,12 @@ export function Calendar() {
         case 'edit':
           if (!s.mine) return;
           setSelected(null);
-          return setEditor({ draft: draftOf(s, nostrListOf(s)), editing: s });
+          return openEditor({ draft: draftOf(s, nostrListOf(s)), editing: s });
         case 'duplicate': {
           setSelected(null);
           const draft = draftOf(s, s.mine ? nostrListOf(s) : null);
           // A copy of someone else's event is the user's own, on this computer.
-          return setEditor({ draft: s.mine ? draft : { ...draft, participants: [], target: defaultTarget() }, editing: null });
+          return openEditor({ draft: s.mine ? draft : { ...draft, participants: [], target: defaultTarget() }, editing: null });
         }
         case 'copy-link':
           if (s.kind !== 'nostr') return;
@@ -287,13 +337,13 @@ export function Calendar() {
         }
       }
     },
-    [calendar, run, nostrListOf, defaultTarget],
+    [calendar, run, nostrListOf, defaultTarget, openEditor],
   );
 
   const create = useCallback((start: number, end: number, allDay: boolean) => {
     setSelected(null);
-    setEditor({ draft: blankDraft(start, end, allDay, defaultTarget()), editing: null });
-  }, [defaultTarget]);
+    openEditor({ draft: blankDraft(start, end, allDay, defaultTarget()), editing: null });
+  }, [defaultTarget, openEditor]);
 
   const viewActions = useMemo<ViewActions>(
     () => ({
@@ -514,19 +564,6 @@ export function Calendar() {
             )}
           </PopoverContent>
         </Popover>
-
-        {editor && (
-          <EventEditor
-            initial={editor.draft}
-            editing={editor.editing}
-            sources={sources}
-            canPublish={!!pubkey}
-            nostrLists={calendar?.calendars ?? []}
-            saving={publish.isPending}
-            onSave={(draft) => void save({ draft, editing: editor.editing })}
-            onClose={() => setEditor(null)}
-          />
-        )}
 
         {naming && (
           <Overlay label={naming.source ? 'Rename calendar' : 'New calendar'} onClose={() => setNaming(null)} className="max-w-sm">
