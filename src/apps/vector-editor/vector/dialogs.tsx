@@ -79,7 +79,7 @@ export function NewDocDialog({ onCancel, onCreate }: { onCancel: () => void; onC
   };
   const portrait = spec.h >= spec.w;
   return (
-    <Dialog title="New Document" onCancel={onCancel} onOk={() => onCreate(spec)} okLabel="Create" className="w-[760px]">
+    <Dialog title="New Document" onCancel={onCancel} onOk={() => onCreate(spec)} okLabel="Create" className="w-[760px]" windowWidth="wide">
       <div className="flex min-h-[340px] gap-4">
         <div className="min-w-0 flex-1">
           <div className="mb-3 flex gap-4 border-b border-[#2a2a2a] text-xs" role="tablist">

@@ -11,7 +11,10 @@ import { FOCUS, INPUT } from '@/shared/photo/styles';
 import { zoomStep } from '@/shared/photo/view';
 import { ControlBar, Toolbar } from './vector/bars';
 import { CanvasMenu } from './vector/contextMenu';
-import { AverageDialog, DocumentSetupDialog, ExportDialog, NewDocDialog, NumberDialog, ShapeDialog, ShortcutsDialog, TransformDialogView, type ShapeSpec, type TransformSpec } from './vector/dialogs';
+import { AverageDialog, NumberDialog, type NewDocSpec, type ShapeSpec, type TransformSpec } from './vector/dialogs';
+import { DIALOG_SIZES, type ExportOptions, type TransformResult } from './vector/vectorDialogs';
+import { useDialogWindows } from '@/shared/dialogWindows';
+import { DialogWindow } from '@/shared/dialogWindowFrame';
 import { cmdsToSubPaths, hitItem, itemBounds, nearestOnSegment, toPath2D, transformItem } from './vector/geom';
 import { encodeDoc, EXPORT_TYPES, extOf, imageEntry, isImage, isNative, OPEN_EXTENSIONS, placeImage, readDoc, SAVE_TYPES, savesAs } from './vector/io';
 import { VectorMenus, type Commands, type MenuState, type PanelId, type TransformDialog } from './vector/menus';
@@ -167,6 +170,9 @@ type DialogState =
   | { kind: 'saveNote'; message: string }
   | null;
 
+/** The forms in windows of their own, which leave the document to be worked on while they're up. */
+const WINDOWED_FORMS = new Set<NonNullable<DialogState>['kind']>(['new', 'shape', 'export', 'setup', 'shortcuts']);
+
 interface TextEditing {
   id: number;
   start: number;
@@ -209,6 +215,9 @@ export function VectorEditor() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const dialogWindows = useDialogWindows();
+  // A question over the document, or a transform previewing on it, holds it.
+  const blocking = dialog !== null && !WINDOWED_FORMS.has(dialog.kind);
   const [zoomShown, setZoomShown] = useState(1);
   const [pointer, setPointer] = useState<Point | null>(null);
   const [focusPaint, setFocusPaint] = useState<'fill' | 'stroke'>('fill');
@@ -572,10 +581,10 @@ export function VectorEditor() {
   }, [initial, load]);
 
   useEffect(() => {
-    if (dialog || editing) return;
+    if (blocking || editing) return;
     const a = document.activeElement;
     if (!a || a === document.body || !rootRef.current?.contains(a)) rootRef.current?.focus({ preventScroll: true });
-  }, [dialog, editing]);
+  }, [blocking, editing]);
 
   const writeTo = useCallback(
     async (f: FileSystemFileHandle, copy = false): Promise<boolean> => {
@@ -2293,7 +2302,7 @@ export function VectorEditor() {
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = docRef.current;
-    if (!d || dialog) return;
+    if (!d || blocking) return;
     if (e.button === 2) {
       // A right-click on something not selected selects it first, as in Illustrator.
       const hit = hitTest(d, toDoc(e), 'top');
@@ -2596,7 +2605,7 @@ export function VectorEditor() {
   // ---- Keyboard ------------------------------------------------------------------------------------
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (dialog) return;
+    if (blocking) return;
     if (editable(e.target)) return;
     const key = e.key.toLowerCase();
     const ctrl = e.ctrlKey || e.metaKey;
@@ -3312,9 +3321,12 @@ export function VectorEditor() {
       </div>
 
       {dialog?.kind === 'new' && (
-        <NewDocDialog
+        <DialogWindow<NewDocSpec>
+          windows={dialogWindows}
+          name="new"
+          size={DIALOG_SIZES.new}
           onCancel={() => setDialog(null)}
-          onCreate={(s) => {
+          onOk={(s) => {
             setDialog(null);
             if (docRef.current) {
               void window.open(appLink('vector-editor', { width: s.w, height: s.h, units: s.units, mode: s.mode, artboards: s.artboards, name: s.name }));
@@ -3325,10 +3337,11 @@ export function VectorEditor() {
         />
       )}
       {dialog?.kind === 'transform' && doc && (
-        <TransformDialogView
-          kind={dialog.which}
-          units={doc.units}
-          initial={{ ...transformInit, kind: dialog.which, axis: dialog.which === 'shear' ? 'horizontal' : 'vertical' }}
+        <DialogWindow<TransformResult, TransformSpec>
+          windows={dialogWindows}
+          name="transform"
+          params={{ kind: dialog.which, units: doc.units, initial: { ...transformInit, kind: dialog.which, axis: dialog.which === 'shear' ? 'horizontal' : 'vertical' } }}
+          size={DIALOG_SIZES.transform}
           onPreview={(s) => {
             const m = s ? specMatrix(s) : null;
             if (m) {
@@ -3340,7 +3353,7 @@ export function VectorEditor() {
             setDialog(null);
             setLive(null);
           }}
-          onOk={(s, copy) => {
+          onOk={([s, copy]) => {
             setDialog(null);
             const m = specMatrix(s);
             if (m) transformSel({ move: 'Move', rotate: 'Rotate', reflect: 'Reflect', scale: 'Scale', shear: 'Shear' }[s.kind], m, copy, s.strokes);
@@ -3348,12 +3361,13 @@ export function VectorEditor() {
         />
       )}
       {dialog?.kind === 'shape' && doc && (
-        <ShapeDialog
-          kind={dialog.tool}
-          units={doc.units}
-          initial={{ w: 100, h: 100, radius: DEFAULT_SHAPE.radius, sides: DEFAULT_SHAPE.sides, points: DEFAULT_SHAPE.points, r1: 50, r2: 25 }}
+        <DialogWindow<ShapeSpec>
+          windows={dialogWindows}
+          name="shape"
+          params={{ kind: dialog.tool, units: doc.units, initial: { w: 100, h: 100, radius: DEFAULT_SHAPE.radius, sides: DEFAULT_SHAPE.sides, points: DEFAULT_SHAPE.points, r1: 50, r2: 25 } }}
+          size={DIALOG_SIZES.shape}
           onCancel={() => setDialog(null)}
-          onOk={(s: ShapeSpec) => {
+          onOk={(s) => {
             const at = dialog.at;
             const k = dialog.tool;
             setDialog(null);
@@ -3405,8 +3419,11 @@ export function VectorEditor() {
         />
       )}
       {dialog?.kind === 'export' && doc && (
-        <ExportDialog
-          artboards={doc.artboards.map((a) => a.name)}
+        <DialogWindow<ExportOptions>
+          windows={dialogWindows}
+          name="export"
+          params={{ artboards: doc.artboards.map((a) => a.name) }}
+          size={DIALOG_SIZES.export}
           onCancel={() => setDialog(null)}
           onOk={(o) => {
             setDialog(null);
@@ -3415,8 +3432,11 @@ export function VectorEditor() {
         />
       )}
       {dialog?.kind === 'setup' && doc && (
-        <DocumentSetupDialog
-          units={doc.units}
+        <DialogWindow<Units>
+          windows={dialogWindows}
+          name="setup"
+          params={{ units: doc.units }}
+          size={DIALOG_SIZES.setup}
           onCancel={() => setDialog(null)}
           onOk={(u) => {
             setDialog(null);
@@ -3424,7 +3444,7 @@ export function VectorEditor() {
           }}
         />
       )}
-      {dialog?.kind === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'shortcuts' && <DialogWindow<void> windows={dialogWindows} name="shortcuts" size={DIALOG_SIZES.shortcuts} onCancel={() => setDialog(null)} onOk={() => setDialog(null)} />}
       {dialog?.kind === 'saveNote' && (
         <Dialog title="Vector Editor" onCancel={() => setDialog(null)} onOk={() => setDialog(null)}>
           <p className="text-sm text-[#e6e6e6]">{dialog.message}</p>
