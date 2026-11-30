@@ -1,9 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { prepareHtml } from './sanitize';
 
-/** An HTML message in a sandboxed frame that grows to its content's height. */
+/** The message frame's one script (public/mail-message-frame.js), by the absolute URL its CSP names. */
+const FRAME_SCRIPT = new URL('/mail-message-frame.js', location.href).href;
+/** No message is drawn taller than this, whatever its frame says. */
+const MAX_HEIGHT = 1_000_000;
+
+/**
+ * An HTML message in a sandboxed frame that grows to its content's height.
+ * The frame is an opaque origin in a process of its own (sanitize.ts), so
+ * Mail can't reach into it: its helper script posts its height and its link
+ * clicks, and only messages from that frame's window are heard.
+ */
 export function HtmlBody({ html, allowRemote, onRemote, onLink }: { html: string; allowRemote: boolean; onRemote: (has: boolean) => void; onLink: (href: string) => void }) {
-  const prepared = useMemo(() => prepareHtml(html, allowRemote), [html, allowRemote]);
+  const prepared = useMemo(() => prepareHtml(html, allowRemote, FRAME_SCRIPT), [html, allowRemote]);
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(200);
   const link = useRef(onLink);
@@ -14,42 +24,25 @@ export function HtmlBody({ html, allowRemote, onRemote, onLink }: { html: string
   useEffect(() => onRemote(prepared.hasRemote), [prepared.hasRemote, onRemote]);
 
   useEffect(() => {
-    const iframe = frame.current;
-    if (!iframe) return;
-    let observer: ResizeObserver | null = null;
-    const measure = () => {
-      const doc = iframe.contentDocument;
-      if (doc?.documentElement) setHeight(Math.max(doc.documentElement.scrollHeight, doc.body?.scrollHeight ?? 0, 60));
+    const onMessage = (e: MessageEvent) => {
+      const iframe = frame.current;
+      if (!iframe || e.source !== iframe.contentWindow) return;
+      const data = (e.data ?? {}) as { type?: unknown; height?: unknown; href?: unknown };
+      if (data.type === 'din-mail-height' && typeof data.height === 'number' && Number.isFinite(data.height)) {
+        setHeight(Math.min(MAX_HEIGHT, Math.max(60, Math.ceil(data.height))));
+      } else if (data.type === 'din-mail-link' && typeof data.href === 'string' && data.href.length <= 8192) {
+        link.current(data.href);
+      }
     };
-    const onLoad = () => {
-      const doc = iframe.contentDocument;
-      if (!doc) return;
-      measure();
-      observer?.disconnect();
-      observer = new ResizeObserver(measure);
-      if (doc.body) observer.observe(doc.body);
-      doc.addEventListener('load', measure, true);
-      doc.addEventListener('click', (e) => {
-        const a = (e.target as Element | null)?.closest?.('a[href]');
-        if (!a) return;
-        const href = a.getAttribute('href') ?? '';
-        if (href.startsWith('#')) return;
-        e.preventDefault();
-        link.current(href);
-      });
-    };
-    iframe.addEventListener('load', onLoad);
-    return () => {
-      iframe.removeEventListener('load', onLoad);
-      observer?.disconnect();
-    };
-  }, [prepared.html]);
+    addEventListener('message', onMessage);
+    return () => removeEventListener('message', onMessage);
+  }, []);
 
   return (
     <iframe
       ref={frame}
       title="Message"
-      sandbox="allow-same-origin"
+      sandbox="allow-scripts"
       srcDoc={prepared.html}
       referrerPolicy="no-referrer"
       className="block w-full rounded-lg border-0 bg-white"

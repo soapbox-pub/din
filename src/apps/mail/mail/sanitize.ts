@@ -1,8 +1,11 @@
 /**
  * An HTML email made safe to show. The message goes into an iframe with
- * `sandbox="allow-same-origin"` (no scripts, forms, pop-ups or top-level
- * navigation; the same origin only so Mail can size it and catch its link
- * clicks), with a CSP of its own on top of Mail's. This strips what the
+ * `sandbox="allow-scripts"` and not `allow-same-origin`: an opaque origin of
+ * its own, which Chromium puts in a process of its own, so the pictures,
+ * fonts and styles a stranger sent are decoded where none of Mail's powers
+ * are (no forms, pop-ups or top-level navigation either). Its CSP, on top
+ * of Mail's, lets only Mail's helper script run (public/mail-message-frame.js),
+ * which tells Mail its height and its link clicks. This strips what the
  * sandbox would refuse anyway, plus anything that would load or navigate
  * by itself, and holds remote pictures and styles back unless the user
  * asked for them, since loading them tells the sender the mail was read.
@@ -17,7 +20,11 @@ export interface PreparedHtml {
   hasRemote: boolean;
 }
 
-export function prepareHtml(source: string, allowRemote: boolean): PreparedHtml {
+/**
+ * `frameScript` is the absolute URL of public/mail-message-frame.js, the
+ * frame's one script, which tells Mail the message's height and its link clicks.
+ */
+export function prepareHtml(source: string, allowRemote: boolean, frameScript: string): PreparedHtml {
   const doc = new DOMParser().parseFromString(source, 'text/html');
   let hasRemote = false;
 
@@ -55,11 +62,15 @@ export function prepareHtml(source: string, allowRemote: boolean): PreparedHtml 
   const remote = allowRemote ? ' https: http:' : '';
   const csp = doc.createElement('meta');
   csp.setAttribute('http-equiv', 'Content-Security-Policy');
-  csp.setAttribute('content', `default-src 'none'; img-src data: blob:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}; media-src data:${remote}`);
+  // The only script that runs is Mail's own helper, by its exact URL.
+  csp.setAttribute('content', `default-src 'none'; script-src ${frameScript}; img-src data: blob:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}; media-src data:${remote}`);
   const base = doc.createElement('style');
   base.textContent = BASE_CSS;
   doc.head.prepend(base);
   doc.head.prepend(csp);
+  const helper = doc.createElement('script');
+  helper.src = frameScript;
+  (doc.body ?? doc.documentElement).append(helper);
   return { html: `<!DOCTYPE html>${doc.documentElement.outerHTML}`, hasRemote };
 }
 
