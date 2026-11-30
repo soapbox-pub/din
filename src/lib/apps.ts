@@ -505,7 +505,7 @@ export const APPS: readonly AppDefinition[] = [
   {
     // Add Widgets…, from the desktop's right-click menu: Din's widgets live
     // on the wallpaper, widgets from Nostr and from folders. Hidden from the
-    // launcher.
+    // launcher; the widgets' windows go under Customize in the Dock.
     id: WIDGET_GALLERY_APP_ID,
     name: 'Add Widgets',
     icon: '/icons/apps/customize.png',
@@ -513,6 +513,7 @@ export const APPS: readonly AppDefinition[] = [
     defaultSize: { width: 1000, height: 720 },
     hidden: true,
     singleInstance: true,
+    dockAs: 'customize',
   },
   {
     // About This Widget, from a widget's right-click menu: who made it and
@@ -525,6 +526,7 @@ export const APPS: readonly AppDefinition[] = [
     floating: true,
     hidden: true,
     instanceParam: 'widget',
+    dockAs: 'customize',
   },
   {
     // A folder's widget's Publish to Nostr…. A window per widget; opened
@@ -537,6 +539,7 @@ export const APPS: readonly AppDefinition[] = [
     floating: true,
     hidden: true,
     instanceParam: 'widget',
+    dockAs: 'customize',
   },
   {
     // One app's info, as Android's App info: from the Dock's, the taskbar's
