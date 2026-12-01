@@ -45,6 +45,11 @@
 // (din-podman.socket). Containers see the user as uid 1000, as Umbrel's see
 // its umbrel user (keep-id), so files they write in the folder are the user's.
 //
+// An app's own scripts (its hooks and exports.sh) never run on this computer
+// as the user: server-hooks.mts runs each in a sandbox that sees only the
+// server's folder, its Docker API limited to the server's own containers.
+// Off DinOS there's no sandbox, and an app with scripts can't be installed.
+//
 // Before a server starts, its compose file is read as docker-compose reads
 // it, and what a server doesn't get without the user's say-so is listed: a
 // privileged container, added capabilities, the host's network or processes,
@@ -69,6 +74,20 @@ import { ipcMain } from 'electron';
 import { trash } from './files.mts';
 import { canInstall } from './system-packages.mts';
 import { which } from './system.mts';
+import {
+  envFileText,
+  GATEWAY_IP,
+  HOOKS,
+  networkCreateArgs,
+  NETWORK,
+  parseEnvFile,
+  runExportsSandboxed,
+  runHookSandboxed,
+  sandboxConfig,
+  saveSandboxConfig,
+  within,
+} from './server-hooks.mts';
+import type { Hook, SandboxConfig } from './server-hooks.mts';
 import type {
   AddFolderRequest,
   CatalogApp,
@@ -116,11 +135,8 @@ const GALLERY = 'https://getumbrel.github.io/umbrel-apps-gallery';
 /** How long a store's clone is current before it's asked again. */
 const STORE_FRESH_MS = 15 * 60_000;
 
-/** Umbrel's network, which apps' fixed addresses and allow-lists are in. */
-const NETWORK = 'umbrel_main_network';
-const SUBNET = '10.21.0.0/16';
+/** Umbrel's network (server-hooks.mts has its name and subnet), which apps' fixed addresses and allow-lists are in. */
 const NETWORK_IP = '10.21.0.0';
-const GATEWAY_IP = '10.21.0.1';
 const TOR_PROXY_IP = '10.21.21.11';
 const TOR_PROXY_PORT = '9050';
 
@@ -133,8 +149,6 @@ const LONG_MS = 60 * 60_000;
 /** Ports Din picks for a server whose app's port is taken. */
 const PICK_FROM = 8100;
 const PICK_TO = 8999;
-/** The hooks Umbrel runs, and when: install, start and stop, update, uninstall. */
-type Hook = 'pre-install' | 'post-install' | 'pre-start' | 'post-start' | 'pre-stop' | 'post-stop' | 'pre-update' | 'post-update' | 'pre-uninstall';
 
 /** Capabilities a container has anyway, which adding again gives nothing. */
 const DEFAULT_CAPS = new Set([
@@ -255,6 +269,21 @@ function lingering(): boolean {
   }
 }
 
+/**
+ * The sandbox apps' scripts (hooks, exports.sh) run in (server-hooks.mts),
+ * or null where there's none: off DinOS, which names the programs it has.
+ */
+function sandbox(): SandboxConfig | null {
+  return sandboxConfig({ podman: tools().podman, api: SOCKET, root: ROOT, state: STATE_DIR });
+}
+
+const NO_SANDBOX = 'It runs scripts of its own (hooks or exports.sh), which Din runs only in a sandbox of DinOS’s, and this computer has none.';
+
+/** Whether an app brings scripts of its own: hooks, or exports.sh. */
+function hasScripts(dir: string): boolean {
+  return fs.existsSync(path.join(dir, 'exports.sh')) || HOOKS.some((h) => fs.existsSync(path.join(dir, 'hooks', h)));
+}
+
 async function status(): Promise<ServersStatus> {
   const t = tools();
   const missing: string[] = [];
@@ -314,20 +343,6 @@ function statKey(file: string): string {
   } catch {
     return '-';
   }
-}
-
-/** Whether `target` is `dir` or inside it, through links. */
-function within(dir: string, target: string): boolean {
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  const t = real(path.resolve(dir, target));
-  const base = real(dir);
-  return t === base || t.startsWith(base + path.sep);
 }
 
 /** `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `$VAR` and `$$`, as compose and envsubst read them. */
@@ -904,16 +919,47 @@ async function storeFiles(dir: string, rel = ''): Promise<string[]> {
   return out.sort();
 }
 
-/** The data/ folders an app brings (empty, with .gitkeep in the store), made in the server's. */
+/**
+ * Whether a path in a server's folder is reached without going through a
+ * link: what its containers and scripts write there can be a link to
+ * anywhere of the user's, which Din must never write or delete through.
+ */
+function noLinksIn(dir: string, rel: string): boolean {
+  let p = dir;
+  for (const part of rel.split('/')) {
+    p = path.join(p, part);
+    const s = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (!s) return true;
+    if (s.isSymbolicLink()) return false;
+  }
+  return true;
+}
+
+/** A store file's place in a server's folder, made ready to write: any link in the way (only its scripts or containers make them) taken out. */
+async function ownPath(dir: string, rel: string): Promise<string> {
+  let p = dir;
+  const parts = rel.split('/');
+  for (const [i, part] of parts.entries()) {
+    p = path.join(p, part);
+    const s = await fsp.lstat(p).catch(() => null);
+    if (s?.isSymbolicLink()) await fsp.unlink(p);
+    if (i === parts.length - 1) break;
+    if (!s || s.isSymbolicLink()) await fsp.mkdir(p);
+    else if (!s.isDirectory()) throw new Error(`${rel}: ${parts.slice(0, i + 1).join('/')} isn’t a folder.`);
+  }
+  return p;
+}
+
+/** The data/ folders an app brings (empty, with .gitkeep in the store), made in the server's, never through a link in it. */
 async function makeDataFolders(from: string, to: string, rel = 'data'): Promise<void> {
   const src = path.join(from, rel);
-  if (!fs.existsSync(src)) return;
+  if (!fs.existsSync(src) || !noLinksIn(to, rel)) return;
   await fsp.mkdir(path.join(to, rel), { recursive: true });
   for (const e of await fsp.readdir(src, { withFileTypes: true })) {
     if (e.name === '.gitkeep') continue;
     const r = `${rel}/${e.name}`;
     if (e.isDirectory()) await makeDataFolders(from, to, r);
-    else if (e.isFile() && !fs.existsSync(path.join(to, r))) await fsp.copyFile(path.join(from, r), path.join(to, r));
+    else if (e.isFile() && !fs.lstatSync(path.join(to, r), { throwIfNoEntry: false })) await fsp.copyFile(path.join(from, r), path.join(to, r), fs.constants.COPYFILE_EXCL);
   }
 }
 
@@ -941,9 +987,9 @@ function filesHash(dir: string, files: string[]): string {
 /** Copy a store's app's files into a server's folder (never data/, whose folders are only made), keeping their modes. */
 async function copyStoreFiles(from: string, to: string, files: string[]): Promise<void> {
   for (const f of files) {
-    await fsp.mkdir(path.dirname(path.join(to, f)), { recursive: true });
-    await fsp.copyFile(path.join(from, f), path.join(to, f));
-    await fsp.chmod(path.join(to, f), (await fsp.stat(path.join(from, f))).mode & 0o777);
+    const dest = await ownPath(to, f);
+    await fsp.copyFile(path.join(from, f), dest);
+    await fsp.chmod(dest, (await fsp.stat(path.join(from, f))).mode & 0o777);
   }
   await makeDataFolders(from, to);
 }
@@ -1035,58 +1081,50 @@ async function serverFor(app: string): Promise<{ id: string; manifest: Manifest 
   return standIn;
 }
 
-/** The bash that sources exports.sh: derive_entropy as Umbrel has it, then each app's exports in turn. */
-const EXPORTS_SCRIPT = `
-set -a
-derive_entropy () {
-  if command -v openssl >/dev/null 2>&1; then
-    printf "%s" "$1" | openssl dgst -sha256 -hmac "$DIN_SERVERS_SEED" | sed 's/^.* //'
-  else
-    ELECTRON_RUN_AS_NODE=1 "$DIN_SERVERS_NODE" -e 'process.stdout.write(require("node:crypto").createHmac("sha256", process.env.DIN_SERVERS_SEED).update(process.argv[1]).digest("hex"))' "$1"
-  fi
+/**
+ * The pads of the HMAC key derive_entropy has for a server's exports.sh: its
+ * own, made from the seed, so one app's scripts can't derive another's
+ * secrets, as every app could with Umbrel's seed. Hex, upper case, for basenc.
+ */
+function entropyPads(seedText: string, id: string): { ipad: string; opad: string } {
+  const key = createHmac('sha256', seedText).update(`din-derive-entropy-${id}`).digest();
+  const pad = (byte: number) =>
+    Buffer.from(Array.from({ length: 64 }, (_, i) => (key[i] ?? 0) ^ byte))
+      .toString('hex')
+      .toUpperCase();
+  return { ipad: pad(0x36), opad: pad(0x5c) };
 }
-while [ "$#" -ge 2 ]; do
-  EXPORTS_APP_ID="$1"
-  EXPORTS_APP_DIR="$2"
-  EXPORTS_APP_FILE="$2/umbrel-app.yml"
-  EXPORTS_APP_DATA_DIR="$2/data"
-  EXPORTS_TOR_DATA_DIR="$TOR_DATA_DIR/app-$1"
-  app_entropy_identifier="app-$1-seed"
-  if [ -f "$2/exports.sh" ]; then . "$2/exports.sh" >&2 || true; fi
-  shift 2
-done
-unset DIN_SERVERS_SEED DIN_SERVERS_NODE EXPORTS_APP_ID EXPORTS_APP_DIR EXPORTS_APP_FILE EXPORTS_APP_DATA_DIR EXPORTS_TOR_DATA_DIR app_entropy_identifier
-env -0
-`;
 
-/** Variables of the shell's own, which aren't what exports.sh set. */
-const SHELL_VARS = /^(_|PWD|OLDPWD|SHLVL|BASH.*|SHELLOPTS|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|IFS|PS[1-4]|COLUMNS|LINES|OPTIND|OPTERR|PPID|UID|EUID|GROUPS)$/;
+/** What exports.sh gave, by what it was given: sourcing it is a container's start, too slow for every list. */
+const exportsCache = new Map<string, { key: string; env: Record<string, string> }>();
 
-/** Its whole environment: Umbrel's variables, then its dependencies' and its own exports.sh. */
+/** Its whole environment: Umbrel's variables, then its dependencies' and its own exports.sh, sourced in the sandbox. */
 async function serverEnv(id: string, manifest: Manifest): Promise<Record<string, string>> {
   const base = await baseEnv(id, manifest);
   const sources = [...(await dependencyOrder(id, manifest)), id].filter((s) => fs.existsSync(path.join(serverDir(s), 'exports.sh')));
   if (!sources.length) return base;
-  const bash = need(tools().bash, 'bash');
-  const input: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    HOME,
-    ...base,
-    DIN_SERVERS_SEED: await seed(),
-    DIN_SERVERS_NODE: process.execPath,
-  };
-  const { stdout } = await run(bash, ['-c', EXPORTS_SCRIPT, 'exports', ...sources.flatMap((s) => [s, serverDir(s)])], { env: input, cwd: serverDir(id), timeout: QUICK_MS });
-  const env = { ...base };
-  for (const entry of stdout.split('\0')) {
-    const eq = entry.indexOf('=');
-    if (eq <= 0) continue;
-    const key = entry.slice(0, eq);
-    const value = entry.slice(eq + 1);
-    if (SHELL_VARS.test(key) || key === 'PATH' || key === 'HOME') continue;
-    if (input[key] === value && !(key in base)) continue;
-    env[key] = value;
+  const config = sandbox();
+  if (!config) throw new Error(NO_SANDBOX);
+  const s = await seed();
+  const list = sources.map((sid) => ({ id: sid, dir: serverDir(sid), ...entropyPads(s, sid) }));
+  const key = createHash('sha256')
+    .update(JSON.stringify([base, list.map((x) => x.id), list.map((x) => fs.readFileSync(path.join(x.dir, 'exports.sh'), 'utf8'))]))
+    .digest('hex');
+  const cached = exportsCache.get(id);
+  if (cached && cached.key === key) return { ...base, ...cached.env };
+  const env = await runExportsSandboxed(config, { id, dir: serverDir(id), env: base, sources: list });
+  exportsCache.set(id, { key, env });
+  return { ...base, ...env };
+}
+
+/** Write a file in a server's folder, never through a link something in it left there. */
+async function writeOwnFile(file: string, text: string): Promise<void> {
+  const handle = await fsp.open(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o644);
+  try {
+    await handle.writeFile(text);
+  } finally {
+    await handle.close();
   }
-  return env;
 }
 
 /** Fill in its *.template files, as Umbrel does with envsubst. */
@@ -1094,17 +1132,8 @@ async function renderTemplates(dir: string, env: Record<string, string>): Promis
   for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
     if (!e.isFile() || !e.name.endsWith('.template')) continue;
     const text = await fsp.readFile(path.join(dir, e.name), 'utf8');
-    await fsp.writeFile(path.join(dir, e.name.slice(0, -'.template'.length)), interpolate(text, env));
+    await writeOwnFile(path.join(dir, e.name.slice(0, -'.template'.length)), interpolate(text, env));
   }
-}
-
-/** An environment file as systemd reads it. */
-function envFileText(env: Record<string, string>): string {
-  return Object.entries(env)
-    .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
-    .map(([k, v]) => `${k}="${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`)
-    .join('\n')
-    .concat('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -1335,16 +1364,11 @@ async function prepare(id: string): Promise<Prepared> {
 
 /** The environment it ran with last, for logs and what isn't worth exports.sh again. */
 function lastEnv(id: string): Record<string, string> {
-  const env: Record<string, string> = {};
   try {
-    for (const line of fs.readFileSync(envPath(id), 'utf8').split('\n')) {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/.exec(line);
-      if (m) env[m[1]] = m[2].replace(/\\(.)/g, (_, c: string) => (c === 'n' ? '\n' : c));
-    }
+    return parseEnvFile(fs.readFileSync(envPath(id), 'utf8'));
   } catch {
-    // Not run yet.
+    return {}; // Not run yet.
   }
-  return env;
 }
 
 // ---------------------------------------------------------------------------
@@ -1570,11 +1594,10 @@ async function ensureBase(t: { podman: string }): Promise<void> {
   }
 }
 
-function networkCreateArgs(): string[] {
-  return ['network', 'create', '--ignore', '--subnet', SUBNET, '--gateway', GATEWAY_IP, NETWORK];
-}
-
 const unitName = (id: string) => `din-server-${id}.service`;
+
+/** What runs a server's hooks for its unit: server-hooks, as this module runs (.mts in development, .mjs built). */
+const HOOK_RUNNER = path.join(path.dirname(import.meta.filename), `server-hooks${path.extname(import.meta.filename)}`);
 
 /**
  * Write its unit: Umbrel's network made, its pre-start hook, compose up, its
@@ -1588,10 +1611,13 @@ async function writeUnit(id: string, t: { podman: string; compose: string; bash:
   const unitFile = path.join(UNIT_DIR, unitName(id));
   const isNew = !fs.existsSync(unitFile);
   const compose = [t.compose, ...composeArgs(id)].map(unitValue).join(' ');
-  const hookLine = (key: string, hook: Hook) => {
-    const file = path.join(dir, 'hooks', hook);
-    return fs.existsSync(file) ? [`${key}=-${unitValue(t.bash)} ${unitValue(file)}`] : [];
-  };
+  // Its hooks run in the sandbox, by this module's sibling run with
+  // Electron as Node, which reads the sandbox's config Din keeps.
+  const config = sandbox();
+  if (config) await saveSandboxConfig(config);
+  const hooks = HOOKS.filter((hook) => fs.existsSync(path.join(dir, 'hooks', hook)));
+  const hookLine = (key: string, hook: Hook) =>
+    hooks.includes(hook) ? [`${key}=-${[process.execPath, HOOK_RUNNER, 'hook', STATE_DIR, id, hook].map(unitValue).join(' ')}`] : [];
   const after = deps.map(unitName).join(' ');
   const name = record(id).name ?? (await readManifest(dir)).manifest?.name ?? id;
   const text = [
@@ -1608,6 +1634,7 @@ async function writeUnit(id: string, t: { podman: string; compose: string; bash:
     `EnvironmentFile=${unitValue(envPath(id))}`,
     'Environment=DOCKER_HOST=unix://%t/din-servers/podman.sock',
     `Environment=${unitValue(`PATH=${unitPath(t)}`)}`,
+    ...(hooks.length ? ['Environment=ELECTRON_RUN_AS_NODE=1'] : []),
     `ExecStartPre=-${[t.podman, ...networkCreateArgs()].map(unitValue).join(' ')}`,
     ...hookLine('ExecStartPre', 'pre-start'),
     `ExecStart=${compose} up -d --remove-orphans`,
@@ -1890,19 +1917,27 @@ function changed(): void {
 // Running them
 // ---------------------------------------------------------------------------
 
-/** Run one of its hooks, as Umbrel does: with its environment, and whatever it says, on. */
+/** Run one of its hooks, as Umbrel does: with its environment, and whatever it says, on; in the sandbox, never on this computer. */
 async function runHook(id: string, hook: Hook, env: Record<string, string>): Promise<void> {
   const dir = serverDir(id);
-  const file = path.join(dir, 'hooks', hook);
-  if (!fs.existsSync(file)) return;
-  const bash = need(tools().bash, 'bash');
-  await run(bash, [file], { cwd: dir, env: composeEnv(env), timeout: 15 * 60_000 }).catch((error: unknown) => {
-    console.warn(`[servers] ${id}: its ${hook} hook failed:`, error instanceof Error ? error.message : error);
-  });
+  if (!fs.existsSync(path.join(dir, 'hooks', hook))) return;
+  const config = sandbox();
+  if (!config) {
+    console.warn(`[servers] ${id}: its ${hook} hook wasn’t run: ${NO_SANDBOX}`);
+    return;
+  }
+  await runHookSandboxed(config, { id, dir, hook, env: { ...env, APP_DATA_DIR: dir }, compose: fs.existsSync(composePath(id)) ? composePath(id) : null }).then(
+    ({ stdout, stderr }) => {
+      const said = `${stdout}${stderr}`.trim();
+      if (said) console.log(`[servers] ${id}: its ${hook} hook:\n${said.split('\n').slice(-20).join('\n')}`);
+    },
+    (error: unknown) => console.warn(`[servers] ${id}: its ${hook} hook failed:`, error instanceof Error ? error.message : error),
+  );
 }
 
 /** Prepare it, and refuse what needs approving. */
 async function prepareRunnable(id: string): Promise<Prepared & { deps: string[] }> {
+  if (hasScripts(serverDir(id)) && !sandbox()) throw new Error(NO_SANDBOX);
   const prepared = await prepare(id);
   const found = risks(id, prepared.project);
   lastRisks.set(id, found);
@@ -1979,6 +2014,7 @@ async function install(raw: unknown): Promise<ServerInfo> {
   const store = await loadStore(req.store);
   const app = store?.apps.get(req.app);
   if (!store || !app) throw new Error(`The store has no app “${req.app}”.`);
+  if (hasScripts(app.dir) && !sandbox()) throw new Error(`${app.manifest.name} can’t be installed here. ${NO_SANDBOX}`);
   const others = Object.entries(readRecords()).filter(([sid, r]) => r.source?.app === req.app && r.source.store === req.store && fs.existsSync(serverPath(sid)));
   if (others.length && !req.copy) throw new Error(`${app.manifest.name} is installed already.`);
   if (others.length && !canCopy(app.dir)) throw new Error(`${app.manifest.name} can’t be installed twice on one computer.`);
@@ -2006,7 +2042,7 @@ async function install(raw: unknown): Promise<ServerInfo> {
     await keep(id, null);
     throw error;
   }
-  await runHook(id, 'pre-install', { APP_DATA_DIR: dir, APP_DATA_ROOT: path.join(dir, 'data'), UMBREL_ROOT: ROOT });
+  await runHook(id, 'pre-install', await baseEnv(id, app.manifest));
   let prepared: Prepared;
   try {
     prepared = await prepare(id);
@@ -2046,6 +2082,7 @@ async function addFolder(raw: unknown): Promise<ServerInfo> {
   if (!fs.existsSync(path.join(folder, MANIFEST))) throw new Error(`That folder has no ${MANIFEST}: a server is an Umbrel app, with an ${MANIFEST} beside its docker-compose.yml.`);
   if (!manifest) throw new Error(error ?? `Its ${MANIFEST} can’t be read.`);
   if (!composeFileIn(folder)) throw new Error('That folder has no docker-compose.yml.');
+  if (hasScripts(folder) && !sandbox()) throw new Error(NO_SANDBOX);
   for (const id of await serverIds()) if (serverDir(id) === folder) throw new Error('That folder is a server already.');
   const id = await freeId(manifest.id);
   await fsp.mkdir(APP_DATA, { recursive: true });
@@ -2104,12 +2141,12 @@ async function update(id: string, raw: unknown): Promise<ServerInfo> {
         const previous = path.join(stateDir(id), 'previous');
         await fsp.rm(previous, { recursive: true, force: true });
         for (const f of src.files) {
-          if (!fs.existsSync(path.join(dir, f))) continue;
+          if (!noLinksIn(dir, f) || !fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })?.isFile()) continue;
           await fsp.mkdir(path.dirname(path.join(previous, f)), { recursive: true });
           await fsp.copyFile(path.join(dir, f), path.join(previous, f));
         }
         const files = await storeFiles(app.dir);
-        for (const f of src.files) if (!files.includes(f)) await fsp.rm(path.join(dir, f), { force: true });
+        for (const f of src.files) if (!files.includes(f) && noLinksIn(dir, path.dirname(f))) await fsp.rm(path.join(dir, f), { force: true });
         await copyStoreFiles(app.dir, dir, files);
         await keep(id, { source: { ...src, version: app.manifest.version, commit: store!.commit, files, hash: filesHash(dir, files) } });
         const prepared = await prepareRunnable(id);
@@ -2284,6 +2321,27 @@ async function remove(id: string): Promise<void> {
   }
 }
 
+/**
+ * Write each server's unit again, once Din starts: what's in it of Din's
+ * own (Electron, the hook runner, Podman) moves with an update, and a unit
+ * from before hooks ran in the sandbox would run them on this computer.
+ * Whether it starts with the computer stays as it was.
+ */
+async function refreshUnits(): Promise<void> {
+  const ids = (await serverIds()).filter((id) => fs.existsSync(path.join(UNIT_DIR, unitName(id))));
+  if (!ids.length) return;
+  const t = await ready();
+  for (const id of ids) {
+    const { manifest } = await readManifest(serverPath(id));
+    if (!manifest) continue;
+    try {
+      await writeUnit(id, t, await dependencyOrder(id, manifest));
+    } catch (error) {
+      console.warn(`[servers] ${id}: its unit couldn’t be written again:`, error instanceof Error ? error.message : error);
+    }
+  }
+}
+
 /** Read what each server asks for once, so the list knows which need approving before they're started. */
 async function primeRisks(): Promise<void> {
   if (!tools().compose) return;
@@ -2314,6 +2372,8 @@ export function registerServersHandlers(options: {
       assertShellSender(event);
       return fn(...args);
     });
+
+  setTimeout(() => void refreshUnits().catch(() => {}), 15_000);
 
   let primed: Promise<void> | null = null;
   handle('status', () => status());

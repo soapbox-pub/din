@@ -293,10 +293,21 @@ export const serversArea: Area = {
       const list = await call(servers().stores());
       return { data: list, text: list.map(storeLine).join('\n') };
     }),
-    command('servers', 'add-store', 'Add an app store: a git repository in Umbrel’s format (with umbrel-app-store.yml), by its https:// or nostr:// address', [
+    command('servers', 'add-store', 'Add an app store: a git repository in Umbrel’s format (with umbrel-app-store.yml), by its https:// or nostr:// address (asks on screen first)', [
       { name: 'url', type: 'string', positional: true, help: 'Its address, like https://github.com/owner/repo.git or nostr://npub…/relay/repo' },
-    ], async (args) => {
-      const list = await call((await ready()).addStore(args.string('url')));
+    ], async (args, ctx) => {
+      const url = args.string('url');
+      const bridge = await ready();
+      // Trust given away: whoever runs the store chooses the programs its
+      // apps run here, and nobody reviews a community store's as Umbrel
+      // reviews its own.
+      const ok = await ctx.confirm({
+        title: 'Add this app store?',
+        description: `A command asked to add ${url} to the stores servers are installed from. Whoever runs it decides what its apps are and what they run on this computer when you install one, and nobody checks them as Umbrel checks its own store’s.`,
+        action: 'Add Store',
+      });
+      if (!ok) throw new CommandError('You didn’t allow it');
+      const list = await call(bridge.addStore(url));
       const added = list[list.length - 1];
       return { data: list, text: `Added ${added.name} (${added.apps} apps)` };
     }),

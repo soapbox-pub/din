@@ -237,14 +237,17 @@ let
     # Rootless Podman (also answering to `docker`, below) and distrobox, a
     # full Ubuntu, Fedora or Arch userland with its own package manager,
     # sharing $HOME; docker-compose, which runs the Servers app's servers
-    # (Umbrel apps, electron/servers.mts) on Podman's API; and yq, which
-    # Umbrel apps' hooks use. The system keeps their configuration
-    # (virtualisation.containers, below); this is the programs.
+    # (Umbrel apps, electron/servers.mts) on Podman's API; and yq and
+    # Docker's own command, which Umbrel apps' hooks use, in their sandbox
+    # (electron/server-hooks.mts). Docker's command isn't the `docker` on
+    # PATH: that's Podman's (below), ahead of the features' folders. The
+    # system keeps their configuration (virtualisation.containers, below);
+    # this is the programs.
     containers = {
       title = "Linux containers";
       description = "Podman, Docker’s command, docker-compose and distrobox: servers in the Servers app, and other Linux systems’ software in containers.";
-      size = 260;
-      parts = { podman = config.virtualisation.podman.package; distrobox = pkgs.distrobox; docker-compose = pkgs.docker-compose; yq = pkgs.yq-go; };
+      size = 390;
+      parts = { podman = config.virtualisation.podman.package; distrobox = pkgs.distrobox; docker-compose = pkgs.docker-compose; yq = pkgs.yq-go; docker-cli = pkgs.docker-client; };
     };
   };
   # A part is a package, or a download ({ name, url, hash }, and `unpack`).
@@ -698,10 +701,16 @@ let
     # And a Mac's, on this computer's GPU.
     export DIN_QEMU_REIMS=${featurePart "vms" "qemu-reims"}/bin/qemu-system-x86_64
     # Servers (electron/servers.mts): Podman, docker-compose on its API, and
-    # yq for Umbrel apps' hooks.
+    # for Umbrel apps' scripts (hooks, exports.sh), which run only in a
+    # sandbox of Podman's whose root is the store (electron/server-hooks.mts):
+    # the programs they use, Docker's command (on the Docker API Din answers
+    # them with), yq, and the CA certificates.
     export DIN_PODMAN=${featurePart "containers" "podman"}/bin/podman
     export DIN_DOCKER_COMPOSE=${featurePart "containers" "docker-compose"}/bin/docker-compose
     export DIN_YQ=${featurePart "containers" "yq"}/bin/yq
+    export DIN_DOCKER=${featurePart "containers" "docker-cli"}/bin/docker
+    export DIN_SERVERS_HOOK_PATH=${lib.makeBinPath (with pkgs; [ bashInteractive coreutils gnused gnugrep gawk findutils diffutils gnutar gzip jq openssl curl ])}
+    export DIN_SERVERS_HOOK_CERTS=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     # Games (electron/games.mts): RetroArch and a part per core, found by
     # their names in the feature's folder.
     export DIN_GAMES=${featuresDir}/games

@@ -116,7 +116,15 @@ services:
 - Other variables Din sets: `APP_ID`, `APP_DATA_DIR`, `APP_PROXY_PORT`,
   `UMBREL_ROOT`, `DEVICE_HOSTNAME`, `DEVICE_DOMAIN_NAME` (`localhost`),
   `NETWORK_IP`, `GATEWAY_IP`. Hooks (`hooks/pre-start` etc.) run with them,
-  as the user.
+  in a sandbox: they see only the server's own folder (at its real path),
+  run as its root with the containers' uid mapping (so `chown 1000:1000` is
+  the user, as on Umbrel), and get bash, coreutils, sed, grep, awk, jq, yq,
+  curl, `docker` and `"${UMBREL_ROOT}/scripts/app" compose <id> …`. Their
+  `docker` reaches only the server's own containers, and new ones that ask
+  for no more than an unapproved compose file could (no folders outside its
+  own, no privileges, ports on 127.0.0.1); anything else is refused with a
+  message saying why. `exports.sh` runs read-only, with no network. Prefer
+  compose, templates and committed `data/` folders to hooks.
 
 ## What needs approving
 

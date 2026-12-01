@@ -989,15 +989,38 @@ the user's Downloads that Umbrel's apps reach) waits for the user's
 approval, asked again when it changes. A laptop keeps servers running with
 its lid closed as Settings → Battery & Power says (`din power lid`).
 
+An app's own scripts, its hooks and `exports.sh`, never run on the computer
+as the user (`electron/server-hooks.mts`): each runs in a rootless Podman
+container with no image, its root a folder of Din's with `/nix/store`
+mounted read-only and the programs DinOS names for them on PATH. It sees the
+server's own folder at the same path and nothing else of the user's, its
+users mapped as the server's containers' are, running as its root as
+Umbrel's do, so a hook's `chown 101:101` gives a folder to the uid the app's
+container has. `exports.sh` runs with its own and its dependencies' folders
+read-only and no network, and its `derive_entropy` is keyed for each app on
+its own, so no app can derive another's secrets. A hook gets a Docker API
+of Din's for its run alone: its server's own containers (exec, logs, stop,
+remove…), and new ones only if they ask for no more than a compose file can
+without approval, labelled into its project, with ports on 127.0.0.1;
+anything else (other servers' containers, tagging or loading images,
+privileges, folders outside its own) is refused, which its output says. A
+unit runs its hooks through the same file, run with Electron as Node, and Din
+writes the units again when it starts, since the paths in them move with
+updates. Off DinOS there's no sandbox, and an app with scripts isn't
+installed.
+
 Not yet: reaching servers from other devices (and Umbrel's login in front of
 them), Tor (apps that need Umbrel's Tor proxy at 10.21.21.11), GPU access,
 and ports under 1024, which rootless Podman can't publish.
 
 The programs are the Linux containers optional feature's: Podman,
-docker-compose and yq (which apps' hooks use), which DinOS passes as
-`DIN_PODMAN`, `DIN_DOCKER_COMPOSE` and `DIN_YQ`; elsewhere they're found on
-PATH, or docker-compose as Docker's CLI plugin. git, bash and jq come with
-the system.
+docker-compose, and yq and Docker's own command (which apps' hooks use, in
+their sandbox), which DinOS passes as `DIN_PODMAN`, `DIN_DOCKER_COMPOSE`,
+`DIN_YQ` and `DIN_DOCKER`; elsewhere they're found on PATH, or
+docker-compose as Docker's CLI plugin. The rest of the sandbox's programs
+(bash, coreutils, sed, jq, curl…) and its CA certificates come with the
+system, as `DIN_SERVERS_HOOK_PATH` and `DIN_SERVERS_HOOK_CERTS`. git comes
+with the system.
 
 ### Printing
 
