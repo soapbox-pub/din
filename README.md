@@ -963,10 +963,13 @@ in, and its compose file as Umbrel patches it, written to
 fixed addresses are), images given their registry, and the `app_proxy`
 service taken out, its `APP_HOST:APP_PORT` published at the app's port
 instead. Everything a server publishes is on 127.0.0.1: servers are this
-computer's alone for now, and `DEVICE_DOMAIN_NAME` is `localhost`. A
-container that runs as uid 1000 (Umbrel's user) is the user here (Podman's
-keep-id), so what it writes in the folder is theirs; any other is in
-Podman's rootless mapping, where its root is the user.
+computer's alone for now, and `DEVICE_DOMAIN_NAME` is `localhost`. As on
+Umbrel, uid 1000 in every container is the user (Podman's keep-id), so what
+containers write in the folder as Umbrel's user is theirs, and root is root;
+a container's user is always said (its compose file's, its image's, or
+root, as Docker runs one), since keep-id would otherwise run it as the user.
+Containers may listen on ports under 1024 inside their own network, as
+Docker lets them.
 
 They run as the user with rootless Podman, under the user's systemd
 (`electron/servers.mts`, the `servers` permission): docker-compose talks to

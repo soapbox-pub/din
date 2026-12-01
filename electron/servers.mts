@@ -1174,20 +1174,20 @@ function sysctlMap(raw: unknown): Record<string, string> {
   return out;
 }
 
-/** The user an image runs as (its USER), once it's been pulled; empty before. */
+/** The user an image runs as (its USER, empty for root), or null before it's been pulled. */
 const imageUsers = new Map<string, string>();
 
-async function imageUser(image: string): Promise<string> {
+async function imageUser(image: string): Promise<string | null> {
   const known = imageUsers.get(image);
   if (known !== undefined) return known;
   const podman = tools().podman;
-  if (!podman) return '';
+  if (!podman) return null;
   try {
     const { stdout } = await run(podman, ['image', 'inspect', '--format', '{{.Config.User}}', image]);
     imageUsers.set(image, stdout.trim());
     return stdout.trim();
   } catch {
-    return '';
+    return null;
   }
 }
 
@@ -1236,11 +1236,19 @@ async function writeCompose(id: string, manifest: Manifest, env: Record<string, 
     if (!s || typeof s !== 'object') continue;
     s.container_name = `${id}_${name}_1`;
     if (typeof s.image === 'string') s.image = qualifiedImage(s.image);
-    // A container that runs as uid 1000 (Umbrel's user) is the user here, so
-    // what it writes in the folder is theirs; any other is in Podman's
-    // rootless mapping, where its root is the user.
-    const user = s.user !== undefined ? interpolate(String(s.user), env) : typeof s.image === 'string' ? await imageUser(s.image) : '';
-    if (s.userns_mode === undefined && /^1000(:|$)/.test(user.trim())) s.userns_mode = 'keep-id:uid=1000,gid=1000';
+    // As on Umbrel, uid 1000 in every container is the user (Umbrel's umbrel
+    // user, who owns the app's folder), and root is root. keep-id would also
+    // run a container with no user of its own as the user, so its user is
+    // said: the compose file's, else its image's, else root, as Docker runs
+    // it. Until its image is pulled, which user that is isn't known, so it's
+    // left in Podman's rootless mapping (its root the user) until then.
+    if (s.userns_mode === undefined && typeof s.network_mode !== 'string') {
+      const imageDefault = s.user === undefined && typeof s.image === 'string' ? await imageUser(s.image) : null;
+      if (s.user !== undefined || imageDefault !== null) {
+        s.userns_mode = 'keep-id:uid=1000,gid=1000';
+        if (s.user === undefined) s.user = imageDefault || '0:0';
+      }
+    }
     if (Array.isArray(s.ports)) s.ports = s.ports.map((p) => localPort(p, env));
     // As under Docker, any user in it may listen on a port under 1024: port
     // 80 in its own network, not this computer's. Not for one in another's
