@@ -692,12 +692,30 @@ async function refreshStores(force: boolean): Promise<void> {
 
 let refreshingInBackground = false;
 
-/** Refresh stale stores without waiting, and tell the apps when the catalog changed. */
+/** What the catalog is made of: each store's commit and whether it failed. */
+function storesSnapshot(): string {
+  return storeUrls()
+    .map((url) => `${url}=${headCommit(storeDir(url)) ?? '-'}:${storeErrors.get(url) ?? ''}`)
+    .join('\n');
+}
+
+/**
+ * Refresh stale stores without waiting, and tell the apps only if that
+ * changed the catalog: they ask for it again when told, which would
+ * otherwise start this again, and again.
+ */
 function refreshInBackground(): void {
   if (refreshingInBackground) return;
+  const stale = storeUrls().some((url) => {
+    const at = fetchedAt(storeDir(url));
+    return at === null || Date.now() - at > STORE_FRESH_MS;
+  });
+  if (!stale) return;
   refreshingInBackground = true;
+  const before = storesSnapshot();
   void refreshStores(false).finally(() => {
     refreshingInBackground = false;
+    if (storesSnapshot() === before) return;
     sendToShell('servers:catalog');
     changed();
   });

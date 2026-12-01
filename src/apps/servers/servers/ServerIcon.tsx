@@ -23,6 +23,7 @@ export function ServerIcon({ src, className, rounded = 'rounded-[22%]' }: { src:
       aria-hidden
       draggable={false}
       loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(src)}
       className={cn('shrink-0 bg-card object-cover', rounded, className)}

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Check, Copy, Loader2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { PillButton } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
+import { MoreSentinel } from '@/shared/store/common';
 import { appKey, categoryName } from './categories';
 import { ServerIcon } from './ServerIcon';
 
@@ -25,7 +26,9 @@ function categories(apps: CatalogApp[]): string[] {
  * The stores' apps to choose from: a category at a time (or all), or what a
  * search finds across them.
  */
-export function Discover({
+const PAGE = 48;
+
+export const Discover = memo(function Discover({
   catalog,
   loading,
   search,
@@ -45,6 +48,13 @@ export function Discover({
     [apps, q, category],
   );
   const failing = catalog?.stores.filter((s) => s.error) ?? [];
+  // A page of cards at a time, more as the end comes near: four hundred at
+  // once is too many to lay out and paint.
+  // A new search or category starts again at the first page.
+  const listKey = `${q}\u0000${category ?? ''}`;
+  const [paged, setPaged] = useState({ key: listKey, count: PAGE });
+  const count = paged.key === listKey ? paged.count : PAGE;
+  const more = useCallback(() => setPaged((p) => ({ key: listKey, count: (p.key === listKey ? p.count : PAGE) + PAGE })), [listKey]);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -94,23 +104,27 @@ export function Discover({
             {q ? `No apps match “${search.trim()}”.` : 'No apps yet. The stores may still be being fetched; check the App Stores window.'}
           </div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
-            {shown.map((app) => (
-              <AppCard key={appKey(app)} app={app} onOpen={onOpen} />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
+              {shown.slice(0, count).map((app) => (
+                <AppCard key={appKey(app)} app={app} onOpen={onOpen} />
+              ))}
+            </div>
+            {count < shown.length && <MoreSentinel onReached={more} paused={false} />}
+          </>
         )}
       </div>
     </div>
   );
-}
+});
 
 const AppCard = memo(function AppCard({ app, onOpen }: { app: CatalogApp; onOpen: (app: CatalogApp) => void }) {
   return (
     <button
       type="button"
       onClick={() => onOpen(app)}
-      className={cn('flex min-w-0 flex-col gap-3 rounded-xl bg-card p-4 text-left clay transition-shadow motion-safe:hover:shadow-md', focusRing)}
+      // Off screen, a card is neither laid out nor painted.
+      className={cn('flex min-w-0 flex-col gap-3 rounded-xl bg-card p-4 text-left clay [contain-intrinsic-size:auto_136px] [content-visibility:auto] hover:bg-card/80', focusRing)}
     >
       <div className="flex w-full items-center gap-3">
         <ServerIcon src={app.icon} className="size-14" />

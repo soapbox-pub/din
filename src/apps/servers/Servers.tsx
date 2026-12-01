@@ -149,6 +149,8 @@ function Main({ bridge }: { bridge: ServersBridge }) {
     else localStorage.removeItem(SELECTED_KEY);
   }, []);
 
+  const openApp = useCallback((a: CatalogApp) => go({ kind: 'app', key: appKey(a) }), [go]);
+
   const fail = useCallback((err: unknown) => toast('Servers couldn’t do that', { body: cleanServersError(err), destructive: true }), []);
 
   /** Run something on a server, its buttons held while it does. */
@@ -299,7 +301,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
       />
     );
   } else {
-    content = <Discover catalog={catalog} loading={catalogLoading} search={search} onOpen={(a) => go({ kind: 'app', key: appKey(a) })} />;
+    content = <Discover catalog={catalog} loading={catalogLoading} search={search} onOpen={openApp} />;
   }
 
   return (
