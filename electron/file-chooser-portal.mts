@@ -69,7 +69,11 @@ export interface PickRequest {
 
 /** What this process tells the main process. */
 export type PortalMessage =
-  | { type: 'open'; id: number; request: PickRequest }
+  /**
+   * `own`: Din's own process asked (see ownRequest), so the picker, drawn in
+   * the window Chromium has stopped taking input in, can't be used.
+   */
+  | { type: 'open'; id: number; request: PickRequest; own: boolean }
   /** The app gave up waiting: close the picker. */
   | { type: 'close'; id: number };
 
@@ -84,6 +88,7 @@ export interface PortalAnswer {
 let bus: DBusConnection | null = null;
 let port: Electron.MessagePortMain | null = null;
 let busAddress: string | undefined;
+let ownPid: number | undefined;
 let lastId = 0;
 /** Requests waiting on the user, by id. */
 const waiting = new Map<number, (answer: Omit<PortalAnswer, 'type' | 'id'>) => void>();
@@ -169,7 +174,24 @@ async function answer(call: MethodCall): Promise<[string, unknown[]] | void> {
     throw new DBusError('org.freedesktop.DBus.Error.InvalidArgs', `${call.member} takes (osssa{sv})`);
   }
   const [handle, , , title, options] = call.body as [string, string, string, string, Map<string, unknown>];
-  return ['ua{sv}', await choose(call.member, handle, text(title), options)];
+  return ['ua{sv}', await choose(call.member, handle, text(title), options, await ownRequest(handle))];
+}
+
+/**
+ * Whether Din's own main process made the request. Chromium stops taking
+ * input in the window a file dialog is for until the dialog is answered
+ * (SelectFileDialogLinuxPortal's DisableEventListening), and for Din that
+ * window is the whole desktop, the picker it would answer in included: shown,
+ * it could never be clicked, and everything looked alive but ignored every
+ * key and click. The portal names a request's handle for the connection that
+ * asked (/org/freedesktop/portal/desktop/request/1_42/<token> for :1.42),
+ * and the bus knows that connection's process.
+ */
+async function ownRequest(handle: string): Promise<boolean> {
+  const sender = /^\/org\/freedesktop\/portal\/desktop\/request\/(\d+)_(\d+)\//.exec(handle);
+  if (!sender || !bus || ownPid === undefined) return false;
+  const [pid] = await bus.bus('GetConnectionUnixProcessID', 's', [`:${sender[1]}.${sender[2]}`]).catch(() => []);
+  return pid === ownPid;
 }
 
 /** Have the user choose, and reply as the portal expects. */
@@ -178,6 +200,7 @@ async function choose(
   handle: string,
   title: string,
   options: Map<string, unknown>,
+  own: boolean,
 ): Promise<unknown[]> {
   const option = (name: string) => unwrap(options.get(name));
   const filters = parseFilters(option('filters'));
@@ -224,7 +247,7 @@ async function choose(
     }
     throw new DBusError('org.freedesktop.DBus.Error.UnknownMethod', `No method ${call.member}`);
   });
-  post({ type: 'open', id, request });
+  post({ type: 'open', id, request, own });
   const { paths, filter } = await result;
   waiting.delete(id);
   bus?.unexport(handle);
@@ -299,9 +322,10 @@ function byteNames(value: unknown): string[] {
 }
 
 /** Serve on `options.busAddress`, talking to file-chooser.mts on `channel`. */
-export function start(channel: Electron.MessagePortMain, options: { busAddress?: string }): void {
+export function start(channel: Electron.MessagePortMain, options: { busAddress?: string; ownPid?: number }): void {
   port = channel;
   busAddress = options.busAddress;
+  ownPid = options.ownPid;
   channel.on('message', ({ data }: { data: PortalAnswer }) => {
     if (data.type !== 'answer') return;
     waiting.get(data.id)?.({

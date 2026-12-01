@@ -25,6 +25,8 @@ export type ServiceName = 'system' | 'notifications' | 'file-chooser';
 export interface ServiceOptions {
   /** The session bus to serve on (the D-Bus services). */
   busAddress?: string;
+  /** The main process's pid, to tell its own requests from other apps'. */
+  ownPid?: number;
 }
 
 /** A running service, as its main-process side holds it. */

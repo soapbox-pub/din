@@ -10,7 +10,7 @@
 // syntax only, like the rest of electron/.
 
 import { sessionBusAddress } from './native-display.mts';
-import type { PortalAnswer, PortalMessage } from './file-chooser-portal.mts';
+import type { PickRequest, PortalAnswer, PortalMessage } from './file-chooser-portal.mts';
 import { startService, type Service } from './services.mts';
 
 let server: Service | null = null;
@@ -18,6 +18,13 @@ let options: {
   sendToShell: (channel: string, payload?: unknown) => void;
   /** An id for a picker request, unique among the shell's. */
   nextRequestId: () => number;
+  /**
+   * A dialog Din's own process opened, which the picker can't answer (see
+   * ownRequest in file-chooser-portal.mts): the paths to answer with, or null
+   * to cancel. Din's pages go to the picker by other ways (downloads to
+   * ~/Downloads, uploads intercepted), so only what those miss gets here.
+   */
+  answerOwn: (request: PickRequest) => string[] | null;
 } | null = null;
 /** Picker request id -> portal request id. */
 const pending = new Map<number, number>();
@@ -25,10 +32,12 @@ const pending = new Map<number, number>();
 async function startServer(): Promise<void> {
   const address = await sessionBusAddress();
   if (!address) return;
-  const service = startService<PortalMessage>('file-chooser', { busAddress: address }, {
+  const service = startService<PortalMessage>('file-chooser', { busAddress: address, ownPid: process.pid }, {
     onMessage: (message) => {
       if (!options) return;
-      if (message.type === 'open') {
+      if (message.type === 'open' && message.own) {
+        reply({ type: 'answer', id: message.id, paths: options.answerOwn(message.request), filter: null });
+      } else if (message.type === 'open') {
         const requestId = options.nextRequestId();
         pending.set(requestId, message.id);
         options.sendToShell('filepicker:request', { requestId, origin: '', options: message.request });

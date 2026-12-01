@@ -133,7 +133,7 @@ import { registerMenuHandlers, showMenu } from './menus.mts';
 import { registerOpenUri } from './open-uri.mts';
 import { attachLaunchedGuest, registerDinLaunch, serveLaunched } from './din-launch.mts';
 import { registerDinFileApps } from './din-file-apps.mts';
-import { registerNotificationHandlers } from './notifications.mts';
+import { notifyFromSystem, registerNotificationHandlers } from './notifications.mts';
 import {
   cachedSiteIdentity,
   configureSiteIdentities,
@@ -148,6 +148,7 @@ import { forgetWebPushSubscriptions, registerWebPushHandlers, webPushPermissionC
 import { watchDiskSpace } from './disk-space.mts';
 import { watchLiveStick } from './live-stick.mts';
 import { answerFileChooser, cancelFileChoosers, registerFileChooserPortal } from './file-chooser.mts';
+import type { PickRequest } from './file-chooser-portal.mts';
 import { isInstalling, registerInstallerHandlers } from './installer.mts';
 import { registerBluetoothLoginHandlers } from './bluetooth-login.mts';
 import { registerBluetoothHandlers } from './bluetooth.mts';
@@ -5064,15 +5065,51 @@ function registerFilePickerBridge(): void {
   ipcMain.on('filepicker:ready', (event) => {
     if (isShellSender(event)) cancelFileChoosers();
   });
-  registerFileChooserPortal({ sendToShell, nextRequestId: () => nextFilePickerRequestId++ });
+  registerFileChooserPortal({ sendToShell, nextRequestId: () => nextFilePickerRequestId++, answerOwn: answerOwnFileDialog });
 }
 
 /**
- * Attach CDP file-chooser interception to a web-content guest, holding its
- * shared debugger (guest-debugger.mts). Idempotent per WebContents: re-runs
- * (after a reset, or the debugger detaching) simply re-enable interception.
+ * A file dialog Din's own process opened, which got past the ways Din's pages
+ * reach its picker (DevTools' Save and Open, say): Chromium takes no input in
+ * the desktop's window while it's open, picker included, so it's answered
+ * here. A save goes to ~/Downloads, as a download does; anything else is
+ * cancelled. Either way the user hears of it.
  */
-function attachFileChooserInterception(contents: Electron.WebContents): void {
+function answerOwnFileDialog(request: PickRequest): string[] | null {
+  console.warn(`file chooser: Din's own ${request.mode} dialog (${request.title || 'untitled'}) answered without the picker`);
+  if (request.mode === 'save') {
+    const savePath = uniqueDownloadPath(request.currentName || 'download');
+    notifyFromSystem(`save:${savePath}`, 'Saved to Downloads', `${path.basename(savePath)} is in your Downloads folder.`);
+    return [savePath];
+  }
+  notifyFromSystem(
+    'file-dialog',
+    'Couldn’t show the file picker',
+    request.title ? `“${request.title}” was cancelled: Din can’t show its picker for it.` : 'A request for a file was cancelled: Din can’t show its picker for it.',
+  );
+  return null;
+}
+
+/**
+ * Attach CDP file-chooser interception to a page Din draws in its window,
+ * holding its shared debugger (guest-debugger.mts). Idempotent per
+ * WebContents: re-runs (after a reset, or the debugger detaching) simply
+ * re-enable interception.
+ *
+ * Every page in the desktop's window needs it, not only web pages: an
+ * <input type=file> left to Chromium opens a native dialog, Din's picker by
+ * way of the desktop portal, and Chromium takes no input in the window a
+ * file dialog is for until it's answered, here the whole desktop, picker
+ * included (see ownRequest in file-chooser-portal.mts).
+ *
+ * `frames: false` is for the desktop itself, whose cross-site frames are
+ * guests with interception of their own; `origin: false` leaves the page's
+ * origin out of the picker's title, for Din's own pages.
+ */
+function attachFileChooserInterception(
+  contents: Electron.WebContents,
+  { frames = true, origin: named = true }: { frames?: boolean; origin?: boolean } = {},
+): void {
   const dbg = contents.debugger;
 
   /**
@@ -5089,7 +5126,7 @@ function attachFileChooserInterception(contents: Electron.WebContents): void {
     // Page domain must be enabled to receive fileChooserOpened.
     dbg.sendCommand('Page.enable', {}, sessionId).catch(() => {});
     dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId).catch(() => {});
-    if (holdsDebugger(contents, 'devtools')) return;
+    if (!frames || holdsDebugger(contents, 'devtools')) return;
     dbg
       .sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId)
       .catch(() => {});
@@ -5119,7 +5156,7 @@ function attachFileChooserInterception(contents: Electron.WebContents): void {
 
     let origin = '';
     try {
-      origin = new URL(contents.getURL()).host;
+      if (named) origin = new URL(contents.getURL()).host;
     } catch {
       // Opaque/blank URL - the picker just omits the origin in its title.
     }
@@ -5982,6 +6019,31 @@ function uniqueDownloadPath(filename: string): string {
   }
   return candidate;
 }
+
+// Every session saves its downloads to ~/Downloads unless a handler of its
+// own decides (the browser's sessions report theirs to the Web Browser, the
+// desktop's save silently, some refuse them). Left to Electron, a download
+// asks where to save it in a native dialog, which on DinOS is Din's picker,
+// and while a file dialog is open Chromium takes no input in the window it's
+// for: Din's is the whole desktop, picker included, so nothing could answer
+// it. A page in the Assistant's side pane (apps' session, which had no
+// handler) saving a file left the desktop alive but deaf to every key and
+// click.
+app.on('session-created', (s) => {
+  s.on('will-download', (_event, item) => {
+    if (s.listenerCount('will-download') > 1) return;
+    const savePath = uniqueDownloadPath(item.getFilename());
+    item.setSavePath(savePath);
+    const name = path.basename(savePath);
+    item.once('done', (_e, state) => {
+      if (state === 'completed') {
+        notifyFromSystem(`download:${savePath}`, 'Downloaded', `${name} is in your Downloads folder.`);
+      } else if (state === 'interrupted') {
+        notifyFromSystem(`download:${savePath}`, 'Download failed', `${name} couldn’t be downloaded.`);
+      }
+    });
+  });
+});
 
 /** Whether `p` is a real path inside ~/Downloads (guards the open/show IPC). */
 function isDownloadsPath(p: unknown): p is string {
@@ -7182,6 +7244,10 @@ app.whenReady().then(async () => {
 
   shellContentsId = win.webContents.id;
   shellWindow = win;
+  // The desktop's own uploads (an avatar, a key file to sign in with) go to
+  // its picker too: a native dialog for this window would leave it taking no
+  // input, picker and all.
+  attachFileChooserInterception(win.webContents, { frames: false, origin: false });
   // A destroyed window throws on any property, webContents included, and
   // quitting runs will-quit hooks that still push to the shell after it.
   win.on('closed', () => {
@@ -7561,6 +7627,8 @@ app.on('web-contents-created', (_event, contents) => {
     attachLaunchedGuest(contents, attachingGuestSrc);
     attachingGuestSrc = '';
     forwardShellShortcuts(contents);
+    // Its uploads, and those of pages framed in it (the Assistant's side pane).
+    attachFileChooserInterception(contents, { origin: false });
     // Apps draw their own menus; text fields keep cut, copy and paste.
     contents.on('context-menu', (_e, params) => popupEditMenu(contents, params));
     return;
@@ -7571,6 +7639,7 @@ app.on('web-contents-created', (_event, contents) => {
     attachWidgetGuest(contents, attachingGuestSrc, sendToShell);
     attachingGuestSrc = '';
     forwardShellShortcuts(contents);
+    attachFileChooserInterception(contents, { origin: false });
     contents.on('context-menu', (_e, params) => popupEditMenu(contents, params));
     return;
   }
@@ -7636,10 +7705,9 @@ app.on('web-contents-created', (_event, contents) => {
     });
   }
 
-  // Route native <input type=file> clicks to the in-Din file picker instead of
-  // the host OS dialog. Real web content only - browser tabs (persistent and
-  // private) and installed web-app guests; extension pages and devtools hosts
-  // are left with their default behavior.
+  // Real web content: browser tabs (persistent and private) and installed
+  // web-app guests. Their <input type=file> clicks go to the in-Din file
+  // picker, as every other page's do below.
   const isWebPage = !isExtensionPageGuest && isBrowserTabSession(contents.session);
   if (isWebPage) {
     // A page's pending window.nostr requests die with it, and the prompts the
@@ -7658,6 +7726,11 @@ app.on('web-contents-created', (_event, contents) => {
     // to its opener.
     attachPopups(contents);
     popupAttached(contents);
+  } else if (contents.session !== devtoolsSession()) {
+    // Extension pages (an import in an options page) and the rest. Not the
+    // DevTools host, whose frontend drives a debugger of its own; its few
+    // file dialogs are Electron's, which answerOwnFileDialog answers.
+    attachFileChooserInterception(contents, { origin: !isExtensionPageGuest });
   }
 
   // Register web-content tabs with the extension system (chrome.tabs sees

@@ -37,6 +37,13 @@ they take `types` (Din goes by the extensions), `multiple`,
 won't write back (the web has it for folders only); files are picked
 `readwrite` by default, folders `read`.
 
+An `<input type=file>`, the app's own or one in a page it frames, opens
+Din's open dialog too, and a download (an `<a download>`, or a framed page's
+with `allow-downloads`) is saved to `~/Downloads`, with a notification once
+it's there. Neither is ever Chromium's native dialog: while one of those is
+open, Chromium takes no input in the window it's for, which for Din is the
+whole desktop, its own picker included.
+
 The handles pass `instanceof FileSystemFileHandle` (or
 `…DirectoryHandle`, and `FileSystemHandle`) and have `getFile`,
 `createWritable` (with `write`, `seek`, `truncate`, and
