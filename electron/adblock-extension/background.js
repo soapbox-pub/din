@@ -19,10 +19,12 @@
 /* global chrome, DinAdblockEngine, dinAdblock */
 'use strict';
 
-const { FiltersEngine, Request, stripTrackingParams } = DinAdblockEngine;
+const { FiltersEngine, NetworkFilter, Request, HeaderFilters, chromeHeaders, stripTrackingParams } = DinAdblockEngine;
 
 /** @type {InstanceType<typeof FiltersEngine> | null} */
 let engine = null;
+/** uBO's `header=` filters, built with the engine (electron/adblock-headers.mts). */
+let headerFilters = null;
 let enabled = true;
 /** Hostnames the user turned blocking off for. */
 let allowlist = new Set();
@@ -71,8 +73,9 @@ function applySettings(settings) {
 }
 
 async function loadEngine() {
-  const serialized = await dinAdblock.engine();
+  const [serialized, rules] = await Promise.all([dinAdblock.engine(), dinAdblock.headerRules()]);
   engine = serialized ? FiltersEngine.deserialize(serialized) : null;
+  headerFilters = engine ? new HeaderFilters(rules, NetworkFilter) : null;
 }
 
 function requestOf(details) {
@@ -222,6 +225,27 @@ chrome.webRequest.onResponseStarted.addListener(
   },
   { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] },
   ['responseHeaders'],
+);
+
+// uBO's `header=` filters block a response by its headers, as uBO does here:
+// Ad-Shield's mirrors are new domains every few days, and are told by their
+// servers' answers instead (a redirect to a `stg.` host, say). An exception
+// in the lists for the request lets it through, as in uBO, unless the filter
+// is $important.
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (details.type === 'main_frame' || !enabled || !engine || !headerFilters?.size) return {};
+    const page = pageOf(details);
+    if (allowlist.has(page.site)) return {};
+    const request = requestOf(details);
+    const filter = headerFilters.match(request, chromeHeaders(details.responseHeaders));
+    if (!filter) return {};
+    if (!filter.isImportant() && [...engine.matchAll(request)].some((f) => f.isException())) return {};
+    reportBlocked(page, details.url);
+    return { cancel: true };
+  },
+  { urls: ['http://*/*', 'https://*/*'] },
+  ['blocking', 'responseHeaders'],
 );
 
 // Filters can add a Content-Security-Policy to documents (`$csp`).

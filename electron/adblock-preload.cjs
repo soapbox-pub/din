@@ -23,6 +23,12 @@ if (location.origin === EXTENSION_ORIGIN) {
     /** The serialized filter engine, or null before the first one is built. */
     engine: () => ipcRenderer.invoke('adblock-ext:engine'),
 
+    /**
+     * The `header=` rules built with the engine (electron/adblock-headers.mts).
+     * @returns {Promise<{ filter: string, header: string }[]>}
+     */
+    headerRules: () => ipcRenderer.invoke('adblock-ext:headerRules'),
+
     /** Its listeners are up and it has the engine (or knows there's none yet): pages may load. */
     ready: () => ipcRenderer.send('adblock-ext:ready'),
 

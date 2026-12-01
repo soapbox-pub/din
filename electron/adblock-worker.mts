@@ -17,6 +17,9 @@
 // Ad-Shield and other ad reinjectors (gamebanana.com's, say), and without it
 // those sites' ads came back as fast as the engine blocked them.
 //
+// uBO's `header=` filters, which the engine can't hold, go beside it in
+// `<engine>.headers` (see adblock-headers.mts).
+//
 // Writes the serialized engine to the path given as the first argument, and
 // the list revisions it was built from beside it. Exits 0 once a new engine
 // is there, 2 if the lists haven't changed since the last build (the engine's
@@ -28,7 +31,8 @@
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { CosmeticFilter, FiltersEngine } from '@ghostery/adblocker';
+import { CosmeticFilter, FiltersEngine, evaluatePreprocessor } from '@ghostery/adblocker';
+import { extractHeaderRules } from './adblock-headers.mts';
 
 const CDN = 'https://cdn.ghostery.com/adblocker/resources';
 
@@ -76,8 +80,15 @@ const ENV: [string, boolean][] = [
   ['cap_user_stylesheet', true],
 ];
 
+/**
+ * What else goes into a build besides the lists and ENV: raised when a build
+ * starts making something new from the same lists (1: the `header=` rules).
+ */
+const BUILD = 1;
+
 const out = process.argv[2];
 const revisionsFile = `${out}.revisions`;
+const headersFile = `${out}.headers`;
 
 async function fetchOk(url: string): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
@@ -165,14 +176,14 @@ try {
   }
 
   // The environment is part of what was built, so changing it rebuilds.
-  const key = JSON.stringify({ ...revisions, env: ENV });
+  const key = JSON.stringify({ ...revisions, env: ENV, build: BUILD });
   let previous = '';
   try {
     previous = fs.readFileSync(revisionsFile, 'utf8');
   } catch {
     // First build.
   }
-  if (previous === key && fs.existsSync(out)) {
+  if (previous === key && fs.existsSync(out) && fs.existsSync(headersFile)) {
     const now = new Date();
     fs.utimesSync(out, now, now);
     process.exit(2);
@@ -190,7 +201,14 @@ try {
   });
   engine.updateEnv(new Map(ENV));
   engine.updateResources(resources, revisions[RESOURCES]);
+  const env = new Map(ENV);
+  const headerRules = [...lists, ...upstreamLists].flatMap((list) =>
+    extractHeaderRules(list, env, evaluatePreprocessor),
+  );
 
+  // The rules go first: the main process reads them when it reads the engine.
+  fs.writeFileSync(`${headersFile}.partial`, JSON.stringify(headerRules));
+  fs.renameSync(`${headersFile}.partial`, headersFile);
   const partial = `${out}.partial`;
   fs.writeFileSync(partial, engine.serialize());
   fs.renameSync(partial, out);

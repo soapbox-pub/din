@@ -15,6 +15,10 @@
 //     session's first page, which waits until it's blocking (prepareAdblock).
 //   - Network requests in the private session go through session.webRequest
 //     directly: extensions never run there, so nothing is lost.
+//   - uBlock Origin's `header=` filters, which block a response by its
+//     headers and which Ghostery's engine drops, are matched as responses
+//     arrive, by the extension and in the private session's listener
+//     (adblock-headers.mts).
 //   - Cosmetic filters run in both: Ghostery's page preload asks this process
 //     for the styles that hide ad slots, and adblock-scriptlets-preload.cjs
 //     runs scriptlets before the page's own scripts (YouTube's ads need that).
@@ -38,6 +42,7 @@ import { app, ipcMain, utilityProcess, webContents } from 'electron';
 import type { FiltersEngine, Request } from '@ghostery/adblocker';
 import { parse as parseDomain } from 'tldts-experimental';
 import { stripTrackingParams } from './tracking-params.mts';
+import { HeaderFilters, electronHeaders, type HeaderRule } from './adblock-headers.mts';
 import { referrerForFrame } from './youtube-embed.mts';
 
 const require = createRequire(import.meta.url);
@@ -73,6 +78,8 @@ interface Settings {
 let settings: Settings = { enabled: true, allowlist: [] };
 let allowlist = new Set<string>();
 let engine: FiltersEngine | null = null;
+/** The `header=` filters built with the engine. */
+let headerFilters: HeaderFilters | null = null;
 /** A browser tab has been opened, so the engine is wanted in memory. */
 let engineWanted = false;
 let building = false;
@@ -160,10 +167,26 @@ function ghostery(): typeof import('@ghostery/adblocker') {
 function loadEngine(): boolean {
   try {
     engine = ghostery().FiltersEngine.deserialize(new Uint8Array(fs.readFileSync(engineFile())));
+    headerFilters = new HeaderFilters(readHeaderRules(), ghostery().NetworkFilter);
     return true;
   } catch {
     engine = null;
+    headerFilters = null;
     return false;
+  }
+}
+
+function headersFile(): string {
+  return `${engineFile()}.headers`;
+}
+
+/** The `header=` rules built with the engine, or none before the first build that made them. */
+function readHeaderRules(): HeaderRule[] {
+  try {
+    const rules: unknown = JSON.parse(fs.readFileSync(headersFile(), 'utf8'));
+    return Array.isArray(rules) ? (rules as HeaderRule[]) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -283,6 +306,18 @@ function blocksItsOwnSite(
   return !!pageFilter && pageFilter.getId() === filter.getId();
 }
 
+/**
+ * Whether a `header=` filter blocks a response, by its request and a lookup
+ * of its headers, unless the lists make an exception for the request, as
+ * uBO's matchHeaders.
+ */
+function blockedByHeaders(request: Request, header: (name: string) => string | undefined): boolean {
+  if (!engine || !headerFilters) return false;
+  const filter = headerFilters.match(request, header);
+  if (!filter) return false;
+  return filter.isImportant() || ![...engine.matchAll(request)].some((f) => f.isException());
+}
+
 function blockInSession(session: Electron.Session): void {
   const tabOf = (details: { webContentsId?: number }) =>
     details.webContentsId === undefined ? undefined : webContents.fromId(details.webContentsId);
@@ -323,6 +358,13 @@ function blockInSession(session: Electron.Session): void {
 
   session.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
     const tab = tabOf(details);
+    if (details.resourceType !== 'mainFrame' && tab && engine && activeFor(tab)) {
+      if (blockedByHeaders(requestOf(details), electronHeaders(details.responseHeaders))) {
+        countBlocked(tab.id, details.url);
+        callback({ cancel: true });
+        return;
+      }
+    }
     if (
       (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') ||
       !tab || !engine || !(settings.enabled && !allowlist.has(hostnameOf(details.url)))
@@ -544,6 +586,10 @@ export function setupAdblock(options: {
   });
   ipcMain.on('adblock-ext:embedReferrer', (event, frameId: unknown) => {
     event.returnValue = isExtensionSender(event) ? referrerForFrame(frameId) : null;
+  });
+  ipcMain.handle('adblock-ext:headerRules', (event) => {
+    if (!isExtensionSender(event)) throw new Error('adblock: unauthorized sender');
+    return readHeaderRules();
   });
   ipcMain.handle('adblock-ext:engine', (event) => {
     if (!isExtensionSender(event)) throw new Error('adblock: unauthorized sender');
