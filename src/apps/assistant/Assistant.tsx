@@ -1162,7 +1162,6 @@ function Conversation({
   const { data: queued } = useSessionInbox(sessionID);
   const { data: active = [] } = useActiveSessions();
   const { models, setModel } = usePreferredModel();
-  const sessionModel = session?.model && models.find((m) => modelKey(m) === modelKey(session.model!));
   const { data: recentData } = useRecentModelKeys();
   const home = useHomeDirectory();
   const send = useSendPrompt(sessionID);
@@ -1189,6 +1188,13 @@ function Conversation({
     if (!all || at === -1) return { messages: all, undone: 0 };
     return { messages: all.slice(0, at), undone: all.slice(at).filter((m) => m.type === 'user').length };
   }, [transcript?.messages, revert]);
+  // A conversation started without a model (from Din Remote, say) has none of its
+  // own, and the server answers with its default: show the one that last replied.
+  const currentModel = useMemo(
+    () => session?.model ?? messages?.findLast((m) => m.type === 'assistant')?.model,
+    [session?.model, messages],
+  );
+  const sessionModel = currentModel && models.find((m) => modelKey(m) === modelKey(currentModel));
   const secretRequests = useSecretRequests(sessionID, messages);
   // Undone messages' secrets too: the conversation still has them.
   const givenSecrets = useGivenSecretNames(transcript?.messages);
@@ -1521,11 +1527,11 @@ function Conversation({
               <>
                 <ModelPicker
                   models={models}
-                  value={session?.model}
+                  value={currentModel}
                   recent={recentData}
                   onChange={(model) => {
                     // The thinking level carries over, where the new model has it.
-                    const ref = modelRef(model, supportedVariant(model, session?.model?.variant) ?? DEFAULT_VARIANT);
+                    const ref = modelRef(model, supportedVariant(model, currentModel?.variant) ?? DEFAULT_VARIANT);
                     setModel(ref);
                     switchModel.mutate({ sessionID, model: ref }, { onError: fail('Couldn’t switch models') });
                   }}
@@ -1533,10 +1539,10 @@ function Conversation({
                 <AgentPicker value={agent} onChange={changeAgent} />
                 <ThinkingPicker
                   model={sessionModel}
-                  value={session?.model?.variant}
+                  value={currentModel?.variant}
                   onChange={(variant) => {
-                    if (!session?.model) return;
-                    const ref = modelRef(session.model, variant ?? DEFAULT_VARIANT);
+                    if (!currentModel) return;
+                    const ref = modelRef(currentModel, variant ?? DEFAULT_VARIANT);
                     setModel(ref);
                     switchModel.mutate({ sessionID, model: ref }, { onError: fail('Couldn’t change how hard it thinks') });
                   }}
