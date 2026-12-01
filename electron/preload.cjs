@@ -3374,6 +3374,38 @@ expose('browser', {
     ipcRenderer.invoke('browser:trustCertificate', host, fingerprint, wcId, url),
 
   /**
+   * Subscribe to sites asking a tab (or web app window) to sign in with HTTP
+   * authentication (electron/http-auth.mts). The callback receives
+   * { wcId, prompt }, prompt null once it's answered or dropped.
+   * Returns an unsubscribe fn.
+   * @param {(update: { wcId: number, prompt: unknown }) => void} callback
+   */
+  onHttpAuth: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ wcId: number, prompt: unknown }} update
+     */
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('browser:httpAuth', listener);
+    return () => ipcRenderer.removeListener('browser:httpAuth', listener);
+  },
+
+  /**
+   * The sign-in a guest is asking for now, or null.
+   * @param {number} wcId
+   */
+  httpAuthOf: (wcId) => ipcRenderer.invoke('browser:httpAuthOf', wcId),
+
+  /**
+   * Sign in to a waiting prompt.
+   * @param {number} id
+   * @param {string} username
+   * @param {string} password
+   */
+  answerHttpAuth: (id, username, password) =>
+    ipcRenderer.invoke('browser:httpAuthAnswer', id, username, password),
+
+  /**
    * Clear Chromium-side browsing data for the persistent browser session.
    * `cache` wipes the HTTP cache; `cookies` wipes cookies plus all site
    * storage (localStorage, IndexedDB, service workers, ...). Resolves when

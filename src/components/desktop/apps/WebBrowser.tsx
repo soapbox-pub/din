@@ -202,6 +202,7 @@ import { SiteLimitTimer } from '@/components/desktop/apps/SiteLimitTimer';
 import { SiteInfoButton } from '@/components/desktop/apps/SiteInfoButton';
 import { Host, Interstitial } from '@/components/desktop/apps/BrowserInterstitial';
 import { SiteLimitPage } from '@/components/desktop/apps/SiteLimitPage';
+import { SignInPage } from '@/components/desktop/apps/SignInPage';
 import { useUserscripts } from '@/hooks/useUserscripts';
 import { USERSCRIPT_INSTALL_APP_ID, userscriptInstallParams } from '@/lib/webPopup';
 import {
@@ -4590,6 +4591,9 @@ const TabSurface = memo(function TabSurface({
         {loadError && !certError && (
           <LoadErrorPage info={loadError} onRetry={() => onRetryLoad(id)} />
         )}
+        {/* A site asking for a username and password (HTTP authentication),
+            in this tab alone, so the others stay a click away. */}
+        <SignInPage wcId={devtoolsWcId} active={active} />
         {/* A site the user limited, over whatever the tab was on before it
             tried to go there (electron/site-limits.mts). */}
         <SiteLimitPage wcId={devtoolsWcId} closeLabel="Close tab" onClose={() => onCloseTab(id)} />

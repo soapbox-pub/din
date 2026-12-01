@@ -65,6 +65,7 @@ import {
 import { attachAdblock, ensureAdblockEngine, isAdblockExtension, prepareAdblock, setupAdblock } from './adblock.mts';
 import { sendNavigationClientHints } from './client-hints.mts';
 import { attachSiteLimits, setupSiteLimits } from './site-limits.mts';
+import { setupHttpAuth } from './http-auth.mts';
 import {
   attachPopups,
   justPressed,
@@ -7123,6 +7124,15 @@ app.whenReady().then(async () => {
   // Sites the user limited for their own sake (electron/site-limits.mts).
   setupSiteLimits({
     isGuestHidden: (wcId) => hiddenGuests.has(wcId),
+    assertShellSender,
+    sendToShell,
+  });
+
+  // A site asking for a username and password (HTTP Basic or Digest), asked
+  // in the tab or web app's window it's for (electron/http-auth.mts).
+  setupHttpAuth({
+    isGuest: (contents) =>
+      contents.getType() === 'webview' && isBrowserTabSession(contents.session) && !isAgentBrowserContents(contents),
     assertShellSender,
     sendToShell,
   });

@@ -43,6 +43,30 @@ export interface CertificateErrorInfo {
   fingerprint: string;
 }
 
+/**
+ * A site (or a proxy) asking a tab to sign in with HTTP authentication
+ * (Basic or Digest; electron/http-auth.mts). Its request waits until the user
+ * signs in, or the tab goes elsewhere.
+ */
+export interface HttpAuthPrompt {
+  id: number;
+  /** The guest's WebContents id (matches Tab.wcId). */
+  wcId: number;
+  /** The address that asked. */
+  url: string;
+  /** The server or proxy asking, as host or host:port. */
+  host: string;
+  /** What the server calls the protected area, as it sent it: untrusted. */
+  realm: string;
+  /** 'basic', 'digest', ... */
+  scheme: string;
+  isProxy: boolean;
+  /** Plain http with Basic: the password crosses the network readable. */
+  insecure: boolean;
+  /** The last username and password were turned down. */
+  retry: boolean;
+}
+
 /** A find-in-page match report for a browser tab. */
 export interface FindResult {
   /** The searched tab guest's WebContents id (matches Tab.wcId). */
@@ -129,6 +153,15 @@ export interface BrowserBridge {
     wcId: number,
     url: string,
   ): Promise<void>;
+  /**
+   * Subscribe to sign-in prompts for guests; `prompt` is null once one is
+   * answered or dropped. Returns an unsubscribe fn.
+   */
+  onHttpAuth(callback: (update: { wcId: number; prompt: HttpAuthPrompt | null }) => void): () => void;
+  /** The sign-in a guest is asking for now, or null. */
+  httpAuthOf(wcId: number): Promise<HttpAuthPrompt | null>;
+  /** Sign in to a waiting prompt; its request goes on with these. */
+  answerHttpAuth(id: number, username: string, password: string): Promise<void>;
   /**
    * Clear Chromium-side browsing data for the persistent browser session.
    * `cache` wipes the HTTP cache; `cookies` wipes cookies plus all site
