@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
 import { ArrowUpRight, FolderOpen, Pencil, Play, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, Unlink } from 'lucide-react';
-import type { ServerInfo } from '@/lib/servers';
+import { needsSettings, type ServerInfo } from '@/lib/servers';
 import type { MenuItem } from '@/sdk';
 import { isUp, needsApproval } from './bridge';
 
@@ -14,7 +14,7 @@ export interface ActionItem {
   destructive?: boolean;
 }
 
-/** What Update does to it: the store's new version, or its images pulled again. */
+/** What Update does to it: the store's or its publisher's new version, or its images pulled again. */
 export function updateLabel(server: ServerInfo): string {
   return server.source?.updateAvailable ? `Update to ${server.source.latest}` : 'Pull Images Again';
 }
@@ -31,12 +31,14 @@ export function serverActions(server: ServerInfo): ActionItem[][] {
         ? { id: 'stop', label: 'Stop', icon: Square, enabled: settled || server.state === 'starting' }
         : approval
           ? { id: 'approve', label: 'Review and Allow…', icon: ShieldCheck, enabled: !server.busy }
-          : { id: 'start', label: 'Start', icon: Play, enabled: !server.busy },
+          : { id: 'start', label: 'Start', icon: Play, enabled: !server.busy && !needsSettings(server).length },
       { id: 'restart', label: 'Restart', icon: RotateCcw, enabled: up && settled && !approval },
       { id: 'update', label: updateLabel(server), icon: RefreshCw, enabled: settled && !approval },
     ],
     [
-      ...(server.source && !server.source.detached ? [{ id: 'detach' as const, label: 'Detach from Store…', icon: Unlink, enabled: !server.busy }] : []),
+      ...(server.source && !server.source.detached
+        ? [{ id: 'detach' as const, label: server.source.kind === 'nostr' ? 'Detach from Publisher…' : 'Detach from Store…', icon: Unlink, enabled: !server.busy }]
+        : []),
       { id: 'rename', label: 'Rename…', icon: Pencil, enabled: !server.busy },
       { id: 'showInFiles', label: 'Show in Files', icon: FolderOpen, enabled: true },
     ],

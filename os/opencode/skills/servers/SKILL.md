@@ -1,6 +1,6 @@
 ---
 name: servers
-description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are Umbrel apps, installed from app stores (git repositories added by https:// or nostr:// address, Umbrel's to begin with) or run from a folder with umbrel-app.yml and docker-compose.yml; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers or the app stores.
+description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are plain compose files published on Nostr (NIP-82 apps with a compose file asset), Umbrel apps from app stores (git repositories added by https:// or nostr:// address, Umbrel's to begin with), or a folder with a compose file; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", publish a server app, or asks about their servers or the app stores.
 ---
 
 # Servers
@@ -10,22 +10,40 @@ closed and start when the computer does. `din servers` does everything it
 does: `din help servers` lists the commands, `din help servers <command>`
 gives a command's arguments.
 
-A **server is an Umbrel app**: a folder with `umbrel-app.yml` (its name,
-version, port…) and `docker-compose.yml`, and whatever else the app brings
-(`exports.sh`, `hooks/`, `*.template` files, `data/`). Din runs them the way
-umbrelOS does, so what runs on an Umbrel runs here, and a server written
-here runs on an Umbrel. In what you tell the user, they're servers; say
-Umbrel only where it matters (an app store's format).
+A **server is a compose file or an Umbrel app**:
 
-## Installing one from a store
+- A plain **compose file**, published on Nostr as a NIP-82 app (its release
+  names a compose file asset, `m application/vnd.docker.compose.file+yaml`,
+  every image named by its digest), or in a folder of the user's. Nothing in
+  it is Din's own; Din reads standard compose by a few conventions (below).
+- An **Umbrel app**: a folder with `umbrel-app.yml` (its name, version,
+  port…) and `docker-compose.yml`, and whatever else the app brings
+  (`exports.sh`, `hooks/`, `*.template` files, `data/`), from an app store.
+  Din runs them the way umbrelOS does.
 
-Look in the stores first: most things people self-host are there already.
+In what you tell the user, they're servers; say Umbrel or Nostr only where
+it matters (where one came from).
+
+## Installing one
+
+Look first: most things people self-host are on Nostr or in the stores.
 
 ```sh
-din servers search photos                 # store-id/app-id, name, tagline
+din servers search photos                 # naddr1… or store-id/app-id, name, tagline
+din servers search npub1…                 # every server app a publisher publishes
 din servers app immich                    # what it is, what it needs, its sign-in
-din servers install immich                # copies it in and brings it up
-din servers show immich                   # state, address, sign-in, errors
+din servers install naddr1…               # from Nostr: its file checked against the signed hash
+din servers install immich                # from a store: copies it in and brings it up
+din servers show immich                   # state, address, sign-in, settings, errors
+```
+
+Search lists the server apps on Nostr by Din's publishers, the user and the
+people they follow, then the stores'; an `naddr1…` installs anyone's. A
+server app that needs settings (`show` lists them, `(required)`) waits,
+stopped, until they're set:
+
+```sh
+din servers setting hello GREETING "Hello there" --start
 ```
 
 `install` returns once it's copied; pulling images can take minutes (`show`
@@ -44,9 +62,11 @@ format, with `umbrel-app-store.yml`; `https://…` or
 
 ## Updates
 
-A server installed from a store stays linked to it: `din servers list`
-shows `update to <version>` when the store has another, and `din servers
-update <id>` installs it (its files replaced with the store's, never
+A server from Nostr follows its publisher: `din servers list` shows
+`update to <version>` when they publish a newer release, and `din servers
+update <id>` installs it (its compose file replaced; its volumes, secrets
+and settings kept). A server installed from a store stays linked to it:
+`list` shows the store's new version the same way, and `update` installs it (its files replaced with the store's, never
 `data/`; its images pulled; its update hooks run). If its files were changed
 since it was installed, `update` refuses: `--replace-changes` overwrites
 them, or `din servers detach <id>` unlinks it from the store so the changes
@@ -55,17 +75,80 @@ pulls its images again.
 
 ## Making one
 
-When no store has it, write an Umbrel app in a folder of its own, in the
-user's projects (ask where if it isn't clear, e.g. `~/Projects/<name>`),
+When nothing has it, write a plain compose file in a folder of its own, in
+the user's projects (ask where if it isn't clear, e.g. `~/Projects/<name>`),
 then add it. It runs where it is, so editing the folder and restarting it
 is how it changes:
 
 ```sh
-din servers add ~/Projects/my-relay       # it must have umbrel-app.yml
+din servers add ~/Projects/my-relay       # its compose.yml
 din servers restart my-relay              # after changing its files
 ```
 
-`umbrel-app.yml`, the fields Din uses:
+Din reads standard compose, by these conventions:
+
+```yaml
+services:
+  relay:
+    image: docker.io/scsibug/nostr-rs-relay@sha256:…   # by digest, to publish it
+    ports:
+      - name: web               # the port its page is on (else app_protocol: http, else the first)
+        target: 8080
+        published: "8470"       # a preference: Din picks another if it's taken
+        app_protocol: http
+    environment:
+      RELAY_NAME: ${RELAY_NAME:?Relay name}   # a setting the user must fill in (its label)
+      CONTACT: ${CONTACT:-}                   # an optional one, with a default
+    secrets: [admin_key]        # at /run/secrets/admin_key
+    volumes:
+      - db:/usr/src/app/db      # a named volume: a folder of the server's, kept and backed up with it
+    configs:
+      - source: config
+        target: /usr/src/app/config.toml
+configs:
+  config:
+    content: |                  # inline, interpolated: in place of template files
+      [info]
+      name = "${RELAY_NAME:?Relay name}"
+secrets:
+  admin_key:
+    environment: ADMIN_KEY      # Din makes it once, at random, and keeps it
+volumes:
+  db: {}
+```
+
+- **Ports** are on 127.0.0.1, at a port Din keeps for each; don't rely on
+  `published`. Its services reach each other by their service names, inside
+  its own network.
+- **Never put a secret in the file**: a secret from `environment:` is made
+  by Din; a setting is the user's.
+- **One file**: a server app is its compose file alone (no files beside it
+  once published), so configuration goes in `configs: content:`.
+
+### Publishing one on Nostr
+
+Only when the user asks, with their key (or the one they say): pin every
+image by its digest (`docker.io/library/nginx@sha256:…`, the multi-arch
+index's), upload the file to Blossom, then publish, all by the same key:
+
+- the asset, kind 3063: `i` (the app's id), `url` (https, the Blossom
+  blob), `m application/vnd.docker.compose.file+yaml`, `x` (its sha256),
+  `size`, `version`, and `f linux-x86_64` / `f linux-aarch64` for the
+  images' platforms;
+- the release, kind 30063: `a 32267:<pubkey>:<id>`, `i`, `version`,
+  `d <id>@<version>`, `c main`, `e <asset id>`, the same `f`s;
+- the app, kind 32267: `d <id>` (reverse DNS), `name`, `summary`, `icon`,
+  `image`s, `t` categories, `f`s, and `m
+  application/vnd.docker.compose.file+yaml`, which is how Din finds it.
+
+Its `naddr1…` (kind 32267, the pubkey, the id) is what `din servers install`
+takes. A newer release is how its servers update.
+
+### An Umbrel app
+
+Write one only for a store in Umbrel's format, or for what a plain compose
+file can't do (an app that reads another's `exports.sh`). `umbrel-app.yml`,
+the fields Din uses:
 
 ```yaml
 manifestVersion: 1
@@ -159,9 +242,11 @@ why), `stopped`.
 Podman runs them rootless as the user, each a compose project named by its
 id under the user's systemd (`din-server-<id>.service`), so `podman ps`,
 `podman logs <id>_<service>_1` and `journalctl --user -u din-server-<id>`
-work. Its folder is `din servers show`'s; store servers are in
-`~/.local/share/din/servers/app-data/`. The compose file Din runs (its own,
-patched as Umbrel patches it) is in `~/.local/state/din/servers/<id>/`.
+work (an Umbrel app's containers are `<id>_<service>_1`, a compose file's
+`<id>-<service>-1`). Each server is a folder of its own in
+`~/.local/share/din/servers/<id>/` (`server.json`, `app/`, `volumes/`,
+`secrets/`); `din servers show` says its app's folder. The compose file Din
+runs (its own, patched for Din) is in `~/.local/state/din/servers/<id>/`.
 
 ## Reaching it
 

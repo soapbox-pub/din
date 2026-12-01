@@ -1217,10 +1217,11 @@ export type Permission =
    */
   | 'torrents'
   /**
-   * Servers: Umbrel apps that rootless Podman runs under the user's
-   * systemd, starting with the computer (`din.system.servers`): the app
-   * stores and their apps, installing, updating and detaching them, running
-   * a folder of the user's own, starting and stopping them and their logs.
+   * Servers: compose files and Umbrel apps that rootless Podman runs under
+   * the user's systemd, starting with the computer (`din.system.servers`):
+   * installing a release of a server app on Nostr, the app stores and their
+   * apps, installing, updating and detaching them, running a folder of the
+   * user's own, their settings, starting and stopping them and their logs.
    * Built-in apps only. Servers.
    */
   | 'servers'

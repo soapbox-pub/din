@@ -32,11 +32,14 @@ export const Discover = memo(function Discover({
   catalog,
   loading,
   search,
+  lookup,
   onOpen,
 }: {
   catalog: ServersCatalog | undefined;
   loading: boolean;
   search: string;
+  /** What an naddr1… or npub1… in the search names on Nostr, in place of a search. */
+  lookup: { apps: CatalogApp[]; loading: boolean } | null;
   onOpen: (app: CatalogApp) => void;
 }) {
   const [category, setCategory] = useState<string | null>(null);
@@ -44,9 +47,10 @@ export const Discover = memo(function Discover({
   const cats = useMemo(() => categories(apps), [apps]);
   const q = search.trim().toLowerCase();
   const shown = useMemo(
-    () => (q ? apps.filter((a) => matches(a, q)) : category ? apps.filter((a) => a.category?.toLowerCase() === category) : apps),
-    [apps, q, category],
+    () => (lookup ? lookup.apps : q ? apps.filter((a) => matches(a, q)) : category ? apps.filter((a) => a.category?.toLowerCase() === category) : apps),
+    [apps, q, category, lookup],
   );
+  const pending = lookup ? lookup.loading : loading;
   const failing = catalog?.stores.filter((s) => s.error) ?? [];
   // A page of cards at a time, more as the end comes near: four hundred at
   // once is too many to lay out and paint.
@@ -63,7 +67,7 @@ export const Discover = memo(function Discover({
           <header className="flex flex-col gap-2 pt-2">
             <h1 className="font-[family-name:var(--font-title)] text-4xl font-semibold tracking-tight">Discover</h1>
             <p className="max-w-2xl text-lg text-muted-foreground">
-              Self-hosted apps to run on this computer: they keep running with Din closed, and start when the computer does.
+              Self-hosted apps to run on this computer, published on Nostr by Din’s publishers and the people you follow, and in app stores. They keep running with Din closed, and start when the computer does.
             </p>
           </header>
         )}
@@ -95,13 +99,15 @@ export const Discover = memo(function Discover({
           </div>
         )}
 
-        {q && <h2 className="text-lg font-semibold">Results for “{search.trim()}”</h2>}
+        {q && <h2 className="text-lg font-semibold [overflow-wrap:anywhere]">{lookup ? 'On Nostr' : `Results for “${search.trim()}”`}</h2>}
 
-        {loading && !catalog ? (
+        {pending && (lookup || !catalog) ? (
           <CatalogSkeleton />
         ) : shown.length === 0 ? (
           <div className="rounded-xl border border-dashed px-8 py-12 text-center text-muted-foreground">
-            {q
+            {lookup
+              ? 'No server app is published there on your relays.'
+              : q
               ? `No apps match “${search.trim()}”.`
               : catalog && !catalog.stores.length
                 ? 'There are no app stores. Add one in the App Stores window.'
@@ -272,7 +278,12 @@ export function AppPage({
             {app.version && <InfoRow label="Version">{app.version}</InfoRow>}
             {app.category && <InfoRow label="Category">{categoryName(app.category.toLowerCase())}</InfoRow>}
             {app.developer && <InfoRow label="Developer">{app.developer}</InfoRow>}
-            <InfoRow label="Store">{app.storeName}</InfoRow>
+            <InfoRow label={app.nostr ? 'From' : 'Store'}>{app.storeName}</InfoRow>
+            {app.publisher && (
+              <InfoRow label="Publisher">
+                <span className="font-mono text-xs" title={app.publisher}>{`${app.publisher.slice(0, 12)}…${app.publisher.slice(-6)}`}</span>
+              </InfoRow>
+            )}
             {app.dependencies.length > 0 && <InfoRow label="Needs">{app.dependencies.map(nameOf).join(', ')}</InfoRow>}
             {app.installSize && <InfoRow label="Size">{formatSize(app.installSize)}</InfoRow>}
             {app.port && <InfoRow label="Opens at">{`localhost:${app.port}`}</InfoRow>}

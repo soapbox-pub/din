@@ -1,26 +1,37 @@
 // The Servers bridge (window.dinos.servers for `din servers`, and
 // din.system.servers for the Servers app): services that keep running on
-// this computer, in Umbrel's app format. Types are src/lib/servers.ts.
+// this computer. Types are src/lib/servers.ts.
 //
-// A server is an Umbrel app folder (umbrel-app.yml, docker-compose.yml, and
-// what else the app brings: exports.sh, hooks/, *.template files, data/),
-// so what runs on an Umbrel runs here and what's made here runs there. Its
-// folder is ~/.local/share/din/servers/app-data/<id>/, which is Umbrel's
-// $UMBREL_ROOT laid out as Umbrel lays it out:
+// A server is one of two things: a plain compose file (server-compose.mts),
+// published on Nostr as a NIP-82 app or a folder of the user's, or an Umbrel
+// app (umbrel-app.yml, docker-compose.yml, and what else the app brings:
+// exports.sh, hooks/, *.template files, data/), from an Umbrel app store or
+// a folder of the user's, so what runs on an Umbrel runs here. Each server is
+// a folder of its own in ~/.local/share/din/servers/:
 //
-//   app-stores/<store>/   shallow clones of the app stores (git repos, over
-//                         https or nostr:// through git-remote-nostr)
-//   app-data/<id>/        each server's folder: a copy of an app from a store,
-//                         or a link to a folder of the user's own, run in place
-//   db/umbrel-seed/seed   the secret APP_SEED and APP_PASSWORD come from
-//   servers.json          Din's record of each: where it came from (store,
-//                         app, version, the files it brought and their hash),
-//                         its name, its port, what's been approved of it
+//   <id>/server.json      Din's record of it: where it came from (a store's
+//                         app, with the files it brought and their hash, or a
+//                         NIP-82 release, with its file's hash), its name, its
+//                         ports, its settings, what's been approved of it
+//   <id>/app/             the app: a store's app's files (an Umbrel app's
+//                         $APP_DATA_DIR, data/ and all), a published compose
+//                         file, or a link to a folder of the user's, run in place
+//   <id>/volumes/<name>/  a compose file's named volumes
+//   <id>/secrets/<VAR>    the secrets Din made for a compose file
+//   .umbrel/              what Umbrel's apps find in $UMBREL_ROOT: the seed
+//                         (db/umbrel-seed/seed) APP_SEED and APP_PASSWORD come
+//                         from, app-data/<id> (links to the Umbrel servers'
+//                         app/), the user's Downloads and home
 //
 // The stores are a list in ~/.config/din/server-stores.json, Umbrel's alone
 // until the user changes it; any of them, Umbrel's too, can be removed.
-// What Din generates to run a server (its compose file as it's run, its
-// environment) is in ~/.local/state/din/servers/<id>/.
+// Their shallow clones (git repos, over https or nostr:// through
+// git-remote-nostr) are in ~/.cache/din/servers/stores/. Apps on Nostr have
+// no stores: the Servers app finds them on relays, as the App Store finds
+// Linux apps, and hands main the release to install, whose file main fetches
+// and checks against the hash its publisher signed. What Din generates to run
+// a server (its compose file as it's run, its environment) is in
+// ~/.local/state/din/servers/<id>/.
 //
 // Installing copies the app's folder from its store's clone. A copy stays
 // linked to the store: when the store's version of the app differs from the
@@ -32,7 +43,10 @@
 // IP addresses, the host's network, or exports.sh, which other apps read by
 // the app's id.
 //
-// Running one is what Umbrel does, written for Din: its environment (the
+// A compose file runs as compose runs it, by server-compose.mts's
+// conventions: its settings and the secrets Din makes it are its
+// environment, its ports on 127.0.0.1 at ports Din keeps, its named volumes
+// folders of its own. An Umbrel app runs as Umbrel runs it, written for Din: its environment (the
 // variables Umbrel gives every app, its dependencies' and its own exports.sh,
 // APP_SEED and APP_PASSWORD from the seed), its *.template files filled in,
 // and its compose file as Umbrel patches it: every container named
@@ -89,11 +103,26 @@ import {
   within,
 } from './server-hooks.mts';
 import type { Hook, SandboxConfig } from './server-hooks.mts';
+import {
+  bindVolumes,
+  composeCopies,
+  composeVariables,
+  MAX_COMPOSE_BYTES,
+  NOSTR_COMPOSE_FILE,
+  portKey,
+  publishedPort,
+  readPort,
+  unpinned,
+  webPort,
+} from './server-compose.mts';
+import type { ComposePort, ComposeVariable } from './server-compose.mts';
 import type {
   AddFolderRequest,
   CatalogApp,
   ContainerPort,
   InstallRequest,
+  NostrServerRelease,
+  ServerSetting,
   ServerContainer,
   ServerInfo,
   ServerLogOptions,
@@ -111,12 +140,16 @@ const HOME = os.homedir();
 const DATA_HOME = process.env.XDG_DATA_HOME || path.join(HOME, '.local', 'share');
 const CONFIG_HOME = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
 const STATE_HOME = process.env.XDG_STATE_HOME || path.join(HOME, '.local', 'state');
-/** Umbrel's $UMBREL_ROOT. */
+const CACHE_HOME = process.env.XDG_CACHE_HOME || path.join(HOME, '.cache');
+/** Where the servers are, a folder each. */
 const ROOT = path.join(DATA_HOME, 'din', 'servers');
-const APP_DATA = path.join(ROOT, 'app-data');
-const STORES_DIR = path.join(ROOT, 'app-stores');
-const SEED_FILE = path.join(ROOT, 'db', 'umbrel-seed', 'seed');
-const RECORDS_FILE = path.join(ROOT, 'servers.json');
+/** Umbrel's $UMBREL_ROOT, as its apps find it. */
+const UMBREL_ROOT = path.join(ROOT, '.umbrel');
+/** Links to the Umbrel servers' folders, by id, as Umbrel's app-data is. */
+const UMBREL_APP_DATA = path.join(UMBREL_ROOT, 'app-data');
+const STORES_DIR = path.join(CACHE_HOME, 'din', 'servers', 'stores');
+const SEED_FILE = path.join(UMBREL_ROOT, 'db', 'umbrel-seed', 'seed');
+const RECORD_FILE = 'server.json';
 const STORES_FILE = path.join(CONFIG_HOME, 'din', 'server-stores.json');
 const STATE_DIR = path.join(STATE_HOME, 'din', 'servers');
 const UNIT_DIR = path.join(CONFIG_HOME, 'systemd', 'user');
@@ -294,7 +327,7 @@ function lingering(): boolean {
  * or null where there's none: off DinOS, which names the programs it has.
  */
 function sandbox(): SandboxConfig | null {
-  return sandboxConfig({ podman: tools().podman, api: SOCKET, root: ROOT, state: STATE_DIR });
+  return sandboxConfig({ podman: tools().podman, api: SOCKET, root: UMBREL_ROOT, state: STATE_DIR });
 }
 
 const NO_SANDBOX = 'It runs scripts of its own (hooks or exports.sh), which Din runs only in a sandbox of DinOS’s, and this computer has none.';
@@ -318,8 +351,9 @@ async function status(): Promise<ServersStatus> {
     missing,
     optionalFeature: (!t.podman || !t.compose) && (Boolean(process.env.DIN_FEATURES) || canInstall('containers')),
     problem,
-    dir: APP_DATA,
+    dir: ROOT,
     linger: lingering(),
+    platform: `linux-${process.arch === 'x64' ? 'x86_64' : process.arch === 'arm64' ? 'aarch64' : process.arch}`,
   };
 }
 
@@ -467,6 +501,46 @@ async function readManifest(dir: string): Promise<{ manifest: Manifest | null; e
   return result;
 }
 
+/**
+ * A server's app as an Umbrel manifest: its umbrel-app.yml, or, for a plain
+ * compose file, what its release on Nostr said of it (or its folder's name).
+ */
+async function serverManifest(id: string): Promise<{ manifest: Manifest | null; error: string | null; format: Format }> {
+  const format = formatOf(id);
+  if (format === 'umbrel') return { ...(await readManifest(serverPath(id))), format };
+  if (!composeFileIn(serverPath(id))) return { manifest: null, error: 'It has no compose file.', format };
+  const n = record(id).nostr;
+  const folder = isLocal(id) ? path.basename(serverDir(id)) : id;
+  return {
+    format,
+    error: null,
+    manifest: {
+      id: n?.identifier ?? id,
+      name: n?.name ?? folder,
+      tagline: n?.summary ?? null,
+      category: null,
+      version: n?.version ?? null,
+      port: null,
+      path: null,
+      description: n?.description ?? null,
+      developer: null,
+      website: n?.website ?? null,
+      repo: n?.repository ?? null,
+      support: null,
+      icon: n?.icon ?? null,
+      gallery: [],
+      releaseNotes: null,
+      dependencies: [],
+      implements: [],
+      defaultUsername: null,
+      defaultPassword: null,
+      deterministicPassword: false,
+      installSize: null,
+      disabled: false,
+    },
+  };
+}
+
 function composeFileIn(dir: string): string | null {
   for (const name of COMPOSE_FILES) {
     const file = path.join(dir, name);
@@ -500,8 +574,26 @@ function canCopy(dir: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Records: Din's of each server, in servers.json
+// Records: Din's of each server, in its server.json
 // ---------------------------------------------------------------------------
+
+/** A NIP-82 release a server was installed or updated from, and the app as it said it was. */
+interface NostrRecord {
+  pubkey: string;
+  identifier: string;
+  name: string;
+  summary: string | null;
+  description: string | null;
+  icon: string | null;
+  website: string | null;
+  repository: string | null;
+  version: string;
+  release: string;
+  publishedAt: number;
+  /** The compose file's sha256, as its asset says. */
+  sha256: string;
+  detached?: boolean;
+}
 
 interface SourceRecord {
   /** The store's URL. */
@@ -519,31 +611,40 @@ interface SourceRecord {
 interface ServerRecord {
   /** The user's name for it, where it isn't the app's. */
   name?: string;
+  /** The store's app it's a copy of. */
   source?: SourceRecord;
-  /** Its port on this computer, where it isn't the app's own. */
+  /** The release on Nostr it's from. */
+  nostr?: NostrRecord;
+  /** An Umbrel app's port on this computer, where it isn't the app's own. */
   port?: number;
+  /** A compose file's ports on this computer, by portKey(). */
+  ports?: Record<string, number>;
+  /** What the user set a compose file's variables to. */
+  settings?: Record<string, string>;
   /** The hash of the risks the user allowed. */
   approved?: string;
 }
 
-function readRecords(): Record<string, ServerRecord> {
+const recordFile = (id: string) => path.join(serverHome(id), RECORD_FILE);
+
+function record(id: string): ServerRecord {
   try {
-    const raw = JSON.parse(fs.readFileSync(RECORDS_FILE, 'utf8')) as unknown;
-    return raw && typeof raw === 'object' ? (raw as Record<string, ServerRecord>) : {};
+    const raw = JSON.parse(fs.readFileSync(recordFile(id), 'utf8')) as unknown;
+    return raw && typeof raw === 'object' ? (raw as ServerRecord) : {};
   } catch {
     return {};
   }
 }
 
-function record(id: string): ServerRecord {
-  return readRecords()[id] ?? {};
+/** Every server's record, by id. */
+async function readRecords(): Promise<Record<string, ServerRecord>> {
+  return Object.fromEntries((await serverIds()).map((id) => [id, record(id)]));
 }
 
-async function keep(id: string, change: Partial<ServerRecord> | null): Promise<void> {
-  const all = readRecords();
-  if (change === null) delete all[id];
-  else all[id] = { ...all[id], ...change };
-  await writeFileAtomic(RECORDS_FILE, `${JSON.stringify(all, null, 2)}\n`, 0o600);
+async function keep(id: string, change: Partial<ServerRecord>): Promise<void> {
+  const next: ServerRecord = { ...record(id), ...change };
+  for (const key of Object.keys(next) as (keyof ServerRecord)[]) if (next[key] === undefined) delete next[key];
+  await writeFileAtomic(recordFile(id), `${JSON.stringify(next, null, 2)}\n`, 0o600);
 }
 
 // ---------------------------------------------------------------------------
@@ -808,10 +909,10 @@ async function catalog(raw: unknown): Promise<ServersCatalog> {
   if (refresh) await refreshStores(true);
   else if (storeUrls().some((url) => !fs.existsSync(path.join(storeDir(url), '.git')) && !storeErrors.has(url))) await refreshStores(false);
   else refreshInBackground();
-  const records = readRecords();
+  const records = await readRecords();
   const installedBy = new Map<string, string[]>();
   for (const [id, r] of Object.entries(records)) {
-    if (!r.source || !fs.existsSync(path.join(APP_DATA, id))) continue;
+    if (!r.source) continue;
     const key = `${r.source.store}\u0000${r.source.app}`;
     installedBy.set(key, [...(installedBy.get(key) ?? []), id]);
   }
@@ -890,9 +991,14 @@ async function removeStore(raw: unknown): Promise<StoreInfo[]> {
 // Servers on disk
 // ---------------------------------------------------------------------------
 
-/** Its folder as Din reaches it: app-data/<id>, a link for a folder of the user's. */
+/** Its own folder, Din's: its record, volumes and secrets, and its app. */
+function serverHome(id: string): string {
+  return path.join(ROOT, id);
+}
+
+/** Its app's folder as Din reaches it: <id>/app, a link for a folder of the user's. */
 function serverPath(id: string): string {
-  return path.join(APP_DATA, id);
+  return path.join(serverHome(id), 'app');
 }
 
 /** Its folder where it really is. */
@@ -914,22 +1020,43 @@ function isLocal(id: string): boolean {
 
 function checkId(raw: unknown): string {
   if (typeof raw !== 'string' || !ID.test(raw)) throw new Error('Not a server');
-  if (!fs.existsSync(path.join(serverPath(raw), MANIFEST))) throw new Error(`There’s no server called “${raw}”.`);
+  if (!fs.existsSync(recordFile(raw))) throw new Error(`There’s no server called “${raw}”.`);
   return raw;
 }
 
 async function serverIds(): Promise<string[]> {
-  const entries = await fsp.readdir(APP_DATA, { withFileTypes: true }).catch(() => []);
+  const entries = await fsp.readdir(ROOT, { withFileTypes: true }).catch(() => []);
   return entries
-    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && ID.test(e.name) && fs.existsSync(path.join(APP_DATA, e.name, MANIFEST)))
+    .filter((e) => e.isDirectory() && ID.test(e.name) && fs.existsSync(path.join(ROOT, e.name, RECORD_FILE)))
     .map((e) => e.name)
     .sort((a, b) => a.localeCompare(b));
+}
+
+/** Make a new server's folder and its record. */
+async function makeServer(id: string, rec: ServerRecord): Promise<void> {
+  await fsp.mkdir(serverHome(id), { recursive: true });
+  await keep(id, rec);
+}
+
+/** What a server's app is: an Umbrel app, or a plain compose file. */
+type Format = 'umbrel' | 'compose';
+
+function formatOf(id: string): Format {
+  return fs.existsSync(path.join(serverPath(id), MANIFEST)) ? 'umbrel' : 'compose';
+}
+
+/** Keep Umbrel's app-data/<id> pointing at an Umbrel server's folder, for its scripts' `app ls-installed`. */
+async function linkUmbrelAppData(id: string): Promise<void> {
+  const link = path.join(UMBREL_APP_DATA, id);
+  await fsp.mkdir(UMBREL_APP_DATA, { recursive: true });
+  await fsp.rm(link, { force: true });
+  if (formatOf(id) === 'umbrel') await fsp.symlink(serverPath(id), link);
 }
 
 /** A free id for a new server: the app's, or the app's with -2, -3…. */
 async function freeId(base: string): Promise<string> {
   const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+/, '').slice(0, 56) || 'server';
-  const taken = (id: string) => fs.existsSync(serverPath(id)) || fs.existsSync(path.join(UNIT_DIR, unitName(id)));
+  const taken = (id: string) => fs.existsSync(serverHome(id)) || fs.existsSync(path.join(UNIT_DIR, unitName(id)));
   if (!taken(clean)) return clean;
   for (let n = 2; n < 100; n++) if (!taken(`${clean}-${n}`)) return `${clean}-${n}`;
   throw new Error('There are too many of it already.');
@@ -1067,14 +1194,14 @@ async function baseEnv(id: string, manifest: Manifest): Promise<Record<string, s
     APP_HIDDEN_SERVICE: 'not-enabled.onion',
     APP_SEED: derive(s, `app-${id}-seed`),
     APP_PASSWORD: derive(s, `app-${id}-seed-APP_PASSWORD`),
-    UMBREL_ROOT: ROOT,
+    UMBREL_ROOT,
     DEVICE_HOSTNAME: os.hostname(),
     DEVICE_DOMAIN_NAME: domain,
     NETWORK_IP,
     GATEWAY_IP,
     TOR_PROXY_IP,
     TOR_PROXY_PORT,
-    TOR_DATA_DIR: path.join(ROOT, 'tor', 'data'),
+    TOR_DATA_DIR: path.join(UMBREL_ROOT, 'tor', 'data'),
     REMOTE_TOR_ACCESS: 'false',
     BITCOIN_NETWORK: 'mainnet',
   };
@@ -1359,6 +1486,153 @@ function services(project: Json | null): [string, Json][] {
   return s && typeof s === 'object' ? Object.entries(s as Record<string, Json>) : [];
 }
 
+// ---------------------------------------------------------------------------
+// A plain compose file as it's run (server-compose.mts)
+// ---------------------------------------------------------------------------
+
+/** A compose file's text and what it reads as YAML, cached until it changes. */
+const composeTexts = new Map<string, { key: string; text: string; doc: Json | null }>();
+
+async function composeSource(id: string): Promise<{ file: string; text: string; doc: Json | null }> {
+  const file = composeFileIn(serverPath(id));
+  if (!file) throw new Error('It has no compose file.');
+  const key = statKey(file);
+  const cached = composeTexts.get(file);
+  if (cached && cached.key === key) return { file, text: cached.text, doc: cached.doc };
+  const text = await fsp.readFile(file, 'utf8');
+  let doc: Json | null;
+  try {
+    const parsed = (await yaml()).parse(text) as unknown;
+    doc = parsed && typeof parsed === 'object' ? (parsed as Json) : null;
+  } catch {
+    doc = null;
+  }
+  composeTexts.set(file, { key, text, doc });
+  return { file, text, doc };
+}
+
+/** Its variables, as the file reads them and with what they're set to now (secrets never shown). */
+async function settingsOf(id: string): Promise<ServerSetting[]> {
+  if (formatOf(id) !== 'compose') return [];
+  const { text, doc } = await composeSource(id).catch(() => ({ text: '', doc: null }));
+  const set = record(id).settings ?? {};
+  return composeVariables(text, doc)
+    .filter((v) => !v.secret)
+    .map((v) => ({ name: v.name, label: v.label, required: v.required, fallback: v.fallback, value: set[v.name] ?? null }));
+}
+
+/** A secret Din keeps for a server, made the first time it's asked for. */
+async function secretValue(id: string, name: string): Promise<string> {
+  const dir = path.join(serverHome(id), 'secrets');
+  const file = path.join(dir, name);
+  const known = await fsp.readFile(file, 'utf8').catch(() => null);
+  if (known) return known.trim();
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fsp.writeFile(file, randomBytes(24).toString('base64url'), { mode: 0o600, flag: 'wx' }).catch(() => {});
+  return (await fsp.readFile(file, 'utf8')).trim();
+}
+
+/** The settings it still needs before it can run. */
+function missingSettings(settings: ServerSetting[]): ServerSetting[] {
+  return settings.filter((s) => s.required && !s.value);
+}
+
+/** A placeholder for a setting not made yet, so what the file asks for can be read before it is. */
+const UNSET = 'din-unset';
+
+/** Its environment: the settings the user made, and the secrets Din keeps for it. */
+async function composeServerEnv(id: string): Promise<Record<string, string>> {
+  const { text, doc } = await composeSource(id);
+  const set = record(id).settings ?? {};
+  const env: Record<string, string> = {};
+  for (const v of composeVariables(text, doc)) {
+    if (v.secret) env[v.name] = await secretValue(id, v.name);
+    else if (set[v.name] !== undefined) env[v.name] = set[v.name];
+    else if (v.required) env[v.name] = UNSET;
+  }
+  return env;
+}
+
+/** The ports a compose server publishes, each with its place on this computer (null before it's been run). */
+async function composePorts(id: string): Promise<{ port: ComposePort; host: number | null }[]> {
+  const { doc } = await composeSource(id).catch(() => ({ doc: null }));
+  const services = doc?.services && typeof doc.services === 'object' ? (doc.services as Record<string, Json | null>) : {};
+  const env = { ...(record(id).settings ?? {}) };
+  const kept = record(id).ports ?? {};
+  const out: { port: ComposePort; host: number | null }[] = [];
+  for (const [name, s] of Object.entries(services)) {
+    for (const entry of Array.isArray(s?.ports) ? s.ports : []) {
+      const p = readPort(name, entry, (t) => interpolate(t, env));
+      if (p) out.push({ port: p, host: kept[portKey(p)] ?? null });
+    }
+  }
+  return out;
+}
+
+/** Where its web page is on this computer, or null. */
+async function composeWebPort(id: string): Promise<number | null> {
+  const ports = await composePorts(id);
+  const web = webPort(ports.map((p) => p.port));
+  return web ? (ports.find((p) => p.port === web)?.host ?? null) : null;
+}
+
+/**
+ * Write a compose server's file as it's run: its ports on 127.0.0.1 at the
+ * places Din keeps for them (picked now, the file's own where it's free),
+ * its named volumes folders of its own, its images with their registry, and
+ * its containers seeing the user as uid 1000, as an Umbrel app's do.
+ */
+async function writePlainCompose(id: string, env: Record<string, string>): Promise<void> {
+  const { file, text } = await composeSource(id);
+  const YAML = await yaml();
+  const doc = YAML.parse(text) as Json;
+  if (!doc || typeof doc !== 'object' || !doc.services || typeof doc.services !== 'object') throw new Error('Its compose file has no services.');
+  if (record(id).nostr) {
+    const why = unpinned(doc);
+    if (why) throw new Error(why);
+  }
+  delete doc.version;
+  delete doc.name;
+  const services = doc.services as Record<string, Json>;
+  const kept = { ...(record(id).ports ?? {}) };
+  let picked = false;
+  for (const [name, s] of Object.entries(services)) {
+    if (!s || typeof s !== 'object') continue;
+    if (typeof s.image === 'string') s.image = qualifiedImage(s.image);
+    if (s.userns_mode === undefined && typeof s.network_mode !== 'string') {
+      const imageDefault = s.user === undefined && typeof s.image === 'string' ? await imageUser(s.image) : null;
+      if (s.user !== undefined || imageDefault !== null) {
+        s.userns_mode = 'keep-id:uid=1000,gid=1000';
+        if (s.user === undefined) s.user = imageDefault || '0:0';
+      }
+    }
+    if (Array.isArray(s.ports)) {
+      const ports: unknown[] = [];
+      for (const entry of s.ports) {
+        const p = readPort(name, entry, (t) => interpolate(t, env));
+        if (!p) {
+          ports.push(localPort(entry, env));
+          continue;
+        }
+        const key = portKey(p);
+        if (!kept[key]) {
+          const wanted = p.published ?? p.target;
+          kept[key] = (await choosePort(wanted >= 1024 ? wanted : PICK_FROM, id, Object.values(kept))) ?? PICK_FROM;
+          picked = true;
+        }
+        ports.push(publishedPort(p, kept[key]));
+      }
+      s.ports = ports;
+    }
+    if (typeof s.network_mode !== 'string') s.sysctls = { ...DOCKER_SYSCTLS, ...sysctlMap(s.sysctls) };
+  }
+  if (picked) await keep(id, { ports: kept });
+  for (const volume of bindVolumes(doc, (name) => path.join(serverHome(id), 'volumes', name))) {
+    await fsp.mkdir(path.join(serverHome(id), 'volumes', volume), { recursive: true });
+  }
+  await writeIfChanged(composePath(id), `# Written by Din (electron/servers.mts) from ${file} each time it starts.\n${YAML.stringify(doc, { lineWidth: 0 })}`);
+}
+
 /** What a server is prepared from: its manifest, environment, templates, compose file. */
 interface Prepared {
   manifest: Manifest;
@@ -1370,11 +1644,18 @@ interface Prepared {
 /** Everything it runs from, written again: its environment, templates and compose file, read back as compose reads it. */
 async function prepare(id: string): Promise<Prepared> {
   const dir = serverDir(id);
-  const { manifest, error } = await readManifest(dir);
+  const { manifest, error, format } = await serverManifest(id);
   if (!manifest) throw new Error(error ?? 'It has no umbrel-app.yml.');
-  const env = await serverEnv(id, manifest);
-  await renderTemplates(dir, env);
-  const proxied = await writeCompose(id, manifest, env);
+  let env: Record<string, string>;
+  let proxied: Proxied | null = null;
+  if (format === 'compose') {
+    env = await composeServerEnv(id);
+    await writePlainCompose(id, env);
+  } else {
+    env = await serverEnv(id, manifest);
+    await renderTemplates(dir, env);
+    proxied = await writeCompose(id, manifest, env);
+  }
   await writeIfChanged(envPath(id), envFileText(env), 0o600);
   const { project, error: composeError } = await resolve(id, env);
   if (composeError) throw new Error(composeError);
@@ -1415,9 +1696,10 @@ function realOrSame(p: string): string {
 
 function risks(id: string, project: Json | null): string[] {
   if (!project) return [];
-  const dir = serverDir(id);
+  const own = [serverDir(id), serverHome(id)];
   const found: string[] = [];
   const outside = (what: string, p: string) => found.push(`${what} uses ${realOrSame(p)}, outside its folder`);
+  const dir = { within: (p: string) => own.some((d) => within(d, p)) };
   for (const [name, s] of services(project)) {
     const it = `“${name}”`;
     if (s.privileged === true) found.push(`${it} runs privileged, with every capability and device`);
@@ -1442,22 +1724,22 @@ function risks(id: string, project: Json | null): string[] {
       if (/unconfined|label[=:]disable|systempaths=unconfined/.test(opt)) found.push(`${it} turns off a protection (${opt})`);
     }
     for (const v of Array.isArray(s.volumes) ? (s.volumes as Json[]) : []) {
-      if (v.type === 'bind' && typeof v.source === 'string' && !within(dir, v.source)) outside(it, v.source);
+      if (v.type === 'bind' && typeof v.source === 'string' && !dir.within(v.source)) outside(it, v.source);
     }
     const build = s.build as Json | undefined;
-    if (build && typeof build.context === 'string' && !isRemote(build.context) && !within(dir, build.context)) outside(`${it}’s build`, build.context);
+    if (build && typeof build.context === 'string' && !isRemote(build.context) && !dir.within(build.context)) outside(`${it}’s build`, build.context);
     for (const e of Array.isArray(s.env_file) ? s.env_file : []) {
       const p = typeof e === 'string' ? e : String((e as Json).path ?? '');
-      if (p && !within(dir, p)) outside(`${it}’s environment`, p);
+      if (p && !dir.within(p)) outside(`${it}’s environment`, p);
     }
   }
   for (const [name, v] of Object.entries((project.volumes as Record<string, Json> | undefined) ?? {})) {
     const opts = (v?.driver_opts ?? {}) as Json;
-    if (typeof opts.device === 'string' && !within(dir, opts.device)) outside(`The volume “${name}”`, opts.device);
+    if (typeof opts.device === 'string' && !dir.within(opts.device)) outside(`The volume “${name}”`, opts.device);
   }
   for (const key of ['secrets', 'configs'] as const) {
     for (const [name, v] of Object.entries((project[key] as Record<string, Json> | undefined) ?? {})) {
-      if (typeof v?.file === 'string' && !within(dir, v.file)) outside(`The ${key === 'secrets' ? 'secret' : 'config'} “${name}”`, v.file);
+      if (typeof v?.file === 'string' && !dir.within(v.file)) outside(`The ${key === 'secrets' ? 'secret' : 'config'} “${name}”`, v.file);
     }
   }
   return found;
@@ -1478,15 +1760,15 @@ function isApproved(id: string, list: string[]): boolean {
  */
 async function ensureUserFolders(): Promise<void> {
   const links: [string, string][] = [
-    [path.join(ROOT, 'data', 'storage', 'downloads'), path.join(HOME, 'Downloads')],
-    [path.join(ROOT, 'home'), HOME],
+    [path.join(UMBREL_ROOT, 'data', 'storage', 'downloads'), path.join(HOME, 'Downloads')],
+    [path.join(UMBREL_ROOT, 'home'), HOME],
   ];
   for (const [link, target] of links) {
     if (fs.existsSync(link) || fs.lstatSync(link, { throwIfNoEntry: false })) continue;
     await fsp.mkdir(path.dirname(link), { recursive: true });
     await fsp.symlink(target, link).catch(() => {});
   }
-  await fsp.mkdir(path.join(ROOT, 'tor', 'data'), { recursive: true });
+  await fsp.mkdir(path.join(UMBREL_ROOT, 'tor', 'data'), { recursive: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1506,6 +1788,9 @@ async function takenPorts(except: string | null): Promise<Set<number>> {
   const taken = new Set<number>();
   for (const id of await serverIds()) {
     if (id === except) continue;
+    const rec = record(id);
+    for (const port of Object.values(rec.ports ?? {})) taken.add(port);
+    if (formatOf(id) !== 'umbrel') continue;
     const { manifest } = await readManifest(serverPath(id));
     const port = manifest ? hostPort(id, manifest) : null;
     if (port) taken.add(port);
@@ -1514,9 +1799,10 @@ async function takenPorts(except: string | null): Promise<Set<number>> {
 }
 
 /** The app's own port when it's free, or one Din picks. */
-async function choosePort(wanted: number | null, except: string | null): Promise<number | null> {
+async function choosePort(wanted: number | null, except: string | null, alsoTaken: number[] = []): Promise<number | null> {
   if (!wanted) return null;
   const taken = await takenPorts(except);
+  for (const port of alsoTaken) taken.add(port);
   if (!taken.has(wanted) && !(await portInUse(wanted))) return wanted;
   for (let port = PICK_FROM; port <= PICK_TO; port++) {
     if (!taken.has(port) && !(await portInUse(port))) return port;
@@ -1647,7 +1933,7 @@ async function writeUnit(id: string, t: { podman: string; compose: string; bash:
   const hookLine = (key: string, hook: Hook) =>
     hooks.includes(hook) ? [`${key}=-${[process.execPath, HOOK_RUNNER, 'hook', STATE_DIR, id, hook].map(unitValue).join(' ')}`] : [];
   const after = deps.map(unitName).join(' ');
-  const name = record(id).name ?? (await readManifest(dir)).manifest?.name ?? id;
+  const name = record(id).name ?? (await serverManifest(id)).manifest?.name ?? id;
   const text = [
     '[Unit]',
     `Description=Din server: ${name.replace(/%/g, '%%').replace(/\n/g, ' ')}`,
@@ -1831,7 +2117,41 @@ function localIcon(dir: string, manifest: Manifest): string | null {
   return icon;
 }
 
+/** A file's sha256, cached until it changes. */
+function fileHash(file: string): string | null {
+  const key = statKey(file);
+  const cached = hashCache.get(file);
+  if (cached && cached.key === key) return cached.hash;
+  try {
+    const hash = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    hashCache.set(file, { key, hash });
+    return hash;
+  } catch {
+    return null;
+  }
+}
+
 async function sourceInfo(id: string, rec: ServerRecord, dir: string): Promise<{ source: ServerSource | null; art: { icon: string | null; gallery: string[] } | null }> {
+  const n = rec.nostr;
+  if (n) {
+    // Whether there's a newer release is the Servers app's to say: it reads relays, main doesn't.
+    return {
+      source: {
+        kind: 'nostr',
+        store: `32267:${n.pubkey}:${n.identifier}`,
+        storeId: null,
+        storeName: 'Nostr',
+        app: n.identifier,
+        version: n.version,
+        latest: null,
+        updateAvailable: false,
+        detached: !!n.detached,
+        modified: fileHash(path.join(dir, NOSTR_COMPOSE_FILE)) !== n.sha256,
+        nostr: { pubkey: n.pubkey, identifier: n.identifier, release: n.release, publishedAt: n.publishedAt, sha256: n.sha256 },
+      },
+      art: n.icon ? { icon: httpsUrl(n.icon), gallery: [] } : null,
+    };
+  }
   const src = rec.source;
   if (!src) return { source: null, art: null };
   const store = await loadStore(src.store);
@@ -1840,6 +2160,7 @@ async function sourceInfo(id: string, rec: ServerRecord, dir: string): Promise<{
   const own = (await readManifest(dir)).manifest;
   return {
     source: {
+      kind: 'store',
       store: src.store,
       storeId: store?.id || null,
       storeName: store?.name || knownStore(src.store)?.name || src.store,
@@ -1857,13 +2178,14 @@ async function sourceInfo(id: string, rec: ServerRecord, dir: string): Promise<{
 async function infoFor(id: string, unit: UnitState | undefined, list: ServerContainer[]): Promise<ServerInfo> {
   const dir = serverDir(id);
   const rec = record(id);
-  const { manifest, error: manifestError } = await readManifest(serverPath(id));
+  const { manifest, error: manifestError, format } = await serverManifest(id);
   const m = manifest ?? ({ id, name: id, gallery: [], dependencies: [], implements: [] } as unknown as Manifest);
   const { state, containersStopped } = stateOf(unit, list);
   let error: string | null = manifestError ?? lastErrors.get(id) ?? null;
   if (!error && state === 'failed') error = containersStopped ? 'Its containers stopped.' : await unitError(id);
   const { source, art } = await sourceInfo(id, rec, dir);
-  const port = manifest ? hostPort(id, manifest) : null;
+  const port = format === 'compose' ? await composeWebPort(id) : manifest ? hostPort(id, manifest) : null;
+  const settings = await settingsOf(id);
   const running = state === 'running' || state === 'degraded';
   const web = port && running ? await answersHttp(port) : null;
   const found = lastRisks.get(id) ?? [];
@@ -1892,6 +2214,8 @@ async function infoFor(id: string, unit: UnitState | undefined, list: ServerCont
     web,
     credentials: m.defaultUsername || password ? { username: m.defaultUsername, password: password ?? null } : null,
     dependencies: m.dependencies,
+    format,
+    settings,
     autostart: unit?.enabled ?? false,
     risks: found,
     approved: isApproved(id, found),
@@ -1969,6 +2293,8 @@ async function prepareRunnable(id: string): Promise<Prepared & { deps: string[] 
   const prepared = await prepare(id);
   const found = risks(id, prepared.project);
   lastRisks.set(id, found);
+  const missing = missingSettings(await settingsOf(id));
+  if (missing.length) throw new Error(`It needs settings first: ${missing.map((s) => s.label).join(', ')}.`);
   if (!isApproved(id, found)) throw new Error(`It needs your approval first: ${found.join('; ')}.`);
   return { ...prepared, deps: await dependencyOrder(id, prepared.manifest) };
 }
@@ -2034,8 +2360,148 @@ async function pullAndStart(id: string, prepared: Prepared & { deps: string[] },
   await systemctl('start', unitName(id));
 }
 
+/**
+ * Bring a new server up, in the background, unless it needs settings or
+ * approving first: then it waits, stopped, saying so. `after` runs once it's up.
+ */
+async function startNew(id: string, autostart: boolean | undefined, failure: string, after?: (prepared: Prepared) => Promise<void>): Promise<ServerInfo> {
+  let prepared: Prepared;
+  try {
+    prepared = await prepare(id);
+  } catch (error) {
+    lastErrors.set(id, error instanceof Error ? error.message : String(error));
+    changed();
+    return info(id);
+  }
+  const found = risks(id, prepared.project);
+  lastRisks.set(id, found);
+  if (!isApproved(id, found) || missingSettings(await settingsOf(id)).length) {
+    changed();
+    return info(id);
+  }
+  const deps = await dependencyOrder(id, prepared.manifest);
+  inBackground(
+    id,
+    'installing',
+    async () => {
+      await pullAndStart(id, { ...prepared, deps }, autostart);
+      await after?.(prepared);
+    },
+    failure,
+  );
+  return info(id);
+}
+
+/** Settings as the user gave them, kept to the variables the file reads (secrets aren't the user's to set). */
+function cleanSettings(raw: unknown, variables: ComposeVariable[], before: Record<string, string> = {}): Record<string, string> {
+  if (raw === undefined) return before;
+  if (!raw || typeof raw !== 'object') throw new Error('Settings are names and values.');
+  const known = new Map(variables.filter((v) => !v.secret).map((v) => [v.name, v]));
+  const out = { ...before };
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!known.has(name)) throw new Error(`It has no setting called ${name}.`);
+    if (value === null || value === '') {
+      delete out[name];
+      continue;
+    }
+    if (typeof value !== 'string' || value.length > 4096 || /[\0\r\n]/.test(value)) throw new Error(`${known.get(name)!.label} is one line of text.`);
+    out[name] = value;
+  }
+  return out;
+}
+
+/** A release from the Servers app, checked: what it says is only ever shown, and its file is checked against `sha256`. */
+function checkRelease(raw: unknown): NostrServerRelease {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as NostrServerRelease;
+  const hex = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+  const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+  if (!hex(r.pubkey) || !hex(r.release?.id) || !hex(r.asset?.sha256)) throw new Error('That isn’t a release of a server app.');
+  const identifier = text(r.identifier, 256);
+  if (!identifier) throw new Error('That release names no app.');
+  const urls = (Array.isArray(r.asset.urls) ? r.asset.urls : []).map(httpsUrl).filter((u): u is string => !!u).slice(0, 10);
+  if (!urls.length) throw new Error('That release says nowhere its file can be fetched from over https.');
+  const createdAt = Number(r.release.createdAt);
+  return {
+    pubkey: r.pubkey,
+    identifier,
+    name: text(r.name, 128) ?? identifier,
+    summary: text(r.summary, 512),
+    description: text(r.description, 20_000),
+    icon: httpsUrl(r.icon),
+    website: httpsUrl(r.website),
+    repository: text(r.repository, 512),
+    release: { id: r.release.id, version: text(r.release.version, 64) ?? String(createdAt), createdAt: Number.isSafeInteger(createdAt) ? createdAt : 0 },
+    asset: { id: hex(r.asset.id) ? r.asset.id : r.release.id, sha256: r.asset.sha256, size: Number(r.asset.size) || 0, urls },
+  };
+}
+
+function nostrRecord(r: NostrServerRelease): NostrRecord {
+  return {
+    pubkey: r.pubkey,
+    identifier: r.identifier,
+    name: r.name,
+    summary: r.summary,
+    description: r.description,
+    icon: r.icon,
+    website: r.website,
+    repository: r.repository,
+    version: r.release.version,
+    release: r.release.id,
+    publishedAt: r.release.createdAt,
+    sha256: r.asset.sha256,
+  };
+}
+
+/** A release's compose file, from the first of its URLs that gives the file its publisher signed the hash of. */
+async function fetchComposeFile(r: NostrServerRelease): Promise<{ text: string; doc: Json }> {
+  if (r.asset.size > MAX_COMPOSE_BYTES) throw new Error('Its compose file is too big to be one.');
+  const problems: string[] = [];
+  for (const url of r.asset.urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(60_000), redirect: 'follow' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (Number(res.headers.get('content-length') ?? 0) > MAX_COMPOSE_BYTES) throw new Error('it’s too big');
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length > MAX_COMPOSE_BYTES) throw new Error('it’s too big');
+      if (createHash('sha256').update(bytes).digest('hex') !== r.asset.sha256) throw new Error('it isn’t the file that was published (its hash differs)');
+      const text = bytes.toString('utf8');
+      const doc = (await yaml()).parse(text) as unknown;
+      if (!doc || typeof doc !== 'object') throw new Error('it isn’t a compose file');
+      const why = unpinned(doc as Json);
+      if (why) throw new Error(why);
+      return { text, doc: doc as Json };
+    } catch (error) {
+      problems.push(`${new URL(url).host}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new Error(`Its compose file couldn’t be fetched. ${problems.join('; ')}`);
+}
+
+/** Install an app published on Nostr: its compose file fetched and checked, then brought up unless it needs settings or approving. */
+async function installNostr(req: InstallRequest): Promise<ServerInfo> {
+  const r = checkRelease(req.nostr);
+  await ready();
+  const { text, doc } = await fetchComposeFile(r);
+  const others = Object.entries(await readRecords()).filter(([, rec]) => rec.nostr?.pubkey === r.pubkey && rec.nostr.identifier === r.identifier);
+  if (others.length && !req.copy) throw new Error(`${r.name} is installed already.`);
+  if (others.length && !composeCopies(text)) throw new Error(`${r.name} can’t be installed twice on one computer.`);
+  const settings = cleanSettings(req.settings, composeVariables(text, doc));
+  const id = await freeId(r.identifier.split('.').filter(Boolean).pop() ?? r.identifier);
+  const name = typeof req.name === 'string' && req.name.trim() ? req.name.trim().slice(0, 64) : others.length ? `${r.name} ${others.length + 1}` : undefined;
+  try {
+    await makeServer(id, { name, nostr: nostrRecord(r), settings: Object.keys(settings).length ? settings : undefined });
+    await fsp.mkdir(serverPath(id), { recursive: true });
+    await fsp.writeFile(path.join(serverPath(id), NOSTR_COMPOSE_FILE), text, { mode: 0o644 });
+  } catch (error) {
+    await fsp.rm(serverHome(id), { recursive: true, force: true });
+    throw error;
+  }
+  return startNew(id, req.autostart, 'Installing it failed');
+}
+
 async function install(raw: unknown): Promise<ServerInfo> {
   const req = (raw && typeof raw === 'object' ? raw : {}) as InstallRequest;
+  if (req.nostr) return installNostr(req);
   if (typeof req.store !== 'string' || typeof req.app !== 'string') throw new Error('Which app, from which store?');
   await ready();
   if (!storeUrls().includes(req.store)) throw new Error('There’s no such store.');
@@ -2043,7 +2509,7 @@ async function install(raw: unknown): Promise<ServerInfo> {
   const app = store?.apps.get(req.app);
   if (!store || !app) throw new Error(`The store has no app “${req.app}”.`);
   if (hasScripts(app.dir) && !sandbox()) throw new Error(`${app.manifest.name} can’t be installed here. ${NO_SANDBOX}`);
-  const others = Object.entries(readRecords()).filter(([sid, r]) => r.source?.app === req.app && r.source.store === req.store && fs.existsSync(serverPath(sid)));
+  const others = Object.entries(await readRecords()).filter(([, r]) => r.source?.app === req.app && r.source?.store === req.store);
   if (others.length && !req.copy) throw new Error(`${app.manifest.name} is installed already.`);
   if (others.length && !canCopy(app.dir)) throw new Error(`${app.manifest.name} can’t be installed twice on one computer.`);
   for (const dep of app.manifest.dependencies) {
@@ -2055,9 +2521,11 @@ async function install(raw: unknown): Promise<ServerInfo> {
   const id = await freeId(app.manifest.id);
   const dir = serverPath(id);
   const files = await storeFiles(app.dir);
-  await fsp.mkdir(dir, { recursive: true });
   try {
+    await makeServer(id, {});
+    await fsp.mkdir(dir, { recursive: true });
     await copyStoreFiles(app.dir, dir, files);
+    await linkUmbrelAppData(id);
     const port = await choosePort(app.manifest.port, id);
     const name = typeof req.name === 'string' && req.name.trim() ? req.name.trim().slice(0, 64) : others.length ? `${app.manifest.name} ${others.length + 1}` : undefined;
     await keep(id, {
@@ -2066,38 +2534,15 @@ async function install(raw: unknown): Promise<ServerInfo> {
       source: { store: req.store, app: req.app, version: app.manifest.version, commit: store.commit, files, hash: filesHash(dir, files) },
     });
   } catch (error) {
-    await fsp.rm(dir, { recursive: true, force: true });
-    await keep(id, null);
+    await fsp.rm(path.join(UMBREL_APP_DATA, id), { force: true });
+    await fsp.rm(serverHome(id), { recursive: true, force: true });
     throw error;
   }
   await runHook(id, 'pre-install', await baseEnv(id, app.manifest));
-  let prepared: Prepared;
-  try {
-    prepared = await prepare(id);
-  } catch (error) {
-    lastErrors.set(id, error instanceof Error ? error.message : String(error));
-    changed();
-    return info(id);
-  }
-  const found = risks(id, prepared.project);
-  lastRisks.set(id, found);
-  if (!isApproved(id, found)) {
-    changed();
-    return info(id);
-  }
-  const deps = await dependencyOrder(id, prepared.manifest);
-  inBackground(
-    id,
-    'installing',
-    async () => {
-      await pullAndStart(id, { ...prepared, deps }, req.autostart);
-      await runHook(id, 'post-install', prepared.env);
-    },
-    'Installing it failed',
-  );
-  return info(id);
+  return startNew(id, req.autostart, 'Installing it failed', (prepared) => runHook(id, 'post-install', prepared.env));
 }
 
+/** Run a folder of the user's as a server, where it is: an Umbrel app, or a plain compose file. */
 async function addFolder(raw: unknown): Promise<ServerInfo> {
   const req = (raw && typeof raw === 'object' ? raw : {}) as AddFolderRequest;
   if (typeof req.path !== 'string' || !path.isAbsolute(req.path)) throw new Error('Which folder?');
@@ -2106,36 +2551,33 @@ async function addFolder(raw: unknown): Promise<ServerInfo> {
   if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error('That isn’t a folder.');
   if (within(ROOT, folder)) throw new Error('That folder is one of Din’s own.');
   if (folder === HOME || within(folder, HOME)) throw new Error('A server can’t be your home folder.');
-  const { manifest, error } = await readManifest(folder);
-  if (!fs.existsSync(path.join(folder, MANIFEST))) throw new Error(`That folder has no ${MANIFEST}: a server is an Umbrel app, with an ${MANIFEST} beside its docker-compose.yml.`);
-  if (!manifest) throw new Error(error ?? `Its ${MANIFEST} can’t be read.`);
-  if (!composeFileIn(folder)) throw new Error('That folder has no docker-compose.yml.');
-  if (hasScripts(folder) && !sandbox()) throw new Error(NO_SANDBOX);
+  if (!composeFileIn(folder)) throw new Error('That folder has no compose file (compose.yml or docker-compose.yml).');
+  const umbrel = fs.existsSync(path.join(folder, MANIFEST));
+  let base = path.basename(folder);
+  let appPort: number | null = null;
+  if (umbrel) {
+    const { manifest, error } = await readManifest(folder);
+    if (!manifest) throw new Error(error ?? `Its ${MANIFEST} can’t be read.`);
+    if (hasScripts(folder) && !sandbox()) throw new Error(NO_SANDBOX);
+    base = manifest.id;
+    appPort = manifest.port;
+  }
   for (const id of await serverIds()) if (serverDir(id) === folder) throw new Error('That folder is a server already.');
-  const id = await freeId(manifest.id);
-  await fsp.mkdir(APP_DATA, { recursive: true });
-  await fsp.symlink(folder, serverPath(id));
+  const id = await freeId(base);
   try {
-    const port = await choosePort(manifest.port, id);
+    await makeServer(id, {});
+    await fsp.symlink(folder, serverPath(id));
+    await linkUmbrelAppData(id);
+    const port = await choosePort(appPort, id);
     const name = typeof req.name === 'string' && req.name.trim() ? req.name.trim().slice(0, 64) : undefined;
-    await keep(id, { name, port: port && port !== manifest.port ? port : undefined });
+    await keep(id, { name, port: port && port !== appPort ? port : undefined });
   } catch (e) {
+    await fsp.rm(path.join(UMBREL_APP_DATA, id), { force: true });
     await fsp.unlink(serverPath(id)).catch(() => {});
+    await fsp.rm(serverHome(id), { recursive: true, force: true });
     throw e;
   }
-  try {
-    const prepared = await prepare(id);
-    const found = risks(id, prepared.project);
-    lastRisks.set(id, found);
-    if (isApproved(id, found)) {
-      const deps = await dependencyOrder(id, prepared.manifest);
-      inBackground(id, 'installing', () => pullAndStart(id, { ...prepared, deps }, req.autostart), 'Starting it failed');
-    }
-  } catch (e) {
-    lastErrors.set(id, e instanceof Error ? e.message : String(e));
-  }
-  changed();
-  return info(id);
+  return startNew(id, req.autostart, 'Starting it failed');
 }
 
 /**
@@ -2148,6 +2590,7 @@ async function update(id: string, raw: unknown): Promise<ServerInfo> {
   const opts = (raw && typeof raw === 'object' ? raw : {}) as ServerUpdateOptions;
   const t = await ready();
   if (busy.has(id)) throw new Error('Din is already doing something to it.');
+  if (opts.nostr) return updateNostr(id, opts.nostr, opts.replaceChanges === true);
   const rec = record(id);
   const dir = serverDir(id);
   const src = rec.source;
@@ -2205,10 +2648,48 @@ async function update(id: string, raw: unknown): Promise<ServerInfo> {
   return info(id);
 }
 
+/**
+ * Update a server from Nostr to a newer release of its app, by the same
+ * publisher: its compose file fetched and checked, the one it had kept beside
+ * its state, and it brought up again with its volumes, secrets and settings.
+ */
+async function updateNostr(id: string, raw: unknown, replaceChanges: boolean): Promise<ServerInfo> {
+  const rec = record(id);
+  const n = rec.nostr;
+  if (!n) throw new Error('It isn’t from Nostr.');
+  if (n.detached) throw new Error('It’s detached: it gets no more releases.');
+  const r = checkRelease(raw);
+  if (r.pubkey !== n.pubkey || r.identifier !== n.identifier) throw new Error('That’s another app’s release.');
+  if (r.asset.sha256 === n.sha256) throw new Error('It’s that release already.');
+  const file = path.join(serverPath(id), NOSTR_COMPOSE_FILE);
+  if (fileHash(file) !== n.sha256 && !replaceChanges) {
+    throw new Error('Its compose file was changed since it was installed. Update with replaceChanges to replace it with the release’s, or detach it to keep it.');
+  }
+  const { text } = await fetchComposeFile(r);
+  inBackground(
+    id,
+    'updating',
+    async () => {
+      await systemctl('stop', unitName(id)).catch(() => {});
+      const previous = path.join(stateDir(id), 'previous');
+      await fsp.rm(previous, { recursive: true, force: true });
+      await fsp.mkdir(previous, { recursive: true });
+      if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) await fsp.copyFile(file, path.join(previous, NOSTR_COMPOSE_FILE));
+      await writeFileAtomic(file, text);
+      await keep(id, { nostr: nostrRecord(r) });
+      const prepared = await prepareRunnable(id);
+      await pullAndStart(id, prepared);
+    },
+    'Updating it failed',
+  );
+  return info(id);
+}
+
 async function detach(id: string): Promise<ServerInfo> {
-  const src = record(id).source;
-  if (!src) throw new Error('It isn’t from a store.');
-  await keep(id, { source: { ...src, detached: true } });
+  const rec = record(id);
+  if (rec.nostr) await keep(id, { nostr: { ...rec.nostr, detached: true } });
+  else if (rec.source) await keep(id, { source: { ...rec.source, detached: true } });
+  else throw new Error('It isn’t from a store or Nostr.');
   changed();
   return info(id);
 }
@@ -2217,10 +2698,16 @@ async function configure(id: string, raw: unknown): Promise<ServerInfo> {
   if (!raw || typeof raw !== 'object') throw new Error('Nothing to change');
   const patch = raw as ServerPatch;
   if ('autostart' in patch && typeof patch.autostart !== 'boolean') throw new Error('Starting with the computer is on or off.');
+  if ('settings' in patch) {
+    if (formatOf(id) !== 'compose') throw new Error('It has no settings of its own: an Umbrel app is set up in its own pages.');
+    const { text, doc } = await composeSource(id);
+    const settings = cleanSettings(patch.settings, composeVariables(text, doc), record(id).settings ?? {});
+    await keep(id, { settings: Object.keys(settings).length ? settings : undefined });
+  }
   if ('name' in patch) {
     const name = typeof patch.name === 'string' ? patch.name.replace(/\s+/g, ' ').trim() : '';
     if (name.length > 64) throw new Error('A name is at most 64 characters.');
-    const own = (await readManifest(serverPath(id))).manifest?.name;
+    const own = (await serverManifest(id)).manifest?.name;
     await keep(id, { name: name && name !== own ? name : undefined });
   }
   if ('autostart' in patch) {
@@ -2309,7 +2796,7 @@ async function remove(id: string): Promise<void> {
   if (busy.has(id)) throw new Error('Din is already doing something to it.');
   for (const other of await serverIds()) {
     if (other === id) continue;
-    const { manifest } = await readManifest(serverPath(other));
+    const { manifest } = await serverManifest(other);
     if (!manifest?.dependencies.length) continue;
     const deps = await dependencyOrder(other, manifest).catch((): string[] => []);
     if (deps.includes(id)) throw new Error(`${record(other).name ?? manifest.name} depends on it: remove that first.`);
@@ -2335,11 +2822,14 @@ async function remove(id: string): Promise<void> {
     // What containers wrote as a user of their own (postgres's 999, say) is
     // a subordinate uid's here, which the user couldn't delete from the
     // Trash or change in their folder: it's theirs again.
-    await run(t.podman, ['unshare', 'chown', '-R', '0:0', serverDir(id)], { timeout: 10 * 60_000 }).catch(() => {});
+    for (const dir of [serverDir(id), serverHome(id)]) await run(t.podman, ['unshare', 'chown', '-R', '0:0', dir], { timeout: 10 * 60_000 }).catch(() => {});
+    await fsp.rm(path.join(UMBREL_APP_DATA, id), { force: true });
     if (local) await fsp.unlink(serverPath(id));
-    else await trash(serverPath(id));
+    // Its folder to the Trash, with what it kept; one with nothing but Din's record of it just goes.
+    const left = await fsp.readdir(serverHome(id)).catch((): string[] => []);
+    if (left.every((f) => f === RECORD_FILE)) await fsp.rm(serverHome(id), { recursive: true, force: true });
+    else await trash(serverHome(id));
     await fsp.rm(stateDir(id), { recursive: true, force: true });
-    await keep(id, null);
     resolved.delete(id);
     lastErrors.delete(id);
     lastRisks.delete(id);
@@ -2360,9 +2850,11 @@ async function refreshUnits(): Promise<void> {
   if (!ids.length) return;
   const t = await ready();
   for (const id of ids) {
-    const { manifest } = await readManifest(serverPath(id));
+    const { manifest } = await serverManifest(id);
     if (!manifest) continue;
     try {
+      // A server moved to where it is now runs from there: its environment and compose file written again first.
+      if (migrated) await prepare(id);
       await writeUnit(id, t, await dependencyOrder(id, manifest));
     } catch (error) {
       console.warn(`[servers] ${id}: its unit couldn’t be written again:`, error instanceof Error ? error.message : error);
@@ -2385,6 +2877,62 @@ async function primeRisks(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Servers kept as they were before each had a folder of its own
+// ---------------------------------------------------------------------------
+
+/** Whether servers were moved to where they are now since Din started: their units and compose files are written again. */
+let migrated = false;
+
+/**
+ * Until December 2026 the servers' folder was Umbrel's $UMBREL_ROOT: each
+ * server app-data/<id> (a link for a folder of the user's), Din's records of
+ * them all in servers.json, and the stores' clones in app-stores/. Each
+ * server's folder moves, by renaming it, to <id>/app with its record beside
+ * it (what its running containers bind follows it); Umbrel's seed, links
+ * and Tor folder to .umbrel/; the clones to the cache. A server whose new
+ * folder is taken stays behind in .app-data-moving/ and is said so.
+ */
+async function migrate(): Promise<void> {
+  const old = path.join(ROOT, 'app-data');
+  const moving = path.join(ROOT, '.app-data-moving');
+  if (!fs.existsSync(old) && !fs.existsSync(moving)) return;
+  if (fs.existsSync(old)) await fsp.rename(old, moving);
+  await fsp.mkdir(UMBREL_ROOT, { recursive: true });
+  for (const name of ['db', 'data', 'home', 'tor']) {
+    const from = path.join(ROOT, name);
+    const to = path.join(UMBREL_ROOT, name);
+    if (fs.lstatSync(from, { throwIfNoEntry: false }) && !fs.lstatSync(to, { throwIfNoEntry: false })) await fsp.rename(from, to);
+  }
+  const oldStores = path.join(ROOT, 'app-stores');
+  if (fs.existsSync(oldStores)) {
+    await fsp.mkdir(path.dirname(STORES_DIR), { recursive: true });
+    await fsp.rename(oldStores, STORES_DIR).catch(() => fsp.rm(oldStores, { recursive: true, force: true }));
+  }
+  const recordsFile = path.join(ROOT, 'servers.json');
+  let records: Record<string, ServerRecord>;
+  try {
+    records = JSON.parse(await fsp.readFile(recordsFile, 'utf8')) as Record<string, ServerRecord>;
+  } catch {
+    records = {};
+  }
+  for (const e of await fsp.readdir(moving, { withFileTypes: true })) {
+    const id = e.name;
+    if (!ID.test(id)) continue;
+    if (fs.lstatSync(serverHome(id), { throwIfNoEntry: false })) {
+      console.warn(`[servers] ${id} wasn’t moved: ${serverHome(id)} is taken. It’s in ${moving}.`);
+      continue;
+    }
+    await fsp.mkdir(serverHome(id));
+    await fsp.rename(path.join(moving, id), serverPath(id));
+    await writeFileAtomic(recordFile(id), `${JSON.stringify(records[id] ?? {}, null, 2)}\n`, 0o600);
+    await linkUmbrelAppData(id);
+    migrated = true;
+  }
+  if (!(await fsp.readdir(moving)).length) await fsp.rmdir(moving);
+  if (fs.existsSync(recordsFile)) await fsp.rename(recordsFile, path.join(UMBREL_ROOT, 'servers.json.before-move'));
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 
@@ -2395,13 +2943,15 @@ export function registerServersHandlers(options: {
   const { assertShellSender } = options;
   sendToShell = options.sendToShell;
 
+  const moved = migrate().catch((error: unknown) => console.warn('[servers] moving servers to folders of their own failed:', error instanceof Error ? error.message : error));
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
-    ipcMain.handle(`servers:${channel}`, (event, ...args: unknown[]) => {
+    ipcMain.handle(`servers:${channel}`, async (event, ...args: unknown[]) => {
       assertShellSender(event);
+      await moved;
       return fn(...args);
     });
 
-  setTimeout(() => void refreshUnits().catch(() => {}), 15_000);
+  setTimeout(() => void moved.then(refreshUnits).catch(() => {}), 15_000);
 
   let primed: Promise<void> | null = null;
   handle('status', () => status());

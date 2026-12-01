@@ -7,7 +7,7 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDin } from '@/sdk/react';
-import type { ServerInfo, ServersBridge, ServerState } from '@/lib/servers';
+import { needsSettings, type ServerInfo, type ServersBridge, type ServerState } from '@/lib/servers';
 
 const KEY = ['servers'] as const;
 
@@ -93,7 +93,7 @@ const DOT: Record<ServerState, string> = {
 
 export function stateDotClass(server: ServerInfo): string {
   if (server.busy) return 'bg-warning motion-safe:animate-pulse';
-  if (server.state === 'stopped' && needsApproval(server)) return 'bg-warning';
+  if (server.state === 'stopped' && (needsApproval(server) || needsSettings(server).length > 0)) return 'bg-warning';
   return DOT[server.state];
 }
 

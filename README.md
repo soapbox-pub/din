@@ -916,38 +916,84 @@ optional feature.
 
 The Servers app (`src/apps/servers/`, `din servers`) runs services that keep
 going on this computer, a photo library, a media server, a relay, a Bitcoin
-node, so a Din computer left on is a server too. Servers are
-[Umbrel](https://github.com/getumbrel/umbrel-apps) apps, run as umbrelOS
-runs them, so the apps in Umbrel's store and in other stores run here,
-and a server written here runs on an Umbrel. An app is a folder with
-`umbrel-app.yml` (its name, version, port, icon…) and `docker-compose.yml`,
-and what else it brings: `exports.sh`, `hooks/`, `*.template` files and
-`data/`.
+node, so a Din computer left on is a server too. A server is one of two
+things: a plain compose file, published on Nostr or in a folder of the
+user's, or an [Umbrel](https://github.com/getumbrel/umbrel-apps) app, run
+as umbrelOS runs them, so the apps in Umbrel's store and in other stores run
+here.
 
-App stores are git repositories in Umbrel's format, each added by its
-address, over https or `nostr://` through ngit's `git-remote-nostr`: a
-list, in order (the first with an app's id has it), that's Umbrel's
-(`getumbrel/umbrel-apps`) alone until the user changes it, and any of them,
-Umbrel's too, can be removed and added again. A store names itself in its
-`umbrel-app-store.yml`, with an id its apps' ids start with; Umbrel's has
-none, so Din knows its name and the gallery its icons and screenshots are
-in. They're shallow clones in `~/.local/share/din/servers/app-stores/`,
-checked again every 15 minutes while the app's catalog is looked at; the
-list is `~/.config/din/server-stores.json` (`{ "version": 2, "stores":
-[…] }`; one with no version named only the stores beside Umbrel's).
+**Server apps on Nostr** are NIP-82 software (`src/lib/serverApps.ts`, on
+`src/lib/nip82.ts`, which the App Store's Linux apps share): an app (kind
+32267) whose newest release on `main` (kind 30063, by the same key) names a
+compose file asset (kind 3063, `m application/vnd.docker.compose.file+yaml`,
+Docker's own type for a compose file, its sha256 in `x`, fetched over
+https, usually from Blossom). The app event carries the same `m` tag, so
+relays can be asked for server apps alone; a publisher who wants their app
+in Din adds it. The Servers app reads relays in its own process (the
+`nostr` permission, for the user's pubkey; their read relays and Din's
+catalog relay), as the App Store does: Discover lists the apps of Din's
+publishers, the user and the people they follow, and an `naddr1…` or an
+`npub1…` in its search finds anyone's. There are no stores: the publisher
+has the say, and a server installed from their release is offered each
+later one. Installing hands main the release; main fetches the file, checks
+it against the hash the publisher signed, and refuses one that builds
+anything or names an image other than by its digest
+(`image@sha256:…`), so the signed hash is everything it runs.
 
-`~/.local/share/din/servers/` is Umbrel's `$UMBREL_ROOT`, laid out as
-Umbrel lays it out. Installing an app copies its folder from its store's
-clone into `app-data/<id>/` (its `data/` folders made empty), where it runs;
-a folder of the user's own is linked there instead and runs where it is. An
-app can be installed more than once, each copy a server of its own (`<id>-2`,
-`-3`…), unless it takes fixed addresses or the host's network, has
-`exports.sh` (which other apps read by its id), or hooks that name its
-containers. `servers.json` there is Din's record of each: where it came from
-(store, app, version, commit, the files it brought and their hash), its
-name, its port, and what's been approved of it. `db/umbrel-seed/seed` is the
-secret each server's `APP_SEED` and `APP_PASSWORD` are derived from, as
-Umbrel derives them.
+Nothing in the file is Din's own: Din reads what the Compose Specification
+already says (`electron/server-compose.mts`). Every `${VAR}` it reads is a
+setting, one the user fills in (`${VAR:?Label}` must be set before it
+starts, its message its label; `${VAR:-default}` has a default), kept with
+the server and given to compose as its environment. A top-level secret made
+from `environment: VAR` is a value Din makes once, at random, and keeps in
+the server's `secrets/`. Each published port is on 127.0.0.1 at a port Din
+picks and keeps (the file's own `published` where it's free); the server's
+page is the port named `web`, else the first whose `app_protocol` is http,
+else the first TCP port. Each named volume is a folder of the server's,
+`volumes/<name>/`, a bind of the local driver, which Podman fills from the
+image the first time as it does a volume of its own. Inline
+`configs: content:` takes the place of templates. Apps that depend on one
+another aren't expressible yet; an app brings what it needs in its own file.
+
+An Umbrel app is a folder with `umbrel-app.yml` (its name, version, port,
+icon…) and `docker-compose.yml`, and what else it brings: `exports.sh`,
+`hooks/`, `*.template` files and `data/`. App stores are git repositories in
+Umbrel's format, each added by its address, over https or `nostr://`
+through ngit's `git-remote-nostr`: a list, in order (the first with an
+app's id has it), that's Umbrel's (`getumbrel/umbrel-apps`) alone until the
+user changes it, and any of them, Umbrel's too, can be removed and added
+again. A store names itself in its `umbrel-app-store.yml`, with an id its
+apps' ids start with; Umbrel's has none, so Din knows its name and the
+gallery its icons and screenshots are in. They're shallow clones in
+`~/.cache/din/servers/stores/`, checked again every 15 minutes while the
+app's catalog is looked at; the list is `~/.config/din/server-stores.json`
+(`{ "version": 2, "stores": […] }`; one with no version named only the
+stores beside Umbrel's).
+
+Each server is a folder of its own in `~/.local/share/din/servers/<id>/`:
+`server.json`, Din's record of it (where it came from: a store's app, with
+the files it brought and their hash, or a release on Nostr, with its file's
+hash; its name, ports, settings, and what's been approved of it); `app/`,
+the app (a store's app's files, an Umbrel app's `$APP_DATA_DIR` with its
+`data/`, or the published compose file), or a link to a folder of the
+user's, which runs where it is; and a compose file's `volumes/` and
+`secrets/`. Removing a server sends its folder to the Trash (a folder of the
+user's stays where it is). An app can be installed more than once, each
+copy a server of its own (`<id>-2`, `-3`…), unless it takes fixed
+addresses, the host's network or container names of its own, or, for an
+Umbrel app, has `exports.sh` (which other apps read by its id) or hooks
+that name its containers. `.umbrel/` is what Umbrel's apps find in
+`$UMBREL_ROOT`: `db/umbrel-seed/seed`, the secret each Umbrel server's
+`APP_SEED` and `APP_PASSWORD` are derived from as Umbrel derives them,
+`app-data/<id>` linking to each Umbrel server's `app/`, and the links to
+the user's Downloads and home. Servers kept the way they were before (all
+of `servers/` as `$UMBREL_ROOT`, `app-data/<id>` and one `servers.json`)
+are moved into folders of their own when Din starts.
+
+A server from Nostr updates to its publisher's newer release: its compose
+file is replaced (the one it had kept beside its state), and it's brought up
+again with its volumes, secrets and settings. One whose file was changed
+since asks first, and detaching it keeps it, with no more releases.
 
 A server installed from a store stays linked to it: when the store's version
 of the app differs, it has an update, which copies the store's files over it
@@ -956,7 +1002,7 @@ images and brings it up again around its `pre-update` and `post-update`
 hooks. One whose files changed since it was installed asks first; detaching
 it from its store keeps them, and it's updated only by hand from then on.
 
-Running one is what Umbrel does, written for Din (Umbrel's code is
+Running an Umbrel app is what Umbrel does, written for Din (Umbrel's code is
 noncommercially licensed, and none of it is here): its environment (the
 variables Umbrel gives every app, then its dependencies' and its own
 `exports.sh`, sourced by bash with `derive_entropy`), its templates filled

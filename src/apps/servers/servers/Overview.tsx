@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowUpRight, Copy, Eye, EyeOff, FolderOpen, Loader2, Play, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Copy, Eye, EyeOff, FolderOpen, Loader2, Play, RefreshCw, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import type { CatalogApp, ServerContainer, ServerInfo, ServerStats } from '@/lib/servers';
-import { cleanServersError, serverOrigin, serverStateLabel } from '@/lib/servers';
+import { cleanServersError, needsSettings, serverOrigin, serverStateLabel } from '@/lib/servers';
 import { cn } from '@/lib/utils';
 import { PillButton, SegmentedControl, ToolButton } from '@/shared/appChrome';
 import { toast } from '@/shared/toast';
@@ -34,15 +35,19 @@ export function Overview({
   working,
   onAction,
   onAutostart,
+  onSettings,
 }: {
   server: ServerInfo;
-  /** Its app in its store, for what's new in an update. */
+  /** Its app in its store, or its newest release on Nostr, for what's new in an update. */
   app: CatalogApp | null;
   working: boolean;
   onAction: (action: ServerAction) => void;
   onAutostart: (autostart: boolean) => void;
+  /** Keep its settings, and start it with them when `start`. */
+  onSettings: (settings: Record<string, string>, start: boolean) => Promise<void>;
 }) {
   const up = isUp(server);
+  const unset = needsSettings(server);
   const { data: stats } = useServerStats(server.id, up);
   const source = server.source;
 
@@ -73,7 +78,7 @@ export function Overview({
               Review and Allow…
             </PillButton>
           ) : (
-            <PillButton variant="primary" onClick={() => onAction('start')} disabled={working || !!server.busy}>
+            <PillButton variant="primary" onClick={() => onAction('start')} disabled={working || !!server.busy || unset.length > 0}>
               {working ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
               Start
             </PillButton>
@@ -87,6 +92,13 @@ export function Overview({
               <p className="font-medium">{server.state === 'failed' ? 'It couldn’t start' : 'Something went wrong'}</p>
               <p className="font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">{server.error}</p>
             </div>
+          </div>
+        )}
+
+        {!up && unset.length > 0 && (
+          <div className="flex gap-3 rounded-xl bg-warning/10 p-4 text-sm">
+            <SlidersHorizontal className="mt-0.5 size-4.5 shrink-0 text-warning" aria-hidden />
+            <p className="min-w-0 font-medium">It won’t start until it has {unset.map((s) => s.label).join(', ')}: fill {unset.length > 1 ? 'them' : 'it'} in under Settings.</p>
           </div>
         )}
 
@@ -112,7 +124,11 @@ export function Overview({
                 Version {source.latest} is available{source.version ? `; this is ${source.version}` : ''}
               </p>
               {app?.releaseNotes && <p className="line-clamp-6 whitespace-pre-line text-muted-foreground">{app.releaseNotes}</p>}
-              {source.modified && <p className="text-muted-foreground">Its files were changed since it was installed: updating replaces them with the store’s.</p>}
+              {source.modified && (
+                <p className="text-muted-foreground">
+                  {source.kind === 'nostr' ? 'Its compose file was changed since it was installed: updating replaces it with the release’s.' : 'Its files were changed since it was installed: updating replaces them with the store’s.'}
+                </p>
+              )}
             </div>
             <PillButton size="sm" variant="primary" onClick={() => onAction('update')} disabled={working || !!server.busy || needsApproval(server)}>
               Update
@@ -121,6 +137,10 @@ export function Overview({
         )}
 
         {server.credentials && <SignIn credentials={server.credentials} />}
+
+        {server.settings.length > 0 && (
+          <SettingsForm key={JSON.stringify(server.settings)} server={server} working={working || !!server.busy} onSave={onSettings} />
+        )}
 
         <Section title="Containers">
           <div className="divide-y divide-border/60 overflow-hidden rounded-xl bg-card clay">
@@ -162,7 +182,10 @@ export function Overview({
                 {serverOrigin(server)}
                 <span className="block truncate text-xs text-muted-foreground">
                   {source
-                    ? [`${source.app}${source.version ? ` ${source.version}` : ''}`, source.detached ? 'updated only by you' : source.latest === null ? 'no longer in the store' : 'updates from the store'].join(' · ')
+                    ? [
+                        `${source.app}${source.version ? ` ${source.version}` : ''}`,
+                        source.detached ? 'updated only by you' : source.kind === 'nostr' ? 'updates from its publisher' : source.latest === null ? 'no longer in the store' : 'updates from the store',
+                      ].join(' · ')
                     : server.local
                       ? 'Run where it is; only you change it'
                       : 'Only you change it'}
@@ -193,6 +216,58 @@ export function Overview({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A compose file's settings: each variable it reads (its label from
+ * `${VAR:?Label}`, its default from `${VAR:-default}`), saved to the server.
+ * One that needs a setting to start starts once it's saved; one that's
+ * running takes them when it's restarted.
+ */
+function SettingsForm({ server, working, onSave }: { server: ServerInfo; working: boolean; onSave: (settings: Record<string, string>, start: boolean) => Promise<void> }) {
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(server.settings.map((s) => [s.name, s.value ?? ''])));
+  const [saving, setSaving] = useState(false);
+  const blocked = server.settings.some((s) => s.required && !values[s.name]?.trim());
+  const dirty = server.settings.some((s) => (s.value ?? '') !== (values[s.name] ?? ''));
+  const startAfter = needsSettings(server).length > 0 && !isUp(server);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    void onSave(values, startAfter).finally(() => setSaving(false));
+  };
+  return (
+    <Section title="Settings">
+      <form onSubmit={submit} className="divide-y divide-border/60 rounded-xl bg-card clay">
+        {server.settings.map((s) => (
+          <label key={s.name} className="flex flex-col gap-2 px-4 py-3 @xl:flex-row @xl:items-center @xl:gap-4">
+            <span className="min-w-0 flex-1 text-sm">
+              {s.label}
+              {s.required && <span className="text-muted-foreground"> (required)</span>}
+              <span className="block truncate font-mono text-xs text-muted-foreground">{s.name}</span>
+            </span>
+            <Input
+              value={values[s.name] ?? ''}
+              onChange={(e) => setValues((v) => ({ ...v, [s.name]: e.target.value }))}
+              placeholder={s.fallback ?? (s.required ? 'Required' : 'Not set')}
+              aria-label={s.label}
+              aria-invalid={s.required && !values[s.name]?.trim() ? true : undefined}
+              spellCheck={false}
+              autoComplete="off"
+              disabled={working}
+              className="@xl:w-72"
+            />
+          </label>
+        ))}
+        <div className="flex items-center gap-3 px-4 py-3">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{isUp(server) ? 'It takes new settings when it’s restarted.' : 'Kept with the server, on this computer.'}</p>
+          <PillButton type="submit" size="sm" variant="primary" disabled={working || saving || blocked || (!dirty && !startAfter)}>
+            {saving && <Loader2 className="animate-spin" aria-hidden />}
+            {startAfter ? 'Save and Start' : 'Save'}
+          </PillButton>
+        </div>
+      </form>
+    </Section>
   );
 }
 

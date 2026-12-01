@@ -1,5 +1,8 @@
+import { appNaddr, parseAppNaddr, parsePubkey } from '@/lib/nip82';
+import { fetchServerApp, fetchServerApps, installedFrom, withRelease } from '@/lib/serverApps';
 import {
   getServersBridge,
+  needsSettings,
   serverOrigin,
   serverStateLabel,
   type CatalogApp,
@@ -8,15 +11,17 @@ import {
   type ServerStats,
   type StoreInfo,
 } from '@/lib/servers';
+import { catalogAuthors } from './looks';
 import { resolvePath } from './parse';
-import { CommandError, type Area, type Param } from './types';
+import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { call, command, need, pick } from './util';
 
 /**
- * `din servers`: Servers (electron/servers.mts), Umbrel apps run by rootless
- * Podman under the user's systemd, from app stores or folders of the user's
- * own, as the Servers app shows and changes them: the same bridge, the same
- * checks.
+ * `din servers`: Servers (electron/servers.mts), run by rootless Podman
+ * under the user's systemd: compose files published on Nostr (NIP-82 apps,
+ * src/lib/serverApps.ts, found as the Servers app finds them), Umbrel apps
+ * from app stores, or folders of the user's own, as the Servers app shows
+ * and changes them: the same bridge, the same checks.
  */
 
 const servers = () => need(getServersBridge(), 'Servers');
@@ -41,6 +46,43 @@ async function target(bridge: ServersBridge, query: string): Promise<ServerInfo>
   return pick(list, query, (s) => [s.id, s.name, s.app], 'server');
 }
 
+async function platformOf(bridge: ServersBridge): Promise<string> {
+  return (await call(bridge.status())).platform;
+}
+
+/** The newest release of a server's app on Nostr, or null (not from Nostr, detached, or not found on the relays). */
+async function latestRelease(ctx: CommandContext, bridge: ServersBridge, s: ServerInfo): Promise<CatalogApp | null> {
+  const n = s.source?.nostr;
+  if (!n || s.source?.detached) return null;
+  return fetchServerApp(n, await platformOf(bridge), (filters) => ctx.query(filters)).catch(() => null);
+}
+
+/** Servers as they stand with their apps' newest releases on Nostr. */
+async function withReleases(ctx: CommandContext, bridge: ServersBridge, list: ServerInfo[]): Promise<ServerInfo[]> {
+  return Promise.all(list.map(async (s) => (s.source?.kind === 'nostr' ? withRelease(s, await latestRelease(ctx, bridge, s)) : s)));
+}
+
+/** Every app Discover lists: the server apps on Nostr by Din's publishers, the user and who they follow, then the stores'. */
+async function allApps(ctx: CommandContext, bridge: ServersBridge, refresh = false): Promise<CatalogApp[]> {
+  const [{ apps }, fromNostr, servers] = await Promise.all([
+    call(bridge.catalog(refresh)),
+    catalogAuthors(ctx).then(async (authors) => fetchServerApps(authors, await platformOf(bridge), (filters) => ctx.query(filters))).catch((): CatalogApp[] => []),
+    call(bridge.list()),
+  ]);
+  return [...fromNostr.map((a) => ({ ...a, installed: installedFrom(a, servers) })), ...apps];
+}
+
+/** An app by its naddr1… (anyone's), or among Discover's by store-id/app-id, id or name. */
+async function resolveApp(ctx: CommandContext, bridge: ServersBridge, query: string): Promise<CatalogApp> {
+  const address = parseAppNaddr(query);
+  if (address) {
+    const app = await call(fetchServerApp(address, await platformOf(bridge), (filters) => ctx.query(filters)));
+    if (!app) throw new CommandError('No server app for this computer is published at that address on your relays');
+    return { ...app, installed: installedFrom(app, await call(bridge.list())) };
+  }
+  return findApp(await allApps(ctx, bridge), query);
+}
+
 const SERVER: Param = { name: 'server', type: 'string', positional: true, help: 'Its id (din servers list), or its name' };
 
 function summary(s: ServerInfo): string {
@@ -57,9 +99,13 @@ function describe(s: ServerInfo): string {
     s.error ? `Error: ${s.error}` : '',
     s.url ? `Open at: ${s.url}${s.web === false ? ' (not answering yet)' : ''}` : 'It has no web page',
     s.credentials ? `Sign in with: ${[s.credentials.username, s.credentials.password].filter(Boolean).join(' / ')}` : '',
-    serverOrigin(s) + (src ? `: ${src.app}, ${src.store}` : ''),
+    s.settings.length
+      ? `Settings (din servers setting):\n${s.settings.map((x) => `  ${x.name}\t${x.label}${x.required ? ' (required)' : ''}\t${x.value ?? (x.fallback !== null ? `default: ${x.fallback}` : 'not set')}`).join('\n')}`
+      : '',
+    needsSettings(s).length ? `It won’t start until these are set: ${needsSettings(s).map((x) => x.name).join(', ')}` : '',
+    serverOrigin(s) + (src?.nostr ? `: ${appNaddr(src.nostr)}` : src ? `: ${src.app}, ${src.store}` : ''),
     src?.updateAvailable ? `Update available: ${src.version ?? '?'} → ${src.latest}${src.modified ? ' (its files were changed since; updating replaces them)' : ''}` : '',
-    src && !src.detached && !src.updateAvailable && src.latest === null ? 'Its store no longer has it' : '',
+    src && src.kind === 'store' && !src.detached && !src.updateAvailable && src.latest === null ? 'Its store no longer has it' : '',
     src?.modified && !src.updateAvailable ? 'Its files were changed since it was installed' : '',
     `Folder: ${s.dir}`,
     s.dependencies.length ? `Needs: ${s.dependencies.join(', ')}` : '',
@@ -76,14 +122,14 @@ function describe(s: ServerInfo): string {
 }
 
 function appLine(a: CatalogApp): string {
-  return [`${a.storeId}/${a.id}`, a.name, a.tagline ?? '', a.installed.length ? `installed: ${a.installed.join(', ')}` : ''].filter(Boolean).join('\t');
+  return [a.nostr ? appNaddr(a.nostr) : `${a.storeId}/${a.id}`, a.name, a.tagline ?? '', a.installed.length ? `installed: ${a.installed.join(', ')}` : ''].filter(Boolean).join('\t');
 }
 
 function describeApp(a: CatalogApp): string {
   return [
     `${a.name} (${a.id})${a.version ? `, version ${a.version}` : ''}`,
     a.tagline ?? '',
-    `From ${a.storeName} (${a.store})`,
+    a.nostr ? `On Nostr: ${appNaddr(a.nostr)}${a.publisher ? `, published by ${a.publisher}` : ''}` : `From ${a.storeName} (${a.store})`,
     a.category ? `Category: ${a.category}` : '',
     a.developer ? `By ${a.developer}` : '',
     a.website ? `Website: ${a.website}` : '',
@@ -141,7 +187,7 @@ type SetKey = (typeof SET_KEYS)[number];
 
 export const serversArea: Area = {
   name: 'servers',
-  summary: 'Servers: Umbrel apps that keep running on this computer, installed from app stores (Umbrel’s, and any added) or run from a folder of your own, by rootless Podman',
+  summary: 'Servers: apps that keep running on this computer, by rootless Podman: compose files published on Nostr, Umbrel apps from app stores (Umbrel’s, and any added), or a folder of your own',
   commands: [
     command('servers', 'status', 'Whether servers can run here, where they’re kept, and whether they run with nobody signed in', [], async () => {
       const status = await call(servers().status());
@@ -153,43 +199,52 @@ export const serversArea: Area = {
       ];
       return { data: status, text: lines.join('\n') };
     }),
-    command('servers', 'list', 'The servers: id, name, what each is doing, where to open it, and updates waiting', [], async () => {
-      const list = await call((await ready()).list());
+    command('servers', 'list', 'The servers: id, name, what each is doing, where to open it, and updates waiting', [], async (_args, ctx) => {
+      const bridge = await ready();
+      const list = await withReleases(ctx, bridge, await call(bridge.list()));
       return { data: list, text: list.length ? list.map(summary).join('\n') : 'No servers' };
     }),
-    command('servers', 'show', 'Everything about a server: its state, where to open it, its sign-in, where it came from, its containers and what it needed approving', [SERVER], async (args) => {
-      const s = await target(await ready(), args.string('server'));
+    command('servers', 'show', 'Everything about a server: its state, where to open it, its sign-in and settings, where it came from, its containers and what it needed approving', [SERVER], async (args, ctx) => {
+      const bridge = await ready();
+      const found = await target(bridge, args.string('server'));
+      const s = withRelease(found, await latestRelease(ctx, bridge, found));
       return { data: s, text: describe(s) };
     }),
-    command('servers', 'search', 'Search the app stores’ apps, by name, tagline, category and description (all of them without a query)', [
-      { name: 'query', type: 'string', positional: true, optional: true, help: 'What to look for, like “photos” or “bitcoin”' },
+    command('servers', 'search', 'Search the apps: server apps on Nostr (by Din’s publishers, you and who you follow) and the app stores’, by name, tagline, category and description (all of them without a query; a publisher’s npub for all of theirs)', [
+      { name: 'query', type: 'string', positional: true, optional: true, help: 'What to look for, like “photos” or “bitcoin”, or an npub1…' },
       { name: 'refresh', type: 'boolean', optional: true, help: 'Fetch the stores first' },
-    ], async (args) => {
-      const { apps } = await call((await ready()).catalog(args.optBool('refresh') ?? false));
+    ], async (args, ctx) => {
+      const bridge = await ready();
+      const author = parsePubkey(args.optString('query') ?? '');
+      if (author) {
+        const [found, servers] = await Promise.all([call(fetchServerApps([author], await platformOf(bridge), (filters) => ctx.query(filters))), call(bridge.list())]);
+        const rows = found.map((a) => ({ ...a, installed: installedFrom(a, servers) }));
+        return { data: rows, text: rows.length ? rows.map(appLine).join('\n') : 'They publish no server apps for this computer on your relays' };
+      }
+      const apps = await allApps(ctx, bridge, args.optBool('refresh') ?? false);
       const q = args.optString('query')?.toLowerCase();
       const found = q ? apps.filter((a) => [a.id, a.name, a.tagline, a.category, a.description].some((f) => f?.toLowerCase().includes(q))) : apps;
       return { data: found, text: found.length ? found.map(appLine).join('\n') : 'No apps match' };
     }),
-    command('servers', 'app', 'An app in the stores: what it is, where it’s from, what it needs, and whether it’s installed', [
-      { name: 'app', type: 'string', positional: true, help: 'store-id/app-id, or its id or name' },
-    ], async (args) => {
-      const { apps } = await call((await ready()).catalog());
-      const a = findApp(apps, args.string('app'));
+    command('servers', 'app', 'An app on Nostr or in the stores: what it is, where it’s from, what it needs, and whether it’s installed', [
+      { name: 'app', type: 'string', positional: true, help: 'Its naddr1…, store-id/app-id, or its id or name' },
+    ], async (args, ctx) => {
+      const a = await resolveApp(ctx, await ready(), args.string('app'));
       return { data: a, text: describeApp(a) };
     }),
-    command('servers', 'install', 'Install an app from a store as a server and bring it up (unless what it asks for needs approving)', [
-      { name: 'app', type: 'string', positional: true, help: 'store-id/app-id, or its id or name (din servers search)' },
+    command('servers', 'install', 'Install an app as a server, from Nostr (its compose file checked against the hash its publisher signed) or a store, and bring it up (unless it needs settings, or what it asks for needs approving)', [
+      { name: 'app', type: 'string', positional: true, help: 'Its naddr1…, store-id/app-id, or its id or name (din servers search)' },
       { name: 'copy', type: 'boolean', optional: true, help: 'Install another copy of an app that’s installed already' },
       { name: 'name', type: 'string', optional: true, help: 'A name of its own' },
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
-    ], async (args) => {
+    ], async (args, ctx) => {
       const bridge = await ready();
-      const { apps } = await call(bridge.catalog());
-      const a = findApp(apps, args.string('app'));
-      const s = await call(bridge.install({ store: a.store, app: a.id, copy: args.optBool('copy'), name: args.optString('name'), autostart: args.optBool('autostart') }));
+      const a = await resolveApp(ctx, bridge, args.string('app'));
+      const how = { copy: args.optBool('copy'), name: args.optString('name'), autostart: args.optBool('autostart') };
+      const s = await call(bridge.install(a.nostr ? { nostr: a.nostr, ...how } : { store: a.store, app: a.id, ...how }));
       return { data: s, text: started(s, 'Installed') };
     }),
-    command('servers', 'add', 'Run a folder of your own as a server, where it is: an Umbrel app, with umbrel-app.yml beside its docker-compose.yml', [
+    command('servers', 'add', 'Run a folder of your own as a server, where it is: a compose file (compose.yml or docker-compose.yml), or an Umbrel app with umbrel-app.yml beside it', [
       { name: 'folder', type: 'path', positional: true, help: 'The app’s folder' },
       { name: 'name', type: 'string', optional: true, help: 'A name of its own, rather than its manifest’s' },
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
@@ -197,20 +252,36 @@ export const serversArea: Area = {
       const s = await call((await ready()).addFolder({ path: resolvePath(args.string('folder'), ctx.cwd), name: args.optString('name'), autostart: args.optBool('autostart') }));
       return { data: s, text: started(s, 'Added') };
     }),
-    command('servers', 'update', 'Update a server: to its store’s new version (its files replaced, never data/), or, for one that’s current or not from a store, its images pulled again', [
+    command('servers', 'update', 'Update a server: to its publisher’s newest release on Nostr or its store’s new version (its compose file or files replaced, never its data), or, for one that’s current or from a folder, its images pulled again', [
       SERVER,
-      { name: 'replace-changes', type: 'boolean', optional: true, help: 'Replace its files with the store’s even if they were changed since it was installed' },
-    ], async (args) => {
+      { name: 'replace-changes', type: 'boolean', optional: true, help: 'Replace its files with the release’s or the store’s even if they were changed since it was installed' },
+    ], async (args, ctx) => {
       const bridge = await ready();
-      const s = await target(bridge, args.string('server'));
-      const next = await call(bridge.update(s.id, { replaceChanges: args.optBool('replace-changes') }));
+      const found = await target(bridge, args.string('server'));
+      const latest = await latestRelease(ctx, bridge, found);
+      const s = withRelease(found, latest);
+      const nostr = s.source?.updateAvailable ? latest?.nostr : undefined;
+      const next = await call(bridge.update(s.id, { replaceChanges: args.optBool('replace-changes'), nostr }));
       const to = s.source?.updateAvailable ? ` to ${s.source.latest}` : '';
       return { data: next, text: `Updating ${next.name}${to} (din servers show ${next.id} says when it’s done)` };
     }),
-    command('servers', 'detach', 'Unlink a server from its store, so only you change it: it gets no more updates from there', [SERVER], async (args) => {
+    command('servers', 'detach', 'Unlink a server from its store or its publisher on Nostr, so only you change it: it gets no more updates from there', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.detach((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `${s.name} is detached from ${s.source?.storeName ?? 'its store'}` };
+      return { data: s, text: `${s.name} is detached from ${s.source?.kind === 'nostr' ? 'its publisher' : (s.source?.storeName ?? 'its store')}` };
+    }),
+    command('servers', 'setting', 'Set one of a server’s settings (the variables its compose file reads: din servers show), or unset it with an empty value; it takes it when it next starts', [
+      SERVER,
+      { name: 'name', type: 'string', positional: true, help: 'The setting’s variable, like GREETING' },
+      { name: 'value', type: 'string', positional: true, help: 'Its value, or "" to unset it' },
+      { name: 'start', type: 'boolean', optional: true, help: 'Start it afterwards (restart it if it’s running)' },
+    ], async (args) => {
+      const bridge = await ready();
+      const s = await target(bridge, args.string('server'));
+      const known = pick(s.settings, args.string('name'), (x) => [x.name, x.label], 'setting');
+      let next = await call(bridge.configure(s.id, { settings: { [known.name]: args.string('value') } }));
+      if (args.optBool('start')) next = await call(next.state === 'stopped' || next.state === 'failed' ? bridge.start(s.id) : bridge.restart(s.id));
+      return { data: next, text: describe(next) };
     }),
     command('servers', 'start', 'Bring a server up (it starts with the computer unless that’s off)', [SERVER], async (args) => {
       const bridge = await ready();

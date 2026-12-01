@@ -1,19 +1,27 @@
 /**
  * Servers (electron/servers.mts): services that keep running on this
- * computer, in Umbrel's app format, run by rootless Podman under the user's
- * systemd, so they start with the computer and go on with Din closed.
+ * computer, run by rootless Podman under the user's systemd, so they start
+ * with the computer and go on with Din closed.
  *
- * A server is an Umbrel app folder: `umbrel-app.yml` (its name, version,
- * port…), `docker-compose.yml`, and what else the app brings (`exports.sh`,
- * `hooks/`, `*.template` files, `data/`). Most come from app stores (git
- * repositories in Umbrel's format, Umbrel's own first, others added by
- * address, https or nostr://): installing one copies the app's folder from
- * the store, and it stays linked to the store for updates until it's
- * detached. A folder of the user's own can be a server too, run where it is.
- * An app can be installed more than once when it doesn't take fixed
- * addresses or the host's network.
+ * A server is a plain compose file or an Umbrel app. Compose files are
+ * published on Nostr as NIP-82 apps whose release has a compose file asset
+ * (`m application/vnd.docker.compose.file+yaml`, every image named by its
+ * digest), found by the Servers app as the App Store finds Linux apps
+ * (src/shared/serverApps.ts), and installed from the file whose hash the
+ * publisher signed; the publisher's later releases are its updates. What
+ * Din reads of one is what Compose already says: its `${VAR:?Label}`
+ * variables are settings the user makes, a secret sourced from
+ * `environment: VAR` is a value Din makes, its ports are on 127.0.0.1 (the
+ * one named `web` its page), its named volumes folders of its own. Umbrel
+ * apps (`umbrel-app.yml`, `docker-compose.yml`, `exports.sh`, `hooks/`,
+ * `*.template`, `data/`) come from app stores, git repositories in
+ * Umbrel's format, Umbrel's own first: installing one copies the app's
+ * folder from the store, and it stays linked to the store for updates until
+ * it's detached. A folder of the user's own, either kind, can be a server
+ * too, run where it is. An app can be installed more than once when it
+ * doesn't take fixed addresses or the host's network.
  *
- * What they serve is on this computer only (127.0.0.1), at the app's port.
+ * What they serve is on this computer only (127.0.0.1).
  *
  * The desktop reaches it as `window.dinos.servers` (for `din servers`), the
  * Servers app as `din.system.servers` (the `servers` permission).
@@ -57,9 +65,11 @@ export interface ServerContainer {
   startedAt: number | null;
 }
 
-/** Where a server installed from a store came from, and how it stands with it. */
+/** Where a server installed from a store or from Nostr came from, and how it stands with it. */
 export interface ServerSource {
-  /** The store's address. */
+  /** A store's app (Umbrel's format), or a release of an app on Nostr. */
+  kind: 'store' | 'nostr';
+  /** The store's address, or the app's NIP-82 coordinate (`32267:<pubkey>:<d>`). */
   store: string;
   /** Its id (its apps' ids start with it), null until it's been fetched. */
   storeId: string | null;
@@ -68,22 +78,57 @@ export interface ServerSource {
   app: string;
   /** The version installed. */
   version: string | null;
-  /** The store's version of it now; null when the store no longer has it. */
+  /** The store's version of it now; null when the store no longer has it, and for Nostr, where the Servers app finds it. */
   latest: string | null;
-  /** The store has another version, and it's still linked to the store. */
+  /** The store has another version, and it's still linked to the store (Nostr's: the Servers app says). */
   updateAvailable: boolean;
   /** Unlinked from the store: it's updated only by hand. */
   detached: boolean;
-  /** Its files differ from what the store brought (updating replaces them). */
+  /** Its files differ from what the store brought, or its compose file from the one published (updating replaces them). */
   modified: boolean;
+  /** The release on Nostr it's from. */
+  nostr?: { pubkey: string; identifier: string; release: string; publishedAt: number; sha256: string };
+}
+
+/** A variable a server's compose file reads, which the user sets (`ServerPatch.settings`). */
+export interface ServerSetting {
+  name: string;
+  /** What to call it: a required variable's message (`${VAR:?Label}`), else its name. */
+  label: string;
+  /** It must be set before the server can start. */
+  required: boolean;
+  /** Its default, where the file gives one (`${VAR:-default}`). */
+  fallback: string | null;
+  /** What the user set it to, or null. */
+  value: string | null;
+}
+
+/**
+ * A release of a server app on Nostr, as the Servers app found it (NIP-82:
+ * the app, its newest release on `main`, and that release's compose file
+ * asset, `m application/vnd.docker.compose.file+yaml`, all by its
+ * publisher). Main fetches the file and checks it against `asset.sha256`.
+ */
+export interface NostrServerRelease {
+  pubkey: string;
+  /** The app's `d`. */
+  identifier: string;
+  name: string;
+  summary: string | null;
+  description: string | null;
+  icon: string | null;
+  website: string | null;
+  repository: string | null;
+  release: { id: string; version: string; createdAt: number };
+  asset: { id: string; sha256: string; size: number; urls: string[] };
 }
 
 export interface ServerInfo {
-  /** Its id: its folder's name, its compose project's and its unit's. The app's id, or the app's with -2, -3… for another copy. */
+  /** Its id: its folder's name, its compose project's and its unit's. The app's id (an app on Nostr's last part of it), or that with -2, -3… for another copy. */
   id: string;
   /** Its name: the user's for it, or its app's. */
   name: string;
-  /** Its app's id, from umbrel-app.yml. */
+  /** Its app's id: umbrel-app.yml's, or its `d` on Nostr. */
   app: string;
   tagline: string | null;
   description: string | null;
@@ -93,11 +138,11 @@ export interface ServerInfo {
   website: string | null;
   /** Its icon: an https URL, or a data: URL of one in its folder. */
   icon: string | null;
-  /** Its folder. */
+  /** Its app's folder: its files, or a folder of the user's. */
   dir: string;
   /** A folder of the user's own, run in place: removing the server leaves it. */
   local: boolean;
-  /** The store it came from, or null for a folder of the user's own. */
+  /** The store or the release on Nostr it came from, or null for a folder of the user's own. */
   source: ServerSource | null;
   state: ServerState;
   /** What Din is doing to it, beyond starting and stopping it. */
@@ -105,7 +150,7 @@ export interface ServerInfo {
   containers: ServerContainer[];
   /** Its compose file's services, whether or not they're running. */
   services: string[];
-  /** The port it's opened at on this computer: its app's, or one Din picked when that was taken. */
+  /** The port its web page is at on this computer: its app's, or one Din picked when that was taken. */
   port: number | null;
   /** Where to open it: http://localhost:<port>/<its path>. */
   url: string | null;
@@ -115,6 +160,10 @@ export interface ServerInfo {
   credentials: { username: string | null; password: string | null } | null;
   /** The apps it needs installed. */
   dependencies: string[];
+  /** An Umbrel app, or a plain compose file. */
+  format: 'umbrel' | 'compose';
+  /** A compose file's settings (an Umbrel app has none): it doesn't start while a required one is unset. */
+  settings: ServerSetting[];
   /** Whether it starts with the computer (its unit is enabled). */
   autostart: boolean;
   /**
@@ -175,6 +224,10 @@ export interface CatalogApp {
   copies: boolean;
   /** The servers installed from it. */
   installed: string[];
+  /** For an app on Nostr (src/lib/serverApps.ts): its newest release, which installing it installs. */
+  nostr?: NostrServerRelease;
+  /** For an app on Nostr: its publisher's npub. */
+  publisher?: string;
 }
 
 export interface ServersCatalog {
@@ -190,10 +243,12 @@ export interface ServersStatus {
   optionalFeature: boolean;
   /** Podman is there but doesn't work, in its words. */
   problem: string | null;
-  /** Where servers' folders are (~/.local/share/din/servers/app-data). */
+  /** Where servers' folders are (~/.local/share/din/servers). */
   dir: string;
   /** Whether servers go on running while nobody's signed in (systemd's lingering). */
   linger: boolean;
+  /** This computer as NIP-82 names platforms (`linux-x86_64`), for which server apps' compose files run here. */
+  platform: string;
 }
 
 export interface ServerStats {
@@ -207,11 +262,15 @@ export interface ServerStats {
   pids: number;
 }
 
+/** An app to install: a store's (`store` and `app`), or a release on Nostr (`nostr`). */
 export interface InstallRequest {
   /** The store's address. */
-  store: string;
+  store?: string;
   /** The app's id in it. */
-  app: string;
+  app?: string;
+  nostr?: NostrServerRelease;
+  /** A compose file's settings, by variable. */
+  settings?: Record<string, string>;
   /** Install another copy of an app that's installed already. */
   copy?: boolean;
   /** A name of its own, rather than the app's. */
@@ -220,22 +279,26 @@ export interface InstallRequest {
   autostart?: boolean;
 }
 
-/** A folder of the user's own to run as a server, where it is: an Umbrel app, with umbrel-app.yml beside its docker-compose.yml. */
+/** A folder of the user's own to run as a server, where it is: a compose file, or an Umbrel app (umbrel-app.yml beside its docker-compose.yml). */
 export interface AddFolderRequest {
   path: string;
   name?: string;
   autostart?: boolean;
 }
 
-/** What can be changed of a server: its name, and whether it starts with the computer. */
+/** What can be changed of a server: its name, whether it starts with the computer, and a compose file's settings. */
 export interface ServerPatch {
   name?: string;
   autostart?: boolean;
+  /** Settings by variable; an empty value unsets one. */
+  settings?: Record<string, string>;
 }
 
 export interface ServerUpdateOptions {
-  /** Replace files changed since it was installed with the store's. */
+  /** Replace files changed since it was installed with the store's or the release's. */
   replaceChanges?: boolean;
+  /** For a server from Nostr: the newer release to update it to. */
+  nostr?: NostrServerRelease;
 }
 
 export interface ServerLogOptions {
@@ -306,12 +369,18 @@ export const SERVER_STATE_LABELS: Record<ServerState, string> = {
 };
 
 /** What a server's state says in a line, with what Din is doing to it. */
-export function serverStateLabel(server: Pick<ServerInfo, 'state' | 'busy' | 'risks' | 'approved'>): string {
+export function serverStateLabel(server: Pick<ServerInfo, 'state' | 'busy' | 'risks' | 'approved' | 'settings'>): string {
   if (server.busy === 'installing') return 'Installing…';
   if (server.busy === 'updating') return 'Updating…';
   if (server.busy === 'removing') return 'Removing…';
+  if (server.state === 'stopped' && needsSettings(server)) return 'Needs settings';
   if (server.state === 'stopped' && server.risks.length && !server.approved) return 'Needs your approval';
   return SERVER_STATE_LABELS[server.state];
+}
+
+/** The settings a server still needs before it can start. */
+export function needsSettings(server: Pick<ServerInfo, 'settings'>): ServerSetting[] {
+  return server.settings.filter((s) => s.required && !s.value);
 }
 
 /** Where it came from, in a few words: its store, or the folder it's run from. */

@@ -16,7 +16,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
-import { cleanServersError, type CatalogApp, type ServerInfo, type ServersBridge } from '@/lib/servers';
+import { installedFrom, withRelease } from '@/lib/serverApps';
+import { cleanServersError, needsSettings, type CatalogApp, type ServerInfo, type ServersBridge, type ServersCatalog } from '@/lib/servers';
 import { cn } from '@/lib/utils';
 import type { MenuItem } from '@/sdk';
 import { useDin, useMenuBar, useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
@@ -30,6 +31,7 @@ import { ServerActionItems } from './servers/ActionItems';
 import { isUp, needsApproval, useBridge, useCatalog, useServers, useServersStatus } from './servers/bridge';
 import { AppPage, Discover } from './servers/Catalog';
 import { appKey } from './servers/categories';
+import { useNostrLookup, useNostrReleases, useNostrServerApps } from './servers/nostr';
 import { Overview } from './servers/Overview';
 import { Sidebar } from './servers/Sidebar';
 import { StoresWindow } from './servers/StoresWindow';
@@ -38,12 +40,13 @@ import { openServerWindow, useServerWindowMessages, type ServerWindow } from './
 const SELECTED_KEY = 'servers:selected';
 
 /**
- * Servers: Umbrel apps that keep running on this computer, installed from
- * app stores (the App Stores window's list, Umbrel's to begin with) or
- * run from a folder of the user's own, by rootless Podman under
- * the user's systemd (din.system.servers, the `servers` permission;
- * electron/servers.mts). They go on with this window closed and Din
- * restarting, and start with the computer.
+ * Servers: apps that keep running on this computer, by rootless Podman
+ * under the user's systemd (din.system.servers, the `servers` permission;
+ * electron/servers.mts): compose files published on Nostr (found here, on
+ * relays: servers/nostr.ts), Umbrel apps from app stores (the App Stores
+ * window's list, Umbrel's to begin with), or a folder of the user's own.
+ * They go on with this window closed and Din restarting, and start with the
+ * computer.
  */
 function windowKind({ params }: Launch): ServerWindow | null {
   if (params.window === 'stores') return { window: 'stores' };
@@ -117,13 +120,26 @@ type View = { kind: 'discover' } | { kind: 'app'; key: string } | { kind: 'serve
 function Main({ bridge }: { bridge: ServersBridge }) {
   const din = useDin();
   const queryClient = useQueryClient();
-  const { data: servers = [], isLoading } = useServers();
-  const { data: catalog, isLoading: catalogLoading } = useCatalog();
+  const { data: listed = [], isLoading } = useServers();
+  const { data: storeCatalog, isLoading: catalogLoading } = useCatalog();
+  const { data: nostrApps, isLoading: nostrLoading } = useNostrServerApps();
+  const releases = useNostrReleases(listed);
+  // Servers from Nostr as they stand with their apps' newest releases, which main can't see.
+  const servers = useMemo(() => listed.map((s) => withRelease(s, releases?.get(s.id))), [listed, releases]);
   const [view, setView] = useState<View>(() => {
     const saved = localStorage.getItem(SELECTED_KEY);
     return saved ? { kind: 'server', id: saved } : { kind: 'discover' };
   });
   const [search, setSearch] = useState('');
+  const lookup = useNostrLookup(search);
+  // Nostr's apps first (they're the publishers' own), then the stores'.
+  const catalog = useMemo<ServersCatalog | undefined>(() => {
+    if (!storeCatalog && !nostrApps) return undefined;
+    const fromNostr = [...(nostrApps ?? []), ...(lookup.data ?? [])].map((a) => ({ ...a, installed: installedFrom(a, servers) }));
+    const seen = new Set<string>();
+    const apps = [...fromNostr, ...(storeCatalog?.apps ?? [])].filter((a) => !seen.has(appKey(a)) && !!seen.add(appKey(a)));
+    return { stores: storeCatalog?.stores ?? [], apps };
+  }, [storeCatalog, nostrApps, lookup.data, servers]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [installing, setInstalling] = useState<string | null>(null);
@@ -138,9 +154,16 @@ function Main({ bridge }: { bridge: ServersBridge }) {
   const shownView: View = view.kind === 'server' && !server && !isLoading ? { kind: 'discover' } : view;
   const app = shownView.kind === 'app' ? (catalog?.apps.find((a) => appKey(a) === shownView.key) ?? null) : null;
   const serverApp = useMemo(
-    () => (server?.source ? (catalog?.apps.find((a) => a.store === server.source!.store && a.id === server.source!.app) ?? null) : null),
-    [server, catalog],
+    () =>
+      server?.source?.kind === 'nostr'
+        ? (releases?.get(server.id) ?? null)
+        : server?.source
+          ? (catalog?.apps.find((a) => a.store === server.source!.store && a.id === server.source!.app) ?? null)
+          : null,
+    [server, catalog, releases],
   );
+  /** A server's update: the newest release of its app on Nostr, or (left out) its store's new version. */
+  const updateTo = useCallback((target: ServerInfo) => (target.source?.kind === 'nostr' && target.source.updateAvailable ? releases?.get(target.id)?.nostr : undefined), [releases]);
 
   const go = useCallback((next: View) => {
     setView(next);
@@ -199,7 +222,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
           return void busy(id, () => bridge.restart(id));
         case 'update':
           if (target.source?.updateAvailable && target.source.modified) return setReplacing(target);
-          return void busy(id, () => bridge.update(id));
+          return void busy(id, () => bridge.update(id, { nostr: updateTo(target) }));
         case 'approve':
           return setApproving(target);
         case 'detach':
@@ -212,14 +235,14 @@ function Main({ bridge }: { bridge: ServersBridge }) {
           return setRemoving(target);
       }
     },
-    [bridge, busy, showInFiles],
+    [bridge, busy, showInFiles, updateTo],
   );
 
   const install = useCallback(
     async (target: CatalogApp, copy: boolean) => {
       setInstalling(appKey(target));
       try {
-        const made = await bridge.install({ store: target.store, app: target.id, copy });
+        const made = await bridge.install(target.nostr ? { nostr: target.nostr, copy } : { store: target.store, app: target.id, copy });
         await queryClient.invalidateQueries({ queryKey: ['servers'] });
         go({ kind: 'server', id: made.id });
         if (needsApproval(made)) setApproving(made);
@@ -284,6 +307,13 @@ function Main({ bridge }: { bridge: ServersBridge }) {
         working={working}
         onAction={(action) => act(server, action)}
         onAutostart={(autostart) => void busy(server.id, () => bridge.configure(server.id, { autostart }))}
+        onSettings={(settings, start) =>
+          busy(server.id, async () => {
+            const next = await bridge.configure(server.id, { settings });
+            if (start && needsApproval(next)) setApproving(next);
+            else if (start) await bridge.start(server.id);
+          })
+        }
       />
     ) : (
       <Skeleton className="m-auto h-40 w-80 rounded-xl" />
@@ -301,7 +331,15 @@ function Main({ bridge }: { bridge: ServersBridge }) {
       />
     );
   } else {
-    content = <Discover catalog={catalog} loading={catalogLoading} search={search} onOpen={openApp} />;
+    content = (
+      <Discover
+        catalog={catalog}
+        loading={catalogLoading || nostrLoading}
+        search={search}
+        lookup={lookup.isAddress ? { apps: (lookup.data ?? []).map((a) => ({ ...a, installed: installedFrom(a, servers) })), loading: lookup.isLoading } : null}
+        onOpen={openApp}
+      />
+    );
   }
 
   return (
@@ -341,7 +379,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
                 <ToolButton
                   label={needsApproval(server) ? 'Review and Allow' : 'Start'}
                   onClick={() => act(server, needsApproval(server) ? 'approve' : 'start')}
-                  disabled={working}
+                  disabled={working || (!needsApproval(server) && needsSettings(server).length > 0)}
                 >
                   {needsApproval(server) ? <ShieldAlert {...toolIcon} /> : <Play {...toolIcon} />}
                 </ToolButton>
@@ -376,8 +414,8 @@ function Main({ bridge }: { bridge: ServersBridge }) {
                   setSearch(value);
                   if (shownView.kind !== 'discover') go({ kind: 'discover' });
                 }}
-                placeholder="Search apps"
-                aria-label="Search the app stores"
+                placeholder="Search apps, or paste an naddr or npub"
+                aria-label="Search the apps"
                 autoComplete="off"
                 spellCheck={false}
                 className={titleSearch}
@@ -429,7 +467,9 @@ function Main({ bridge }: { bridge: ServersBridge }) {
           <AlertDialogHeader>
             <AlertDialogTitle>Replace your changes to “{replacing?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its files were changed since it was installed. Updating to {replacing?.source?.latest} replaces them with the store’s; what it keeps in data/ stays. To keep your changes, detach it from the store instead: it then gets no more updates from there.
+              {replacing?.source?.kind === 'nostr'
+                ? `Its compose file was changed since it was installed. Updating to ${replacing.source.latest} replaces it with the release’s; its volumes, secrets and settings stay. To keep your changes, detach it instead: it then gets no more releases.`
+                : `Its files were changed since it was installed. Updating to ${replacing?.source?.latest} replaces them with the store’s; what it keeps in data/ stays. To keep your changes, detach it from the store instead: it then gets no more updates from there.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -437,7 +477,9 @@ function Main({ bridge }: { bridge: ServersBridge }) {
             <Button variant="outline" onClick={() => replacing && (setReplacing(null), void busy(replacing.id, () => bridge.detach(replacing.id)))}>
               Keep Them and Detach
             </Button>
-            <AlertDialogAction onClick={() => replacing && void busy(replacing.id, () => bridge.update(replacing.id, { replaceChanges: true }))}>Replace and Update</AlertDialogAction>
+            <AlertDialogAction onClick={() => replacing && void busy(replacing.id, () => bridge.update(replacing.id, { replaceChanges: true, nostr: updateTo(replacing) }))}>
+              Replace and Update
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -445,8 +487,14 @@ function Main({ bridge }: { bridge: ServersBridge }) {
       <AlertDialog open={!!detaching} onOpenChange={(o) => !o && setDetaching(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Detach “{detaching?.name}” from {detaching?.source?.storeName}?</AlertDialogTitle>
-            <AlertDialogDescription>It keeps running as it is, and gets no more updates from the store. Its files are then yours to change.</AlertDialogDescription>
+            <AlertDialogTitle>
+              Detach “{detaching?.name}” from {detaching?.source?.kind === 'nostr' ? 'its publisher' : detaching?.source?.storeName}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {detaching?.source?.kind === 'nostr'
+                ? 'It keeps running as it is, and gets no more releases from its publisher. Its compose file is then yours to change.'
+                : 'It keeps running as it is, and gets no more updates from the store. Its files are then yours to change.'}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
