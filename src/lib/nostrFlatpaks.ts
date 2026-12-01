@@ -1,6 +1,17 @@
-import type { NostrEvent, NostrFilter } from '@nostrify/nostrify';
-import { nip19 } from 'nostr-tools';
-import { APP_KIND, ASSET_KIND, RELEASE_KIND } from '@/lib/extensionCatalog';
+import type { NostrEvent } from '@nostrify/nostrify';
+import {
+  addressFilters,
+  appCoordinate,
+  appFilters,
+  appNaddr,
+  httpsUrls,
+  latestReleases,
+  newestApps,
+  parseAppNaddr as parseNaddr,
+  tagValue,
+  tagValues,
+  type Nip82Query,
+} from '@/lib/nip82';
 import { sanitizeImageUrl } from '@/lib/sanitizeUrl';
 
 /**
@@ -47,12 +58,6 @@ export interface LinuxAsset {
   filename: string;
 }
 
-const SHA256 = /^[0-9a-f]{64}$/;
-const DELETION_KIND = 5;
-/** Filters per request: relays cap how many one REQ may hold. */
-const FILTER_BATCH = 10;
-/** Ids per asset filter: relays cap an `ids` list too (relay.dreamith.to at about 50). */
-const ID_BATCH = 40;
 
 /** A Linux app published on Nostr with a Flatpak or an AppImage for this computer. */
 export interface LinuxApp {
@@ -74,7 +79,7 @@ export interface LinuxApp {
   assets: Partial<Record<LinuxFormat, LinuxAsset>>;
 }
 
-export type FlatpakQuery = (filters: NostrFilter[], signal?: AbortSignal) => Promise<NostrEvent[]>;
+export type FlatpakQuery = Nip82Query;
 
 // ---------------------------------------------------------------------------
 // The bridge (window.dinos.flatpaks, electron/nostr-flatpaks.mts)
@@ -140,74 +145,14 @@ export function getFlatpaksBridge(): FlatpaksBridge | undefined {
 // Reading
 // ---------------------------------------------------------------------------
 
-function tagValue(event: NostrEvent, name: string): string | undefined {
-  return event.tags.find(([n]) => n === name)?.[1];
-}
-
-function tagValues(event: NostrEvent, name: string): string[] {
-  return event.tags.filter(([n, v]) => n === name && v).map(([, v]) => v);
-}
-
-function httpsUrls(urls: string[]): string[] {
-  return [...new Set(urls.filter((url) => {
-    try {
-      return new URL(url).protocol === 'https:';
-    } catch {
-      return false;
-    }
-  }))];
-}
-
-function chunks<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-}
-
 /** `32267:<pubkey>:<d>`. */
-export function flatpakCoordinate(app: { pubkey: string; identifier: string }): string {
-  return `${APP_KIND}:${app.pubkey}:${app.identifier}`;
-}
+export const flatpakCoordinate = appCoordinate;
 
 /** The app's shareable address. */
-export function flatpakNaddr(app: { pubkey: string; identifier: string }): string {
-  return nip19.naddrEncode({ kind: APP_KIND, pubkey: app.pubkey, identifier: app.identifier });
-}
+export const flatpakNaddr = appNaddr;
 
 /** The NIP-82 app an `naddr1…` (or `nostr:naddr1…`) names, or null. */
-export function parseAppNaddr(text: string): { pubkey: string; identifier: string } | null {
-  const value = text.trim().replace(/^nostr:/, '');
-  if (!value.startsWith('naddr1')) return null;
-  try {
-    const decoded = nip19.decode(value);
-    if (decoded.type !== 'naddr' || decoded.data.kind !== APP_KIND) return null;
-    return { pubkey: decoded.data.pubkey, identifier: decoded.data.identifier };
-  } catch {
-    return null;
-  }
-}
-
-/** The newest app per address, without those their own author deleted after. */
-function newestApps(events: NostrEvent[]): NostrEvent[] {
-  const deleted = new Map<string, number>();
-  for (const event of events) {
-    if (event.kind !== DELETION_KIND) continue;
-    for (const [name, value] of event.tags) {
-      if (name !== 'a' || !value || value.split(':')[1] !== event.pubkey) continue;
-      deleted.set(value, Math.max(deleted.get(value) ?? 0, event.created_at));
-    }
-  }
-  const newest = new Map<string, NostrEvent>();
-  for (const event of events) {
-    const d = tagValue(event, 'd');
-    if (event.kind !== APP_KIND || !d) continue;
-    const key = `${APP_KIND}:${event.pubkey}:${d}`;
-    if ((deleted.get(key) ?? -1) >= event.created_at) continue;
-    const seen = newest.get(key);
-    if (!seen || seen.created_at < event.created_at) newest.set(key, event);
-  }
-  return [...newest.values()];
-}
+export const parseAppNaddr = parseNaddr;
 
 /**
  * The apps among `appEvents` whose newest `main` release has a Flatpak or
@@ -217,43 +162,14 @@ function newestApps(events: NostrEvent[]): NostrEvent[] {
 async function withLinuxAssets(appEvents: NostrEvent[], platform: string, query: FlatpakQuery, signal?: AbortSignal): Promise<LinuxApp[]> {
   const apps = appEvents.filter((app) => tagValues(app, 'f').includes(platform));
   if (!apps.length) return [];
-
-  const releaseFilters = apps.map((app): NostrFilter => ({
-    kinds: [RELEASE_KIND], authors: [app.pubkey], '#i': [tagValue(app, 'd') ?? ''], '#c': ['main'], limit: 1,
-  }));
-  const releases = (await Promise.all(chunks(releaseFilters, FILTER_BATCH).map((batch) => query(batch, signal)))).flat();
-  const latest = new Map<string, NostrEvent>();
-  for (const release of releases) {
-    const app = tagValue(release, 'i');
-    if (release.kind !== RELEASE_KIND || !app) continue;
-    // Prereleases sit on `main` too where ngit defaults the channel; a version with a suffix is one.
-    if ((tagValue(release, 'c') ?? 'main') !== 'main' || (tagValue(release, 'version') ?? '').includes('-')) continue;
-    const key = `${release.pubkey}:${app}`;
-    const seen = latest.get(key);
-    if (!seen || seen.created_at < release.created_at) latest.set(key, release);
-  }
-
-  const wanted = [...latest.values()].flatMap((release) => tagValues(release, 'e').map((id) => ({ id, author: release.pubkey })));
-  const byAuthor = new Map<string, string[]>();
-  for (const { id, author } of wanted) byAuthor.set(author, [...(byAuthor.get(author) ?? []), id]);
-  const assetFilters = [...byAuthor].flatMap(([author, ids]) =>
-    chunks(ids, ID_BATCH).map((batch): NostrFilter => ({ kinds: [ASSET_KIND], authors: [author], ids: batch })));
-  const assets = new Map<string, NostrEvent>();
-  for (const batch of chunks(assetFilters, FILTER_BATCH)) {
-    for (const asset of await query(batch, signal)) if (asset.kind === ASSET_KIND) assets.set(asset.id, asset);
-  }
+  const releases = await latestReleases(apps, query, signal);
 
   return apps.flatMap((app) => {
     const identifier = tagValue(app, 'd');
-    const release = identifier ? latest.get(`${app.pubkey}:${identifier}`) : undefined;
-    if (!identifier || !release) return [];
-    const named = tagValues(release, 'e')
-      .map((id) => assets.get(id))
-      .filter((a): a is NostrEvent => !!a
-        && a.pubkey === app.pubkey
-        && tagValues(a, 'f').includes(platform)
-        && SHA256.test(tagValue(a, 'x') ?? '')
-        && httpsUrls(tagValues(a, 'url')).length > 0);
+    const latest = identifier ? releases.get(`${app.pubkey}:${identifier}`) : undefined;
+    if (!identifier || !latest) return [];
+    const { release } = latest;
+    const named = latest.assets.filter((a) => tagValues(a, 'f').includes(platform) && httpsUrls(tagValues(a, 'url')).length > 0);
     const found: LinuxApp['assets'] = {};
     for (const asset of named) {
       const mime = tagValue(asset, 'm')?.toLowerCase() ?? '';
@@ -299,10 +215,7 @@ async function withLinuxAssets(appEvents: NostrEvent[], platform: string, query:
 export async function fetchFlatpakCatalog(authors: string[], platform: string, query: FlatpakQuery, signal?: AbortSignal): Promise<LinuxApp[]> {
   if (!authors.length) return [];
   const allowed = new Set(authors);
-  const events = (await query([
-    { kinds: [APP_KIND], authors, '#f': [platform] },
-    { kinds: [DELETION_KIND], authors, '#k': [String(APP_KIND)] },
-  ], signal)).filter((event) => allowed.has(event.pubkey));
+  const events = (await query(appFilters(authors, { '#f': [platform] }), signal)).filter((event) => allowed.has(event.pubkey));
   const apps = await withLinuxAssets(newestApps(events), platform, query, signal);
   return apps.sort((a, b) => b.release.createdAt - a.release.createdAt);
 }
@@ -314,10 +227,7 @@ export async function fetchFlatpakApp(
   query: FlatpakQuery,
   signal?: AbortSignal,
 ): Promise<LinuxApp | null> {
-  const events = (await query([
-    { kinds: [APP_KIND], authors: [address.pubkey], '#d': [address.identifier] },
-    { kinds: [DELETION_KIND], authors: [address.pubkey], '#a': [`${APP_KIND}:${address.pubkey}:${address.identifier}`] },
-  ], signal)).filter((event) => event.pubkey === address.pubkey);
+  const events = (await query(addressFilters(address), signal)).filter((event) => event.pubkey === address.pubkey);
   const [app] = await withLinuxAssets(newestApps(events), platform, query, signal);
   return app ?? null;
 }
