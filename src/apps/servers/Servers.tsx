@@ -39,8 +39,8 @@ const SELECTED_KEY = 'servers:selected';
 
 /**
  * Servers: Umbrel apps that keep running on this computer, installed from
- * app stores (Umbrel's, and community stores added in the App Stores
- * window) or run from a folder of the user's own, by rootless Podman under
+ * app stores (the App Stores window's list, Umbrel's to begin with) or
+ * run from a folder of the user's own, by rootless Podman under
  * the user's systemd (din.system.servers, the `servers` permission;
  * electron/servers.mts). They go on with this window closed and Din
  * restarting, and start with the computer.

@@ -1,6 +1,6 @@
 ---
 name: servers
-description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are Umbrel apps, installed from app stores (Umbrel's own, and community stores added by https:// or nostr:// address) or run from a folder with umbrel-app.yml and docker-compose.yml; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers or the app stores.
+description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are Umbrel apps, installed from app stores (git repositories added by https:// or nostr:// address, Umbrel's to begin with) or run from a folder with umbrel-app.yml and docker-compose.yml; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", or asks about their servers or the app stores.
 ---
 
 # Servers
@@ -35,10 +35,12 @@ that installed first. One that's installed already can be installed again
 with `--copy` where the app allows it (`din servers app` says): each copy
 is a server of its own, its id the app's with `-2`, `-3`.
 
-Stores: `din servers stores`, `add-store <url>` (a git repository in
-Umbrel's app store format, with `umbrel-app-store.yml`; `https://…` or
-`nostr://npub…/relay/repo`), `remove-store`, `refresh`. Add a store only
-when the user asks for it.
+Stores: `din servers stores` (a list, in order; Umbrel's,
+`https://github.com/getumbrel/umbrel-apps.git`, alone until the user
+changes it), `add-store <url>` (a git repository in Umbrel's app store
+format, with `umbrel-app-store.yml`; `https://…` or
+`nostr://npub…/relay/repo`), `remove-store` (any of them, Umbrel's too),
+`refresh`. Add or remove a store only when the user asks for it.
 
 ## Updates
 

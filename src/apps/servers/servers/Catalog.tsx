@@ -101,7 +101,11 @@ export const Discover = memo(function Discover({
           <CatalogSkeleton />
         ) : shown.length === 0 ? (
           <div className="rounded-xl border border-dashed px-8 py-12 text-center text-muted-foreground">
-            {q ? `No apps match “${search.trim()}”.` : 'No apps yet. The stores may still be being fetched; check the App Stores window.'}
+            {q
+              ? `No apps match “${search.trim()}”.`
+              : catalog && !catalog.stores.length
+                ? 'There are no app stores. Add one in the App Stores window.'
+                : 'No apps yet. The stores may still be being fetched; check the App Stores window.'}
           </div>
         ) : (
           <>

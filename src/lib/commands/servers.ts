@@ -289,7 +289,7 @@ export const serversArea: Area = {
       await call(bridge.remove(s.id));
       return { data: { removed: s.id }, text: s.local ? `Removed ${s.name}; its folder is where it was` : `Removed ${s.name}; its folder is in the Trash` };
     }),
-    command('servers', 'stores', 'The app stores servers are installed from: Umbrel’s own, and any added', [], async () => {
+    command('servers', 'stores', 'The app stores servers are installed from, in order (Umbrel’s alone until changed)', [], async () => {
       const list = await call(servers().stores());
       return { data: list, text: list.map(storeLine).join('\n') };
     }),
@@ -299,11 +299,10 @@ export const serversArea: Area = {
       const url = args.string('url');
       const bridge = await ready();
       // Trust given away: whoever runs the store chooses the programs its
-      // apps run here, and nobody reviews a community store's as Umbrel
-      // reviews its own.
+      // apps run here.
       const ok = await ctx.confirm({
         title: 'Add this app store?',
-        description: `A command asked to add ${url} to the stores servers are installed from. Whoever runs it decides what its apps are and what they run on this computer when you install one, and nobody checks them as Umbrel checks its own store’s.`,
+        description: `A command asked to add ${url} to the stores servers are installed from. Whoever runs it decides what its apps are and what they run on this computer when you install one.`,
         action: 'Add Store',
       });
       if (!ok) throw new CommandError('You didn’t allow it');

@@ -918,20 +918,23 @@ The Servers app (`src/apps/servers/`, `din servers`) runs services that keep
 going on this computer, a photo library, a media server, a relay, a Bitcoin
 node, so a Din computer left on is a server too. Servers are
 [Umbrel](https://github.com/getumbrel/umbrel-apps) apps, run as umbrelOS
-runs them, so the apps in Umbrel's store and in community stores run here,
+runs them, so the apps in Umbrel's store and in other stores run here,
 and a server written here runs on an Umbrel. An app is a folder with
 `umbrel-app.yml` (its name, version, port, icon…) and `docker-compose.yml`,
 and what else it brings: `exports.sh`, `hooks/`, `*.template` files and
 `data/`.
 
-App stores are git repositories in Umbrel's format: Umbrel's own
-(`getumbrel/umbrel-apps`), which is always there, and community stores
-added by address (with an `umbrel-app-store.yml` giving their id, which
-their apps' ids start with), over https or `nostr://` through ngit's
-`git-remote-nostr`. They're shallow clones in
-`~/.local/share/din/servers/app-stores/`, checked again every 15 minutes
-while the app's catalog is looked at; the list is
-`~/.config/din/server-stores.json`.
+App stores are git repositories in Umbrel's format, each added by its
+address, over https or `nostr://` through ngit's `git-remote-nostr`: a
+list, in order (the first with an app's id has it), that's Umbrel's
+(`getumbrel/umbrel-apps`) alone until the user changes it, and any of them,
+Umbrel's too, can be removed and added again. A store names itself in its
+`umbrel-app-store.yml`, with an id its apps' ids start with; Umbrel's has
+none, so Din knows its name and the gallery its icons and screenshots are
+in. They're shallow clones in `~/.local/share/din/servers/app-stores/`,
+checked again every 15 minutes while the app's catalog is looked at; the
+list is `~/.config/din/server-stores.json` (`{ "version": 2, "stores":
+[…] }`; one with no version named only the stores beside Umbrel's).
 
 `~/.local/share/din/servers/` is Umbrel's `$UMBREL_ROOT`, laid out as
 Umbrel lays it out. Installing an app copies its folder from its store's

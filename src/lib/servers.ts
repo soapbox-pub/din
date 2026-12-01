@@ -134,11 +134,9 @@ export interface ServerInfo {
 export interface StoreInfo {
   /** Its address: https://…, or nostr://… for one on Nostr. */
   url: string;
-  /** From its umbrel-app-store.yml; null until it's fetched. */
+  /** From its umbrel-app-store.yml (or what Din knows of Umbrel's, which has none); null until it's fetched. */
   id: string | null;
   name: string;
-  /** Umbrel's own, which can't be removed. */
-  official: boolean;
   apps: number;
   commit: string | null;
   /** When its clone was last brought up to date. */

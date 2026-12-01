@@ -17,7 +17,8 @@
 //                         app, version, the files it brought and their hash),
 //                         its name, its port, what's been approved of it
 //
-// The stores beyond Umbrel's own are in ~/.config/din/server-stores.json.
+// The stores are a list in ~/.config/din/server-stores.json, Umbrel's alone
+// until the user changes it; any of them, Umbrel's too, can be removed.
 // What Din generates to run a server (its compose file as it's run, its
 // environment) is in ~/.local/state/din/servers/<id>/.
 //
@@ -126,12 +127,31 @@ const API_UNIT = 'din-podman.service';
 const PROJECT_LABEL = 'com.docker.compose.project';
 const SERVICE_LABEL = 'com.docker.compose.service';
 
-/** Umbrel's own store, always first and never removed. */
-const OFFICIAL_STORE = 'https://github.com/getumbrel/umbrel-apps.git';
-const OFFICIAL_ID = 'umbrel-app-store';
-const OFFICIAL_NAME = 'Umbrel App Store';
-/** Where the official store's icons and screenshots are. */
-const GALLERY = 'https://getumbrel.github.io/umbrel-apps-gallery';
+/** Umbrel's store: the list of stores until the user changes it. */
+const UMBREL_STORE = 'https://github.com/getumbrel/umbrel-apps.git';
+const DEFAULT_STORES = [UMBREL_STORE];
+
+/**
+ * What a store would say of itself, where it doesn't: Umbrel's has no
+ * umbrel-app-store.yml, names its apps without a prefix, and keeps their
+ * icons and screenshots in a gallery of its own. It's a store like any
+ * other, removed and added again like any other.
+ */
+interface StoreFacts {
+  id: string;
+  name: string;
+  /** Where its apps' icons and screenshots are, by app id. */
+  gallery: string | null;
+}
+
+const KNOWN_STORES: Record<string, StoreFacts> = {
+  'https://github.com/getumbrel/umbrel-apps': { id: 'umbrel-app-store', name: 'Umbrel App Store', gallery: 'https://getumbrel.github.io/umbrel-apps-gallery' },
+};
+
+/** What Din knows of a store at this address, however it's written (with .git or not, any case). */
+function knownStore(url: string): StoreFacts | null {
+  return KNOWN_STORES[url.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '')] ?? null;
+}
 /** How long a store's clone is current before it's asked again. */
 const STORE_FRESH_MS = 15 * 60_000;
 
@@ -530,19 +550,26 @@ async function keep(id: string, change: Partial<ServerRecord> | null): Promise<v
 // Stores
 // ---------------------------------------------------------------------------
 
+/**
+ * The stores, in order (the first with an app's id has it): the user's
+ * list, or Umbrel's alone until there is one. A list from before stores
+ * were one list (no version) named only those added beside Umbrel's,
+ * which was always there.
+ */
 function storeUrls(): string[] {
-  let extra: string[] = [];
+  let raw: Json;
   try {
-    const raw = JSON.parse(fs.readFileSync(STORES_FILE, 'utf8')) as Json;
-    extra = strList(raw.stores);
+    raw = JSON.parse(fs.readFileSync(STORES_FILE, 'utf8')) as Json;
   } catch {
-    // Only Umbrel's.
+    return [...DEFAULT_STORES];
   }
-  return [OFFICIAL_STORE, ...extra.filter((u) => u !== OFFICIAL_STORE)];
+  const listed = strList(raw?.stores);
+  const urls = raw?.version === 2 ? listed : [UMBREL_STORE, ...listed];
+  return [...new Set(urls)];
 }
 
 async function writeStoreUrls(urls: string[]): Promise<void> {
-  await writeFileAtomic(STORES_FILE, `${JSON.stringify({ stores: urls.filter((u) => u !== OFFICIAL_STORE) }, null, 2)}\n`);
+  await writeFileAtomic(STORES_FILE, `${JSON.stringify({ version: 2, stores: urls }, null, 2)}\n`);
 }
 
 /** A store's URL as Din keeps it: https, or nostr:// for one on Nostr through ngit. */
@@ -574,7 +601,8 @@ interface LoadedStore {
   dir: string;
   id: string;
   name: string;
-  official: boolean;
+  /** Where its apps' icons and screenshots are, for a store that keeps them apart; otherwise its manifests give URLs. */
+  gallery: string | null;
   commit: string | null;
   fetchedAt: number | null;
   apps: Map<string, StoreApp>;
@@ -615,21 +643,20 @@ async function loadStore(url: string): Promise<LoadedStore | null> {
   const key = `${commit}:${statKey(dir)}`;
   const cached = storeCache.get(url);
   if (cached && cached.key === key) return { ...cached.store, fetchedAt: fetchedAt(dir) };
-  const official = url === OFFICIAL_STORE;
-  let id = OFFICIAL_ID;
-  let name = OFFICIAL_NAME;
-  if (!official) {
-    try {
-      const raw = (await yaml()).parse(await fsp.readFile(path.join(dir, 'umbrel-app-store.yml'), 'utf8')) as Json;
-      id = str(raw?.id) ?? '';
-      name = str(raw?.name) ?? id;
-    } catch {
-      id = '';
-    }
-    if (!/^[A-Za-z0-9-]+$/.test(id)) {
-      storeErrors.set(url, 'It isn’t an app store: it has no umbrel-app-store.yml with an id.');
-      id = '';
-    }
+  // What it says of itself in umbrel-app-store.yml, or what Din knows of
+  // it where it says nothing (Umbrel's own).
+  let declared: Json | null = null;
+  try {
+    declared = (await yaml()).parse(await fsp.readFile(path.join(dir, 'umbrel-app-store.yml'), 'utf8')) as Json;
+  } catch {
+    declared = null;
+  }
+  const facts = declared ? null : knownStore(url);
+  let id = (declared ? str(declared.id) : facts?.id) ?? '';
+  const name = (declared ? str(declared.name) : facts?.name) ?? id;
+  if (!/^[A-Za-z0-9-]+$/.test(id)) {
+    storeErrors.set(url, 'It isn’t an app store: it has no umbrel-app-store.yml with an id.');
+    id = '';
   }
   const apps = new Map<string, StoreApp>();
   if (id) {
@@ -642,13 +669,14 @@ async function loadStore(url: string): Promise<LoadedStore | null> {
           if (!fs.existsSync(path.join(appDir, MANIFEST))) return;
           const { manifest } = await readManifest(appDir);
           if (!manifest || manifest.id !== e.name) return;
-          // A community store's apps are named after it, as on Umbrel.
-          if (!official && !manifest.id.startsWith(`${id}-`)) return;
+          // A store that names itself names its apps after it, as Umbrel
+          // requires, so two stores' apps can't take each other's ids.
+          if (declared && !manifest.id.startsWith(`${id}-`)) return;
           apps.set(manifest.id, { manifest, dir: appDir });
         }),
     );
   }
-  const store: LoadedStore = { url, dir, id, name, official, commit, fetchedAt: fetchedAt(dir), apps };
+  const store: LoadedStore = { url, dir, id, name, gallery: facts?.gallery ?? null, commit, fetchedAt: fetchedAt(dir), apps };
   storeCache.set(url, { key, store });
   return store;
 }
@@ -745,12 +773,13 @@ async function loadedStores(): Promise<LoadedStore[]> {
   return out;
 }
 
-/** An app's icon and screenshots: the official store's are in its gallery; a community store's manifest gives URLs. */
-function storeArt(store: { official: boolean }, manifest: Manifest): { icon: string | null; gallery: string[] } {
-  if (store.official) {
+/** An app's icon and screenshots: in its store's gallery where it keeps one apart (Umbrel's), or URLs its manifest gives. */
+function storeArt(store: { gallery: string | null }, manifest: Manifest): { icon: string | null; gallery: string[] } {
+  if (store.gallery) {
+    const base = `${store.gallery}/${encodeURIComponent(manifest.id)}`;
     return {
-      icon: `${GALLERY}/${encodeURIComponent(manifest.id)}/icon.svg`,
-      gallery: manifest.gallery.filter((f) => /^[\w.-]+$/.test(f)).map((f) => `${GALLERY}/${encodeURIComponent(manifest.id)}/${f}`),
+      icon: `${base}/icon.svg`,
+      gallery: manifest.gallery.filter((f) => /^[\w.-]+$/.test(f)).map((f) => `${base}/${f}`),
     };
   }
   return { icon: httpsUrl(manifest.icon), gallery: manifest.gallery.map(httpsUrl).filter((u): u is string => !!u) };
@@ -763,8 +792,7 @@ async function storeInfos(): Promise<StoreInfo[]> {
       return {
         url,
         id: s?.id || null,
-        name: s?.name || (url === OFFICIAL_STORE ? OFFICIAL_NAME : url),
-        official: url === OFFICIAL_STORE,
+        name: s?.name || knownStore(url)?.name || url,
         apps: s?.apps.size ?? 0,
         commit: s?.commit ?? null,
         fetchedAt: s?.fetchedAt ?? null,
@@ -829,7 +857,8 @@ async function catalog(raw: unknown): Promise<ServersCatalog> {
 async function addStore(raw: unknown): Promise<StoreInfo[]> {
   const url = cleanStoreUrl(raw);
   const urls = storeUrls();
-  if (urls.includes(url)) throw new Error('That store is added already.');
+  const same = (u: string) => u.toLowerCase().replace(/\.git$/, '') === url.toLowerCase().replace(/\.git$/, '');
+  if (urls.some(same)) throw new Error('That store is added already.');
   await writeStoreUrls([...urls, url]);
   await fetchStore(url);
   const error = storeErrors.get(url);
@@ -846,7 +875,6 @@ async function addStore(raw: unknown): Promise<StoreInfo[]> {
 
 async function removeStore(raw: unknown): Promise<StoreInfo[]> {
   const url = typeof raw === 'string' ? raw : '';
-  if (url === OFFICIAL_STORE) throw new Error('Umbrel’s own store can’t be removed.');
   const urls = storeUrls();
   if (!urls.includes(url)) throw new Error('There’s no such store.');
   await writeStoreUrls(urls.filter((u) => u !== url));
@@ -1814,7 +1842,7 @@ async function sourceInfo(id: string, rec: ServerRecord, dir: string): Promise<{
     source: {
       store: src.store,
       storeId: store?.id || null,
-      storeName: store?.name || (src.store === OFFICIAL_STORE ? OFFICIAL_NAME : src.store),
+      storeName: store?.name || knownStore(src.store)?.name || src.store,
       app: src.app,
       version: src.version,
       latest,

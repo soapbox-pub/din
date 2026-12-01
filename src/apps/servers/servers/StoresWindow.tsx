@@ -16,9 +16,9 @@ function storeDetail(s: StoreInfo): string {
 }
 
 /**
- * The app stores servers come from: Umbrel's own, which is always there,
- * and community stores added by address (a git repository in Umbrel's
- * format, over https or nostr://).
+ * The app stores servers come from: a list of git repositories in Umbrel's
+ * format, over https or nostr://, Umbrel's alone to begin with. Any can be
+ * removed, Umbrel's too, and added again by its address.
  */
 export function StoresWindow() {
   const bridge = useBridge()!;
@@ -75,16 +75,14 @@ export function StoresWindow() {
     <PanelWindow
       title="App Stores"
       icon="/icons/apps/servers.png"
-      description="Servers are Umbrel apps, installed from these stores. Umbrel’s own is always here; a community store is a git repository in Umbrel’s app store format, added by its https:// or nostr:// address."
+      description="Servers are Umbrel apps, installed from these stores: git repositories in Umbrel’s app store format, added by their https:// or nostr:// addresses."
     >
-      <PanelGroup heading="Stores">
+      <PanelGroup heading="Stores" note={stores && !stores.length ? 'No stores: Discover has no apps until you add one.' : undefined}>
         {(stores ?? []).map((s) => (
-          <PanelRow key={s.url} icon={Store} label={s.official ? s.name : `${s.name}${s.id ? ` (${s.id})` : ''}`} detail={<span className="block"><span className="block truncate font-mono">{s.url}</span>{storeDetail(s)}</span>}>
-            {!s.official && (
-              <ToolButton label={`Remove ${s.name}`} size="sm" onClick={() => void remove(s)} disabled={!!working}>
-                {working === s.url ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" strokeWidth={1.75} />}
-              </ToolButton>
-            )}
+          <PanelRow key={s.url} icon={Store} label={s.name} detail={<span className="block"><span className="block truncate font-mono">{s.url}</span>{storeDetail(s)}</span>}>
+            <ToolButton label={`Remove ${s.name}`} size="sm" onClick={() => void remove(s)} disabled={!!working}>
+              {working === s.url ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" strokeWidth={1.75} />}
+            </ToolButton>
           </PanelRow>
         ))}
         <PanelRow label="Check the stores for new apps and updates">
@@ -95,8 +93,8 @@ export function StoresWindow() {
         </PanelRow>
       </PanelGroup>
 
-      <PanelGroup heading="Add a Community Store" note="Its apps are installed with the same checks as any server’s: anything one asks for beyond its own folder waits for your approval. Add only stores you trust.">
-        <PanelField id="store-url" label="Address" hint="Like https://github.com/owner/umbrel-apps.git, or nostr://npub…/relay.ngit.dev/repo">
+      <PanelGroup heading="Add a Store" note="Its apps are installed with the same checks as any server’s: their scripts run in a sandbox, and anything one asks for beyond its own folder waits for your approval. Add only stores you trust.">
+        <PanelField id="store-url" label="Address" hint="Like https://github.com/getumbrel/umbrel-apps.git (Umbrel’s), or nostr://npub…/relay.ngit.dev/repo">
           <form
             className="flex gap-2"
             onSubmit={(e) => {
