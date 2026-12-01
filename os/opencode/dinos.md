@@ -36,7 +36,8 @@ for that, and don't pass full-machine parallelism (`-j$(nproc --all)`,
 ## Other machines
 
 `din vms` can install macOS, Windows, Ubuntu or Fedora on a new virtual
-machine by itself, and then lets you work in it over SSH or through its
+machine by itself, or make one for any other system from its disc image
+(`din vms create`), and then lets you work in it over SSH or through its
 screen, keys and pointer. When a task needs another OS (building an iOS or
 Mac app with Xcode, testing on Windows), load the `vms` skill.
 

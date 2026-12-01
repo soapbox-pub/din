@@ -290,6 +290,63 @@ export function vmDefaults(os: VmOs): Omit<NewVm, 'name' | 'cdrom'> {
   }
 }
 
+/**
+ * A new machine's hardware for this OS on this computer: `vmDefaults`, never
+ * more than half its memory and processors, without Secure Boot or a TPM
+ * where it hasn't the firmware keys or swtpm. The Virtual Machines app's New
+ * Virtual Machine form and `din vms create` both start from it.
+ */
+export function vmDefaultsFor(os: VmOs, status: VmsStatus, system: VmInstallerId | null = null): Omit<NewVm, 'name' | 'cdrom'> {
+  const d = { ...vmDefaults(os), system };
+  return {
+    ...d,
+    memoryMiB: Math.max(1024, Math.min(d.memoryMiB, Math.floor(status.hostMemoryMiB / 2 / 512) * 512)),
+    cpus: Math.max(1, Math.min(d.cpus, Math.floor(status.hostCpus / 2))),
+    secureBoot: d.secureBoot && status.secureBoot,
+    tpm: d.tpm && status.tpm,
+  };
+}
+
+export const OS_LABELS: Record<VmOs, string> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+  other: 'Other',
+};
+
+const LINUX = /ubuntu|kubuntu|xubuntu|fedora|debian|arch|manjaro|mint|nixos|opensuse|suse|pop[-_]?os|elementary|kali|zorin|alpine|centos|rocky|alma|endeavour|gentoo|void|mx[-_]|linux|deepin|bazzite|garuda/i;
+
+/** What's probably on a disc image, from its name. */
+export function guessOs(fileName: string): VmOs {
+  if (/^win|windows|\bwin(7|8|10|11|xp)\b|_win|-win/i.test(fileName)) return 'windows';
+  if (LINUX.test(fileName)) return 'linux';
+  return 'other';
+}
+
+/** A name for a machine installed from a disc image: "Windows 11", "Ubuntu 24.04". */
+export function guessName(fileName: string): string {
+  const stem = fileName.replace(/\.(iso|img)$/i, '');
+  const windows = /win(?:dows)?[\s_-]*(11|10|8\.1|8|7|xp|server[\s_-]*\d{4})/i.exec(stem);
+  if (windows) return `Windows ${windows[1].replace(/[\s_-]+/g, ' ').replace(/^server/i, 'Server')}`;
+  const words = stem.split(/[\s_-]+/).filter(Boolean);
+  if (!words.length) return 'Virtual Machine';
+  const first = words[0].charAt(0).toUpperCase() + words[0].slice(1);
+  const version = words.slice(1).find((w) => /^\d+(\.\d+)*$/.test(w));
+  return version ? `${first} ${version}` : first;
+}
+
+/** `base`, or "base 2", "base 3"… if a machine already has it (folder names, which ignore case). */
+export function uniqueVmName(base: string, existing: readonly VmInfo[]): string {
+  const taken = new Set(existing.map((v) => v.id.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
+}
+
+/** A new machine's name when none was given: from its disc image, else its system's. */
+export function defaultVmName(os: VmOs, existing: readonly VmInfo[], discName?: string | null): string {
+  return uniqueVmName(discName ? guessName(discName) : os === 'other' ? 'Virtual Machine' : OS_LABELS[os], existing);
+}
+
 /** Strip Electron's IPC error prefix so users see just the underlying message. */
 export function cleanVmsError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);

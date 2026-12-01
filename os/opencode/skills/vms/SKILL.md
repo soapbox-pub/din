@@ -1,6 +1,6 @@
 ---
 name: vms
-description: Make and drive virtual machines in Din (macOS, Windows, Ubuntu, Fedora) with `din vms`, installed hands-free and then used over SSH or through their screen, keyboard and pointer. Use when a task needs another OS (building or testing an iOS or Mac app with Xcode, trying something on Windows or another Linux, a throwaway machine to experiment in), or when the user asks about their virtual machines.
+description: Make and drive virtual machines in Din with `din vms`: macOS, Windows, Ubuntu or Fedora installed hands-free, or any other system from its disc image; then used over SSH or through their screen, keyboard and pointer. Use when a task needs another OS (building or testing an iOS or Mac app with Xcode, trying something on Windows or another Linux, a throwaway machine to experiment in), or when the user asks about their virtual machines.
 ---
 
 # Virtual machines
@@ -44,7 +44,39 @@ din vms stop macOS               # the power button; --force pulls the plug
 - A Mac is drawn on this computer's GPU (Metal works in it) unless
   `din vms set <machine> --gpu off`, though it installs on QEMU's plain
   display, where Din can follow it. `din vms set` also takes `--memory
-  <GiB>` and `--cpus`, from its next start.
+  <GiB>`, `--cpus`, `--os`, `--uefi`, `--secure-boot`, `--tpm`,
+  `--network`, `--sound` (each `--no-…` to turn it off) and `--name`,
+  from its next start.
+
+## Any other system
+
+For anything `install` doesn't do (Debian, Arch, NixOS, FreeBSD, an older
+Windows, a live CD), get its installer's disc image and make the machine
+with `create`. Never write `vm.json` or run `qemu-img` yourself.
+
+```sh
+din vms create ~/Downloads/debian-13.iso    # starts from it at once; guesses its system and name
+din vms create ~/Downloads/x.iso --os linux --name Arch --memory 4 --cpus 2 --disk 40
+din vms create --os other --no-start        # empty; then:
+din vms disc Arch ~/Downloads/x.iso         # put a disc in (at once if it's running)
+din vms eject Arch                          # take it out when the installer's done
+din vms resize Arch 80                      # grow its disk, while it's off
+din vms reset Arch                          # its reset button, for a hung installer
+```
+
+- `--os` picks its devices: `windows` (IDE disk, e1000e, TPM and Secure
+  Boot), `linux` (virtio, UEFI), `other` (a legacy BIOS PC, for the
+  oldest systems). A disc image's name picks one when you don't; give it
+  where the name doesn't say (`--os linux` suits FreeBSD too, which has
+  virtio drivers). Its memory and processors are suited to that and to this
+  computer unless you say otherwise.
+- An empty disk starts from the CD; once it's installed, the disk comes
+  first, so ejecting is tidy rather than needed.
+- Drive the installer through its screen (`shot`, `click`, `type`,
+  `key`). Nothing is hands-free here: you answer its questions.
+- Din has no SSH key for it. To work in it over SSH, install and start
+  an SSH server in it, `din vms forward <machine> 2222 22`, restart it,
+  and `ssh -p 2222 <user>@127.0.0.1` with the password you gave it.
 
 ## SSH: the way to work in a machine
 

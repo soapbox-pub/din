@@ -3,25 +3,13 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
-import { cleanVmsError, vmDefaults, type NewVm, type VmInfo, type VmInstallerId, type VmOs, type VmsStatus } from '@/lib/vms';
-import { guessName, guessOs, OS_LABELS, useBridge, usePickDiscImage } from './bridge';
+import { cleanVmsError, defaultVmName, guessOs, uniqueVmName, vmDefaultsFor as defaultsFor, type VmInfo, type VmInstallerId, type VmOs, type VmsStatus } from '@/lib/vms';
+import { useBridge, usePickDiscImage } from './bridge';
 import { CdromField, CpuField, Field, MemoryField, OsBadge, OsPicker, SliderField, SwitchRow } from './fields';
 import { Gallery } from './Gallery';
 import { SYSTEMS } from './systems';
 import { announce } from './windows';
 import { PanelButton, PanelWindow } from '@/shared/panelWindow';
-
-function defaultsFor(os: VmOs, status: VmsStatus, system: VmInstallerId | null = null): Omit<NewVm, 'name' | 'cdrom'> {
-  const d = { ...vmDefaults(os), system };
-  return {
-    ...d,
-    // Never more than half of this computer.
-    memoryMiB: Math.max(1024, Math.min(d.memoryMiB, Math.floor(status.hostMemoryMiB / 2 / 512) * 512)),
-    cpus: Math.max(1, Math.min(d.cpus, Math.floor(status.hostCpus / 2))),
-    secureBoot: d.secureBoot && status.secureBoot,
-    tpm: d.tpm && status.tpm,
-  };
-}
 
 /**
  * A new machine: a disc image to install from, what's on it (which picks
@@ -55,18 +43,12 @@ export function NewVmForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const uniqueName = (base: string) => {
-    const taken = new Set(existing.map((v) => v.id.toLowerCase()));
-    if (!taken.has(base.toLowerCase())) return base;
-    for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
-  };
-
   const chooseImage = async () => {
     const file = await pick(system);
     if (!file) return;
     setCdrom(file.path);
     if (!system) setVm(defaultsFor(guessOs(file.name), status));
-    if (!nameEdited) setName(uniqueName(guessName(file.name)));
+    if (!nameEdited) setName(defaultVmName(guessOs(file.name), existing, file.name));
   };
 
   const setOs = (os: VmOs) => {
@@ -74,7 +56,7 @@ export function NewVmForm({
     if (!nameEdited && !cdrom) setName('');
   };
 
-  const shownName = name || uniqueName(systemName ?? (vm.os === 'other' ? 'Virtual Machine' : OS_LABELS[vm.os]));
+  const shownName = name || (systemName ? uniqueVmName(systemName, existing) : defaultVmName(vm.os, existing));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

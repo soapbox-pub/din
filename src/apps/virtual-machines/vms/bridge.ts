@@ -1,13 +1,13 @@
 /**
  * The Virtual Machines app's view of din.system.vms: queries over the
  * machines and their snapshots, kept current by main's `vms:changed`, and
- * what the app derives from them (labels, sizes, a name for a disc image).
+ * what the app derives from them (labels, sizes).
  */
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDin } from '@/sdk/react';
 import { fileTypes, pickFiles } from '@/shared/fileHandles';
-import type { VmInfo, VmInstallerId, VmOs, VmsBridge, VmState } from '@/lib/vms';
+import type { VmInfo, VmInstallerId, VmsBridge, VmState } from '@/lib/vms';
 
 const KEY = ['vms'] as const;
 
@@ -88,12 +88,7 @@ export const STATE_LABELS: Record<VmState, string> = {
   stopping: 'Shutting down…',
 };
 
-export const OS_LABELS: Record<VmOs, string> = {
-  windows: 'Windows',
-  macos: 'macOS',
-  linux: 'Linux',
-  other: 'Other',
-};
+export { OS_LABELS } from '@/lib/vms';
 
 /** Whether QEMU is up for it (its screen can be shown). */
 export function isOn(vm: VmInfo): boolean {
@@ -109,25 +104,4 @@ export function formatBytes(bytes: number): string {
 
 export function formatMemory(mib: number): string {
   return mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GB` : `${mib} MB`;
-}
-
-const LINUX = /ubuntu|kubuntu|xubuntu|fedora|debian|arch|manjaro|mint|nixos|opensuse|suse|pop[-_]?os|elementary|kali|zorin|alpine|centos|rocky|alma|endeavour|gentoo|void|mx[-_]|linux|deepin|bazzite|garuda/i;
-
-/** What's probably on a disc image, from its name. */
-export function guessOs(fileName: string): VmOs {
-  if (/^win|windows|\bwin(7|8|10|11|xp)\b|_win|-win/i.test(fileName)) return 'windows';
-  if (LINUX.test(fileName)) return 'linux';
-  return 'other';
-}
-
-/** A name for a machine installed from a disc image: "Windows 11", "Ubuntu 24.04". */
-export function guessName(fileName: string): string {
-  const stem = fileName.replace(/\.(iso|img)$/i, '');
-  const windows = /win(?:dows)?[\s_-]*(11|10|8\.1|8|7|xp|server[\s_-]*\d{4})/i.exec(stem);
-  if (windows) return `Windows ${windows[1].replace(/[\s_-]+/g, ' ').replace(/^server/i, 'Server')}`;
-  const words = stem.split(/[\s_-]+/).filter(Boolean);
-  if (!words.length) return 'Virtual Machine';
-  const first = words[0].charAt(0).toUpperCase() + words[0].slice(1);
-  const version = words.slice(1).find((w) => /^\d+(\.\d+)*$/.test(w));
-  return version ? `${first} ${version}` : first;
 }

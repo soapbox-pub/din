@@ -135,6 +135,13 @@ section names its area in `SECTION_AREAS` (or why it has none), and every
 
 ## Driving a virtual machine: `din vms`
 
+`din vms install <system>` sets up Windows, macOS, Ubuntu or Fedora by
+itself. For any other system, `din vms create <file.iso>` makes a machine
+as Virtual Machines' Other form does (the same defaults, guessed system
+and name, from `src/lib/vms.ts`) and starts it from the disc; `disc`,
+`eject`, `resize`, `reset` and `set`'s firmware and device flags do the
+rest of what its Settings window does.
+
 A running machine can be seen and driven as a person at its window would:
 its screen and its keyboard and tablet, through QEMU's monitor (whatever
 it runs, from its firmware's menus on).
