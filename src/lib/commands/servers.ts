@@ -177,6 +177,11 @@ function parseOnOff(value: string, key: string): boolean {
 }
 
 function started(s: ServerInfo, verb: string): string {
+  const unset = needsSettings(s);
+  if (unset.length) {
+    const first = unset[0].name;
+    return `${verb} ${s.name} as ${s.id}. It starts once it has its settings: ${unset.map((x) => `${x.name} (${x.label})`).join(', ')}\n(din servers setting ${s.id} ${first} <value> --start)`;
+  }
   if (s.risks.length && !s.approved) return `${verb} ${s.name} as ${s.id}. It needs your approval to start:\n${s.risks.map((r) => `  ${r}`).join('\n')}\n(din servers approve ${s.id})`;
   if (s.error) return `${verb} ${s.name} as ${s.id}, but: ${s.error}`;
   return `${verb} ${s.name} as ${s.id}; it’s being brought up (din servers show ${s.id})${s.url ? `, then it’s at ${s.url}` : ''}`;
