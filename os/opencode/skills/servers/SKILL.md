@@ -121,7 +121,13 @@ volumes:
   `published`. Its services reach each other by their service names, inside
   its own network.
 - **Never put a secret in the file**: a secret from `environment:` is made
-  by Din; a setting is the user's.
+  by Din (the server's page shows it, and `din servers show <id> --secrets`;
+  use one for a password the user signs in with); a setting is the user's.
+- **Name and icon**: a folder's app takes its name from compose's top-level
+  `name:` (`name: My Relay`), and its icon from an `icon.svg` or `icon.png`
+  beside the compose file.
+- **Paths**: relative paths (`./data:/data`, `build: .`) are the folder's.
+  For data, prefer named volumes, which Din keeps with the server.
 - **One file**: a server app is its compose file alone (no files beside it
   once published), so configuration goes in `configs: content:`.
 

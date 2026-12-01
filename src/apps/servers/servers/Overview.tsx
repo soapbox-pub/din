@@ -138,6 +138,8 @@ export function Overview({
 
         {server.credentials && <SignIn credentials={server.credentials} />}
 
+        {server.secrets.length > 0 && <Secrets secrets={server.secrets} />}
+
         {server.settings.length > 0 && (
           <SettingsForm key={JSON.stringify(server.settings)} server={server} working={working || !!server.busy} onSave={onSettings} />
         )}
@@ -267,6 +269,38 @@ function SettingsForm({ server, working, onSave }: { server: ServerInfo; working
           </PillButton>
         </div>
       </form>
+    </Section>
+  );
+}
+
+/** The secrets Din made it (a password to sign in to its page, say), hidden until asked for. */
+function Secrets({ secrets }: { secrets: ServerInfo['secrets'] }) {
+  const [shown, setShown] = useState<Set<string>>(new Set());
+  const toggle = (name: string) =>
+    setShown((s) => {
+      const next = new Set(s);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  return (
+    <Section title="Secrets">
+      <div className="divide-y divide-border/60 rounded-xl bg-card clay">
+        {secrets.map(({ name, value }) => (
+          <div key={name} className="flex items-center gap-3 px-4 py-3">
+            <span className="min-w-0 flex-1 text-sm">
+              <span className="font-mono">{name}</span>
+              <span className="block truncate font-mono text-xs text-muted-foreground">{shown.has(name) ? value : '••••••••••••'}</span>
+            </span>
+            <ToolButton label={shown.has(name) ? `Hide ${name}` : `Show ${name}`} size="sm" onClick={() => toggle(name)}>
+              {shown.has(name) ? <EyeOff className="size-4" strokeWidth={1.75} /> : <Eye className="size-4" strokeWidth={1.75} />}
+            </ToolButton>
+            <ToolButton label={`Copy ${name}`} size="sm" onClick={() => copy(value, name)}>
+              <Copy className="size-4" strokeWidth={1.75} />
+            </ToolButton>
+          </div>
+        ))}
+      </div>
     </Section>
   );
 }

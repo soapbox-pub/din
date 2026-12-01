@@ -164,6 +164,8 @@ export interface ServerInfo {
   format: 'umbrel' | 'compose';
   /** A compose file's settings (an Umbrel app has none): it doesn't start while a required one is unset. */
   settings: ServerSetting[];
+  /** The secrets Din made a compose file (`secrets: { x: { environment: VAR } }`), by variable: an admin password the user signs in with, say. */
+  secrets: { name: string; value: string }[];
   /** Whether it starts with the computer (its unit is enabled). */
   autostart: boolean;
   /**

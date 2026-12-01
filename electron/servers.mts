@@ -107,6 +107,7 @@ import {
   bindVolumes,
   composeCopies,
   composeVariables,
+  secretVariables,
   MAX_COMPOSE_BYTES,
   NOSTR_COMPOSE_FILE,
   portKey,
@@ -195,6 +196,8 @@ const TOR_PROXY_PORT = '9050';
 
 const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yaml', 'compose.yml'];
 const MANIFEST = 'umbrel-app.yml';
+/** A folder's compose file's icon, beside it. */
+const FOLDER_ICONS = ['icon.svg', 'icon.png'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const QUICK_MS = 30_000;
 /** Pulling and building can take a long time on a slow connection. */
@@ -510,13 +513,18 @@ async function serverManifest(id: string): Promise<{ manifest: Manifest | null; 
   if (format === 'umbrel') return { ...(await readManifest(serverPath(id))), format };
   if (!composeFileIn(serverPath(id))) return { manifest: null, error: 'It has no compose file.', format };
   const n = record(id).nostr;
+  // A folder's app says its name with compose's own `name:`, and its icon
+  // is an icon.svg or icon.png beside its compose file.
+  const { doc } = await composeSource(id).catch(() => ({ doc: null }));
+  const named = typeof doc?.name === 'string' && doc.name.trim() ? doc.name.trim().slice(0, 64) : null;
   const folder = isLocal(id) ? path.basename(serverDir(id)) : id;
+  const icon = n ? n.icon : (FOLDER_ICONS.find((f) => fs.existsSync(path.join(serverDir(id), f))) ?? null);
   return {
     format,
     error: null,
     manifest: {
       id: n?.identifier ?? id,
-      name: n?.name ?? folder,
+      name: n?.name ?? named ?? folder,
       tagline: n?.summary ?? null,
       category: null,
       version: n?.version ?? null,
@@ -527,7 +535,7 @@ async function serverManifest(id: string): Promise<{ manifest: Manifest | null; 
       website: n?.website ?? null,
       repo: n?.repository ?? null,
       support: null,
-      icon: n?.icon ?? null,
+      icon,
       gallery: [],
       releaseNotes: null,
       dependencies: [],
@@ -1521,6 +1529,18 @@ async function settingsOf(id: string): Promise<ServerSetting[]> {
     .map((v) => ({ name: v.name, label: v.label, required: v.required, fallback: v.fallback, value: set[v.name] ?? null }));
 }
 
+/** The secrets Din has made a compose server, by variable, for the user to see (an admin password, say). */
+async function secretsOf(id: string): Promise<{ name: string; value: string }[]> {
+  if (formatOf(id) !== 'compose') return [];
+  const { doc } = await composeSource(id).catch(() => ({ doc: null }));
+  const out: { name: string; value: string }[] = [];
+  for (const name of secretVariables(doc)) {
+    const value = await fsp.readFile(path.join(serverHome(id), 'secrets', name), 'utf8').catch(() => null);
+    if (value) out.push({ name, value: value.trim() });
+  }
+  return out;
+}
+
 /** A secret Din keeps for a server, made the first time it's asked for. */
 async function secretValue(id: string, name: string): Promise<string> {
   const dir = path.join(serverHome(id), 'secrets');
@@ -2186,6 +2206,7 @@ async function infoFor(id: string, unit: UnitState | undefined, list: ServerCont
   const { source, art } = await sourceInfo(id, rec, dir);
   const port = format === 'compose' ? await composeWebPort(id) : manifest ? hostPort(id, manifest) : null;
   const settings = await settingsOf(id);
+  const secrets = await secretsOf(id);
   const running = state === 'running' || state === 'degraded';
   const web = port && running ? await answersHttp(port) : null;
   const found = lastRisks.get(id) ?? [];
@@ -2216,6 +2237,7 @@ async function infoFor(id: string, unit: UnitState | undefined, list: ServerCont
     dependencies: m.dependencies,
     format,
     settings,
+    secrets,
     autostart: unit?.enabled ?? false,
     risks: found,
     approved: isApproved(id, found),

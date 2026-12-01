@@ -90,6 +90,11 @@ function summary(s: ServerInfo): string {
   return [s.id, s.name, serverStateLabel(s), s.url ?? '', update].filter(Boolean).join('\t');
 }
 
+/** A server without its secrets' values, as a command shows it unless asked for them. */
+function withoutSecrets(s: ServerInfo): ServerInfo {
+  return { ...s, secrets: s.secrets.map(({ name }) => ({ name, value: '' })) };
+}
+
 function describe(s: ServerInfo): string {
   const src = s.source;
   const lines = [
@@ -103,6 +108,9 @@ function describe(s: ServerInfo): string {
       ? `Settings (din servers setting):\n${s.settings.map((x) => `  ${x.name}\t${x.label}${x.required ? ' (required)' : ''}\t${x.value ?? (x.fallback !== null ? `default: ${x.fallback}` : 'not set')}`).join('\n')}`
       : '',
     needsSettings(s).length ? `It won’t start until these are set: ${needsSettings(s).map((x) => x.name).join(', ')}` : '',
+    s.secrets.length
+      ? `Secrets Din made it${s.secrets.some((x) => x.value) ? '' : ' (din servers show --secrets for their values)'}:\n${s.secrets.map((x) => `  ${x.name}${x.value ? `\t${x.value}` : ''}`).join('\n')}`
+      : '',
     serverOrigin(s) + (src?.nostr ? `: ${appNaddr(src.nostr)}` : src ? `: ${src.app}, ${src.store}` : ''),
     src?.updateAvailable ? `Update available: ${src.version ?? '?'} → ${src.latest}${src.modified ? ' (its files were changed since; updating replaces them)' : ''}` : '',
     src && src.kind === 'store' && !src.detached && !src.updateAvailable && src.latest === null ? 'Its store no longer has it' : '',
@@ -207,12 +215,16 @@ export const serversArea: Area = {
     command('servers', 'list', 'The servers: id, name, what each is doing, where to open it, and updates waiting', [], async (_args, ctx) => {
       const bridge = await ready();
       const list = await withReleases(ctx, bridge, await call(bridge.list()));
-      return { data: list, text: list.length ? list.map(summary).join('\n') : 'No servers' };
+      return { data: list.map(withoutSecrets), text: list.length ? list.map(summary).join('\n') : 'No servers' };
     }),
-    command('servers', 'show', 'Everything about a server: its state, where to open it, its sign-in and settings, where it came from, its containers and what it needed approving', [SERVER], async (args, ctx) => {
+    command('servers', 'show', 'Everything about a server: its state, where to open it, its sign-in, settings and secrets, where it came from, its containers and what it needed approving', [
+      SERVER,
+      { name: 'secrets', type: 'boolean', optional: true, help: 'With the values of the secrets Din made it (a password to sign in with, say)' },
+    ], async (args, ctx) => {
       const bridge = await ready();
       const found = await target(bridge, args.string('server'));
-      const s = withRelease(found, await latestRelease(ctx, bridge, found));
+      const full = withRelease(found, await latestRelease(ctx, bridge, found));
+      const s = args.optBool('secrets') ? full : withoutSecrets(full);
       return { data: s, text: describe(s) };
     }),
     command('servers', 'search', 'Search the apps: server apps on Nostr (by Din’s publishers, you and who you follow) and the app stores’, by name, tagline, category and description (all of them without a query; a publisher’s npub for all of theirs)', [
@@ -247,7 +259,7 @@ export const serversArea: Area = {
       const a = await resolveApp(ctx, bridge, args.string('app'));
       const how = { copy: args.optBool('copy'), name: args.optString('name'), autostart: args.optBool('autostart') };
       const s = await call(bridge.install(a.nostr ? { nostr: a.nostr, ...how } : { store: a.store, app: a.id, ...how }));
-      return { data: s, text: started(s, 'Installed') };
+      return { data: withoutSecrets(s), text: started(s, 'Installed') };
     }),
     command('servers', 'add', 'Run a folder of your own as a server, where it is: a compose file (compose.yml or docker-compose.yml), or an Umbrel app with umbrel-app.yml beside it', [
       { name: 'folder', type: 'path', positional: true, help: 'The app’s folder' },
@@ -255,7 +267,7 @@ export const serversArea: Area = {
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
     ], async (args, ctx) => {
       const s = await call((await ready()).addFolder({ path: resolvePath(args.string('folder'), ctx.cwd), name: args.optString('name'), autostart: args.optBool('autostart') }));
-      return { data: s, text: started(s, 'Added') };
+      return { data: withoutSecrets(s), text: started(s, 'Added') };
     }),
     command('servers', 'update', 'Update a server: to its publisher’s newest release on Nostr or its store’s new version (its compose file or files replaced, never its data), or, for one that’s current or from a folder, its images pulled again', [
       SERVER,
@@ -268,12 +280,12 @@ export const serversArea: Area = {
       const nostr = s.source?.updateAvailable ? latest?.nostr : undefined;
       const next = await call(bridge.update(s.id, { replaceChanges: args.optBool('replace-changes'), nostr }));
       const to = s.source?.updateAvailable ? ` to ${s.source.latest}` : '';
-      return { data: next, text: `Updating ${next.name}${to} (din servers show ${next.id} says when it’s done)` };
+      return { data: withoutSecrets(next), text: `Updating ${next.name}${to} (din servers show ${next.id} says when it’s done)` };
     }),
     command('servers', 'detach', 'Unlink a server from its store or its publisher on Nostr, so only you change it: it gets no more updates from there', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.detach((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `${s.name} is detached from ${s.source?.kind === 'nostr' ? 'its publisher' : (s.source?.storeName ?? 'its store')}` };
+      return { data: withoutSecrets(s), text: `${s.name} is detached from ${s.source?.kind === 'nostr' ? 'its publisher' : (s.source?.storeName ?? 'its store')}` };
     }),
     command('servers', 'setting', 'Set one of a server’s settings (the variables its compose file reads: din servers show), or unset it with an empty value; it takes it when it next starts', [
       SERVER,
@@ -286,22 +298,22 @@ export const serversArea: Area = {
       const known = pick(s.settings, args.string('name'), (x) => [x.name, x.label], 'setting');
       let next = await call(bridge.configure(s.id, { settings: { [known.name]: args.string('value') } }));
       if (args.optBool('start')) next = await call(next.state === 'stopped' || next.state === 'failed' ? bridge.start(s.id) : bridge.restart(s.id));
-      return { data: next, text: describe(next) };
+      return { data: withoutSecrets(next), text: describe(withoutSecrets(next)) };
     }),
     command('servers', 'start', 'Bring a server up (it starts with the computer unless that’s off)', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.start((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Starting ${s.name}` };
+      return { data: withoutSecrets(s), text: `Starting ${s.name}` };
     }),
     command('servers', 'stop', 'Take a server down (it still starts with the computer unless that’s off)', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.stop((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Stopping ${s.name}` };
+      return { data: withoutSecrets(s), text: `Stopping ${s.name}` };
     }),
     command('servers', 'restart', 'Take a server down and bring it up again, its environment and compose file written again', [SERVER], async (args) => {
       const bridge = await ready();
       const s = await call(bridge.restart((await target(bridge, args.string('server'))).id));
-      return { data: s, text: `Restarting ${s.name}` };
+      return { data: withoutSecrets(s), text: `Restarting ${s.name}` };
     }),
     command('servers', 'logs', 'What a server’s containers have said, the newest last', [
       SERVER,
@@ -330,7 +342,7 @@ export const serversArea: Area = {
       });
       if (!ok) throw new CommandError('You didn’t allow it');
       const next = await call(bridge.approve(s.id));
-      return { data: next, text: `Approved ${next.name} (din servers start ${next.id})` };
+      return { data: withoutSecrets(next), text: `Approved ${next.name} (din servers start ${next.id})` };
     }),
     command('servers', 'set', 'Change a server: its name, or whether it starts with the computer', [
       SERVER,
@@ -342,7 +354,7 @@ export const serversArea: Area = {
       const key = args.string('key') as SetKey;
       const value = args.string('value');
       const next = await call(bridge.configure(s.id, key === 'name' ? { name: value } : { autostart: parseOnOff(value, key) }));
-      return { data: next, text: describe(next) };
+      return { data: withoutSecrets(next), text: describe(withoutSecrets(next)) };
     }),
     command('servers', 'open', 'Open a server’s page in the browser', [SERVER], async (args, ctx) => {
       const s = await target(await ready(), args.string('server'));

@@ -946,12 +946,15 @@ setting, one the user fills in (`${VAR:?Label}` must be set before it
 starts, its message its label; `${VAR:-default}` has a default), kept with
 the server and given to compose as its environment. A top-level secret made
 from `environment: VAR` is a value Din makes once, at random, and keeps in
-the server's `secrets/`. Each published port is on 127.0.0.1 at a port Din
+the server's `secrets/`; the server's page shows it, hidden until asked
+(`din servers show --secrets`), for an admin password to sign in with. Each published port is on 127.0.0.1 at a port Din
 picks and keeps (the file's own `published` where it's free); the server's
 page is the port named `web`, else the first whose `app_protocol` is http,
 else the first TCP port. Each named volume is a folder of the server's,
 `volumes/<name>/`, a bind of the local driver, which Podman fills from the
-image the first time as it does a volume of its own. Inline
+image the first time as it does a volume of its own. A folder's app is
+named by compose's own top-level `name:`, and its icon is an `icon.svg` or
+`icon.png` beside its compose file. Inline
 `configs: content:` takes the place of templates. Apps that depend on one
 another aren't expressible yet; an app brings what it needs in its own file.
 
