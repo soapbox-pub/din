@@ -1151,6 +1151,29 @@ interface Proxied {
   port: number;
 }
 
+/**
+ * What Docker sets in every container's network and Podman doesn't: any user
+ * may listen on a port under 1024. (Docker's ping_group_range too, but its
+ * range is wider than a rootless container's groups, which Podman refuses.)
+ */
+const DOCKER_SYSCTLS: Record<string, string> = {
+  'net.ipv4.ip_unprivileged_port_start': '0',
+};
+
+/** A service's sysctls, a list (`- a=b`) or a map, as a map. */
+function sysctlMap(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const [k, ...v] = String(item).split('=');
+      if (k) out[k.trim()] = v.join('=').trim();
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Json)) out[k] = String(v);
+  }
+  return out;
+}
+
 /** The user an image runs as (its USER), once it's been pulled; empty before. */
 const imageUsers = new Map<string, string>();
 
@@ -1219,6 +1242,10 @@ async function writeCompose(id: string, manifest: Manifest, env: Record<string, 
     const user = s.user !== undefined ? interpolate(String(s.user), env) : typeof s.image === 'string' ? await imageUser(s.image) : '';
     if (s.userns_mode === undefined && /^1000(:|$)/.test(user.trim())) s.userns_mode = 'keep-id:uid=1000,gid=1000';
     if (Array.isArray(s.ports)) s.ports = s.ports.map((p) => localPort(p, env));
+    // As under Docker, any user in it may listen on a port under 1024: port
+    // 80 in its own network, not this computer's. Not for one in another's
+    // network or the host's, where it can't be set.
+    if (typeof s.network_mode !== 'string') s.sysctls = { ...DOCKER_SYSCTLS, ...sysctlMap(s.sysctls) };
     for (const key of ['links', 'depends_on'] as const) if (Array.isArray(s[key]) && !(s[key] as unknown[]).length) delete s[key];
   }
 
