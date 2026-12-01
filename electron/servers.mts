@@ -1718,7 +1718,18 @@ function risks(id: string, project: Json | null): string[] {
   if (!project) return [];
   const own = [serverDir(id), serverHome(id)];
   const found: string[] = [];
-  const outside = (what: string, p: string) => found.push(`${what} uses ${realOrSame(p)}, outside its folder`);
+  // Folders outside its own, by who uses them: one inside another the same
+  // service is allowed already, as much or more (read-only inside
+  // read-only, anything inside read-write), says nothing more: the running
+  // system's store path under /nix/store, which would otherwise change with
+  // every update and ask again. Writing inside a folder it only reads is
+  // still said.
+  const outsides: { what: string; real: string; readOnly: boolean; at: number }[] = [];
+  const outside = (what: string, p: string, readOnly = false) => {
+    const real = realOrSame(p);
+    outsides.push({ what, real, readOnly, at: found.length });
+    found.push(`${what} uses ${real}, outside its folder`);
+  };
   const dir = { within: (p: string) => own.some((d) => within(d, p)) };
   for (const [name, s] of services(project)) {
     const it = `“${name}”`;
@@ -1744,7 +1755,7 @@ function risks(id: string, project: Json | null): string[] {
       if (/unconfined|label[=:]disable|systempaths=unconfined/.test(opt)) found.push(`${it} turns off a protection (${opt})`);
     }
     for (const v of Array.isArray(s.volumes) ? (s.volumes as Json[]) : []) {
-      if (v.type === 'bind' && typeof v.source === 'string' && !dir.within(v.source)) outside(it, v.source);
+      if (v.type === 'bind' && typeof v.source === 'string' && !dir.within(v.source)) outside(it, v.source, v.read_only === true);
     }
     const build = s.build as Json | undefined;
     if (build && typeof build.context === 'string' && !isRemote(build.context) && !dir.within(build.context)) outside(`${it}’s build`, build.context);
@@ -1762,7 +1773,21 @@ function risks(id: string, project: Json | null): string[] {
       if (typeof v?.file === 'string' && !dir.within(v.file)) outside(`The ${key === 'secrets' ? 'secret' : 'config'} “${name}”`, v.file);
     }
   }
-  return found;
+  const covered = new Set(
+    outsides
+      .filter((o) =>
+        outsides.some(
+          (other) =>
+            other !== o &&
+            other.what === o.what &&
+            other.real !== o.real &&
+            (o.real.startsWith(`${other.real}/`) || other.real === '/') &&
+            (!other.readOnly || o.readOnly),
+        ),
+      )
+      .map((o) => o.at),
+  );
+  return found.filter((_, i) => !covered.has(i));
 }
 
 function risksHash(list: string[]): string {
@@ -2084,7 +2109,11 @@ async function containers(): Promise<Map<string, ServerContainer[]>> {
 function stateOf(unit: UnitState | undefined, list: ServerContainer[]): { state: ServerState; containersStopped: boolean } {
   const up = list.filter((c) => c.state === 'running');
   const healthy = up.filter((c) => c.health !== 'unhealthy');
-  const exitedBadly = list.some((c) => c.state === 'restarting' || (c.state === 'exited' && !/Exited \(0\)/.test(c.status)));
+  // Exited by SIGTERM (143), or SIGKILL after the stop timeout (137), is how
+  // a container stops when it's stopped, and isn't a failure while nothing
+  // is meant to be running.
+  const stopping = unit?.active !== 'active' && unit?.active !== 'activating';
+  const exitedBadly = list.some((c) => c.state === 'restarting' || (c.state === 'exited' && !/Exited \(0\)/.test(c.status) && !(stopping && /Exited \((143|137)\)/.test(c.status))));
   const fromContainers = (): ServerState => {
     if (!list.length || !up.length) return list.length && exitedBadly ? 'failed' : 'stopped';
     return healthy.length === up.length && !exitedBadly ? 'running' : 'degraded';
