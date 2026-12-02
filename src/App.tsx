@@ -101,6 +101,7 @@ const defaultConfig: AppConfig = {
   taskbarStyle: 'tall',
   taskbarPosition: 'bottom',
   taskbarButtons: 'combine',
+  taskbarItemPositions: {},
   desktopIcons: true,
   desktopIconSize: 'medium',
   nostrLinkChooser: true,

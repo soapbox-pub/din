@@ -74,6 +74,20 @@ describe('runCommandLine', () => {
     expect(ctx.config.tilingEnabled).toBe(false);
   });
 
+  it('moves and resets taskbar items independently', async () => {
+    const ctx = context({ taskbarItemPositions: {} });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
+    expect(await runCommandLine(['settings', 'set', 'taskbar.items.clock', 'center'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'taskbar.items.workspaces', 'start'], ctx)).toMatchObject({ ok: true });
+    expect(AppConfigSchema.partial().parse(ctx.config).taskbarItemPositions).toEqual({ clock: 'center', workspaces: 'start' });
+    expect(await runCommandLine(['settings', 'reset', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true });
+    expect(ctx.config.taskbarItemPositions).toEqual({ workspaces: 'start' });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
+    expect(await runCommandLine(['settings', 'reset', 'taskbar.items'], ctx)).toMatchObject({ ok: true });
+    expect(ctx.config.taskbarItemPositions).toBeUndefined();
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.workspaces'], ctx)).toMatchObject({ ok: true, data: 'end' });
+  });
+
   it('turns away values a setting doesn’t take', async () => {
     const ctx = context();
     expect(await runCommandLine(['settings', 'set', 'dock.size', '9000'], ctx)).toMatchObject({ ok: false, usage: true });

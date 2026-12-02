@@ -14,6 +14,8 @@ din wifi                          # an area's commands
 din help wifi connect             # a command's arguments
 din settings list                 # every preference, with its value
 din settings set windows.tiling on
+din settings set taskbar.items.clock center
+din settings set taskbar.items.workspaces start
 din shortcuts bind apps-menu Super+D
 din sound volume 40
 din wifi connect "Home" --password hunter2
@@ -89,6 +91,11 @@ To view or change a project's skill preset, pass `--project <folder>` to
 `din assistant skills`, `enable-skill`, or `disable-skill`. Din saves the
 preset in the project's `.opencode/opencode.jsonc` or its existing
 `.opencode/opencode.json`, so it also applies in a Terminal's `opencode`.
+
+`din settings list taskbar.items` lists the taskbar item positions. Each
+takes `start`, `center`, or `end`. On a horizontal bar, `start` and `end`
+mean left and right; on a vertical bar, they mean top and bottom.
+`din settings reset taskbar.items` restores all the default positions.
 
 ### What it asks first
 

@@ -83,6 +83,7 @@ export function TestApp({ children }: TestAppProps) {
     taskbarStyle: 'tall',
     taskbarPosition: 'bottom',
     taskbarButtons: 'combine',
+    taskbarItemPositions: {},
     desktopIcons: true,
     desktopIconSize: 'medium',
     nostrLinkChooser: true,

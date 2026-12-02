@@ -56,6 +56,7 @@ import { appsDockedAs, windowTile, type AppDefinition } from '@/lib/apps';
 import { registerDockTile } from '@/lib/dockTiles';
 import { clickTile, cycleTile, type DockControls, type DockWindow } from '@/lib/dockTileActions';
 import { getFsBridge } from '@/lib/fs';
+import { taskbarItemAlignment, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
 import { isTaskbarVertical, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
 import { cn } from '@/lib/utils';
 import { USER_DIRS } from '@/shared/userDirs';
@@ -117,68 +118,128 @@ interface WindowControls {
  * come the pinned apps and the running ones, either a button per app that
  * groups its windows as a Dock tile does (and shares the Dock's pins, clicks
  * and right-click menu) or a labeled button per window (taskbarButtons); then
- * the menu bar's status icons and the clock in the corner. Unlike the Dock it
- * never hides, and windows maximize above it.
+ * the menu bar's status icons and the clock by default. Each item can move
+ * along the bar. Unlike the Dock it never hides, and windows maximize above it.
  */
 export function Taskbar() {
+  const { config } = useAppContext();
+  return (
+    <BarSideContext.Provider value={config.taskbarPosition}>
+      <TaskbarSurface />
+    </BarSideContext.Provider>
+  );
+}
+
+const STATUS_ITEMS = {
+  recording: ScreenRecordingMenuItem,
+  studio: StudioMenuItem,
+  'screen-share': ScreenShareMenuItem,
+  workspaces: WorkspacesMenuItem,
+  tray: TrayItems,
+  assistant: AssistantMenuItem,
+  keyboard: KeyboardMenuItem,
+  airplay: AirPlayMenuItem,
+  brightness: BrightnessMenuItem,
+  volume: VolumeMenuItem,
+  battery: BatteryMenuItem,
+  bluetooth: BluetoothMenuItem,
+  wifi: WifiMenuItem,
+  account: AccountMenuItem,
+} satisfies Record<Exclude<TaskbarItem, 'start' | 'apps' | 'clock'>, React.ComponentType>;
+
+const STATUS_SELECTOR = '[data-taskbar-status] button';
+
+function TaskbarSurface() {
   const { config } = useAppContext();
   const position = config.taskbarPosition;
   const sizes = TASKBAR_SIZES[config.taskbarStyle][isTaskbarVertical(position) ? 'column' : 'row'];
   const vertical = sizes.vertical;
+  const menuAbove = useMenuAbove();
+  const [unpinnedOrder, setUnpinnedOrder] = useState<string[]>([]);
+  const items = Object.groupBy(TASKBAR_ITEM_IDS, (item) => taskbarItemAlignment(config.taskbarItemPositions, item));
+  const appsAlignment = taskbarItemAlignment(config.taskbarItemPositions, 'apps');
+
   return (
-    <BarSideContext.Provider value={position}>
-      <footer
-        aria-label="Taskbar"
-        // Ctrl+F2 lands on its Start button, as the menu bar's Apps button.
-        data-focus-area="menu-bar"
-        className={cn(
-          // Chrome, not content: no text cursor or selection anywhere in it.
-          'z-20 flex shrink-0 cursor-default select-none items-stretch gap-1 tracking-tight',
-          sizes.bar,
-          sizes.glass,
-          // Liquid glass when that's the desktop's (bar-glass, index.css).
-          'bar-glass border-border/60 backdrop-blur-2xl backdrop-saturate-150',
-          // Glass catching the light along its top or outer edge.
-          'before:pointer-events-none before:absolute before:from-foreground/[0.06] before:to-transparent',
-          vertical
-            ? 'absolute inset-y-0 flex-col py-1 before:inset-y-0 before:w-1/2'
-            : 'relative px-1 before:inset-x-0 before:top-0 before:h-1/2 before:bg-linear-to-b',
-          position === 'bottom' && 'border-t',
-          position === 'left' && 'left-0 border-r before:left-0 before:bg-linear-to-r',
-          position === 'right' && 'right-0 border-l before:right-0 before:bg-linear-to-l',
-          // Laid out after the workspace, but shown above it.
-          position === 'top' && 'order-first border-b',
-        )}
-      >
-        <StartMenu sizes={sizes} />
-        <TaskButtons sizes={sizes} separate={config.taskbarButtons === 'separate'} />
-        <div
-          role="toolbar"
-          aria-label="Status"
-          data-focus-area="status"
-          onKeyDown={(e) => moveAmongItems(e, 'button', vertical ? 'vertical' : 'horizontal')}
-          className={cn('flex shrink-0 items-center gap-1', vertical ? 'flex-wrap justify-center px-1' : 'pl-1')}
-        >
-          <ScreenRecordingMenuItem />
-          <StudioMenuItem />
-          <ScreenShareMenuItem />
-          <WorkspacesMenuItem />
-          <TrayItems />
-          <AssistantMenuItem />
-          <KeyboardMenuItem />
-          <AirPlayMenuItem />
-          <BrightnessMenuItem />
-          <VolumeMenuItem />
-          <BatteryMenuItem />
-          <BluetoothMenuItem />
-          <WifiMenuItem />
-          <AccountMenuItem />
-        </div>
-        <div className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
-          <ClockMenuItem />
-        </div>
-      </footer>
-    </BarSideContext.Provider>
+    <footer
+      aria-label="Taskbar"
+      data-focus-area="status"
+      onKeyDown={(e) => moveAmongItems(e, STATUS_SELECTOR, vertical ? 'vertical' : 'horizontal')}
+      className={cn(
+        'z-20 grid shrink-0 cursor-default select-none items-stretch gap-1 tracking-tight',
+        // Give the apps the spare room. Balance the ends when the center has a visible button.
+        appsAlignment === 'end'
+          ? '[--taskbar-tracks:auto_0px_minmax(min-content,1fr)]'
+          : '[--taskbar-tracks:minmax(min-content,1fr)_0px_auto]',
+        'has-[[data-taskbar-zone=center]_button]:[--taskbar-tracks:minmax(min-content,1fr)_minmax(0,max-content)_minmax(min-content,1fr)]',
+        sizes.bar,
+        sizes.glass,
+        'bar-glass border-border/60 backdrop-blur-2xl backdrop-saturate-150',
+        'before:pointer-events-none before:absolute before:from-foreground/[0.06] before:to-transparent',
+        vertical
+          ? 'absolute inset-y-0 grid-rows-(--taskbar-tracks) overflow-y-auto [scrollbar-width:none] py-1 before:inset-y-0 before:w-1/2'
+          : 'relative grid-cols-(--taskbar-tracks) overflow-x-auto [scrollbar-width:none] px-1 before:inset-x-0 before:top-0 before:h-1/2 before:bg-linear-to-b',
+        position === 'bottom' && 'border-t',
+        position === 'left' && 'left-0 border-r before:left-0 before:bg-linear-to-r',
+        position === 'right' && 'right-0 border-l before:right-0 before:bg-linear-to-l',
+        // Laid out after the workspace, but shown above it.
+        position === 'top' && 'order-first border-b',
+      )}
+    >
+      <ContextMenu>
+        <ContextMenuTrigger aria-hidden className="absolute inset-0" {...menuAbove.trigger} />
+        <TaskbarMenuContent above={menuAbove.content} />
+      </ContextMenu>
+      {TASKBAR_ALIGNMENTS.map((alignment) => {
+        const zone = items[alignment] ?? [];
+        const appButtons = zone.includes('apps') && (
+          <TaskButtons
+            sizes={sizes}
+            alignment={alignment}
+            separate={config.taskbarButtons === 'separate'}
+            unpinnedOrder={unpinnedOrder}
+            setUnpinnedOrder={setUnpinnedOrder}
+          />
+        );
+        return (
+          <div
+            key={alignment}
+            data-taskbar-zone={alignment}
+            className={cn(
+              // Empty space hits the taskbar menu; controls keep their own menus.
+              'pointer-events-none z-0 flex gap-1 [&_button]:pointer-events-auto',
+              vertical && 'flex-col',
+              alignment === 'center' && 'justify-center-safe',
+              alignment === 'end' && 'justify-end-safe',
+            )}
+          >
+            {zone.includes('start') && (
+              <div data-focus-area="menu-bar" className="contents">
+                <StartMenu sizes={sizes} />
+              </div>
+            )}
+            {alignment !== 'start' && appButtons}
+            <div
+              data-taskbar-status
+              role="group"
+              aria-label="Status"
+              className={cn('flex shrink-0 items-center gap-1 empty:hidden', vertical ? 'flex-wrap justify-center px-1' : 'pl-1')}
+            >
+              {zone.map((item) => {
+                if (item === 'start' || item === 'apps' || item === 'clock') return null;
+                const Indicator = STATUS_ITEMS[item];
+                return <Indicator key={item} />;
+              })}
+            </div>
+            {zone.includes('clock') && (
+              <div data-taskbar-status className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
+                <ClockMenuItem />
+              </div>
+            )}
+            {alignment === 'start' && appButtons}
+          </div>
+        );
+      })}
+    </footer>
   );
 }
 
@@ -286,11 +347,16 @@ function StartSidebar({ onPower }: { onPower: (action: PowerAction) => void }) {
  * The taskbar's buttons: pinned apps first in pin order, then running apps
  * that aren't pinned, in the order they were dragged into or else launch
  * order. Dragging a button moves it, and dropping an unpinned one among the
- * pinned ones pins it there. Right-clicking between them offers the
- * taskbar's own settings. With `separate`, an app with windows has a button
+ * pinned ones pins it there. With `separate`, an app with windows has a button
  * for each of them in its place instead, dragged together.
  */
-function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boolean }) {
+function TaskButtons({ sizes, separate, alignment, unpinnedOrder, setUnpinnedOrder }: {
+  sizes: TaskbarSizes;
+  separate: boolean;
+  alignment: TaskbarAlignment;
+  unpinnedOrder: string[];
+  setUnpinnedOrder: (order: string[]) => void;
+}) {
   const actions = useWindowActions();
   const { closeApp } = actions;
   const { getApp, canUninstall, uninstallApp } = useInstalledApps();
@@ -325,7 +391,6 @@ function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boole
     [actions],
   );
 
-  const [unpinnedOrder, setUnpinnedOrder] = useState<string[]>([]);
   const launching = useLaunchingApps();
   const tileOf = (appId: string) => getApp(appId)?.dockAs ?? appId;
   // As in the Dock: unless it shows every workspace's windows, one on a
@@ -369,68 +434,68 @@ function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boole
     register(appId, el);
     registerDockTile(appId, el);
   }, [register]);
-  const menuAbove = useMenuAbove();
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild {...menuAbove.trigger}>
-        <div
-          role="toolbar"
-          aria-label="Apps"
-          aria-orientation={sizes.vertical ? 'vertical' : 'horizontal'}
-          data-focus-area="dock"
-          onKeyDown={(e) => moveAmongItems(e, 'button', sizes.vertical ? 'vertical' : 'horizontal')}
-          className={cn(
-            'flex flex-1 items-stretch gap-0.5 overflow-hidden',
-            sizes.vertical ? 'min-h-0 flex-col px-0.5' : 'min-w-0 py-0.5',
-          )}
-        >
-          {entryIds.map((appId) => {
-            const app = getApp(appId);
-            if (!app) return null;
-            const appWindows: TaskWindow[] = shownWindows
-              .filter((w) => windowTile(w, getApp) === appId && !w.closing)
-              .map((w) => ({ id: w.id, z: w.z, minimized: w.minimized, title: w.title, icon: w.icon, maximized: w.maximized }));
-            if (separate && appWindows.length > 0) {
-              return (
-                <WindowButtons
-                  key={appId}
-                  app={app}
-                  sizes={sizes}
-                  registerRef={registerRef}
-                  appWindows={appWindows}
-                  activeWindowId={activeWindowId}
-                  controls={controls}
-                  windowControls={windowControls}
-                  isPinned={pinned.includes(appId)}
-                  badge={badgeOf(appId)}
-                  onTogglePin={togglePin}
-                  onDragPointerDown={reorder.onPointerDown}
-                  onUninstall={canUninstall(appId) ? uninstall : undefined}
-                />
-              );
-            }
-            return (
-              <TaskButton
-                key={appId}
-                app={app}
-                sizes={sizes}
-                registerRef={registerRef}
-                appWindows={appWindows}
-                activeWindowId={activeWindowId}
-                controls={controls}
-                isPinned={pinned.includes(appId)}
-                badge={badgeOf(appId)}
-                onTogglePin={togglePin}
-                onDragPointerDown={reorder.onPointerDown}
-                onUninstall={canUninstall(appId) ? uninstall : undefined}
-              />
-            );
-          })}
-        </div>
-      </ContextMenuTrigger>
-      <TaskbarMenuContent above={menuAbove.content} />
-    </ContextMenu>
+    <div
+      role="toolbar"
+      aria-label="Apps"
+      aria-orientation={sizes.vertical ? 'vertical' : 'horizontal'}
+      data-focus-area="dock"
+      onKeyDown={(e) => moveAmongItems(e, 'button', sizes.vertical ? 'vertical' : 'horizontal')}
+      className={cn(
+        'flex flex-1 items-stretch gap-0.5 overflow-auto [scrollbar-width:none]',
+        sizes.vertical
+          ? 'min-h-0 flex-col px-0.5 has-[button]:min-h-14'
+          : 'min-w-0 py-0.5 has-[button]:min-w-16',
+        // The app strip can scroll. Its full contents must not push the center away.
+        alignment !== 'center' && '[contain:size]',
+        alignment === 'center' && 'justify-center-safe',
+        alignment === 'end' && 'justify-end-safe',
+      )}
+    >
+      {entryIds.map((appId) => {
+        const app = getApp(appId);
+        if (!app) return null;
+        const appWindows: TaskWindow[] = shownWindows
+          .filter((w) => windowTile(w, getApp) === appId && !w.closing)
+          .map((w) => ({ id: w.id, z: w.z, minimized: w.minimized, title: w.title, icon: w.icon, maximized: w.maximized }));
+        if (separate && appWindows.length > 0) {
+          return (
+            <WindowButtons
+              key={appId}
+              app={app}
+              sizes={sizes}
+              registerRef={registerRef}
+              appWindows={appWindows}
+              activeWindowId={activeWindowId}
+              controls={controls}
+              windowControls={windowControls}
+              isPinned={pinned.includes(appId)}
+              badge={badgeOf(appId)}
+              onTogglePin={togglePin}
+              onDragPointerDown={reorder.onPointerDown}
+              onUninstall={canUninstall(appId) ? uninstall : undefined}
+            />
+          );
+        }
+        return (
+          <TaskButton
+            key={appId}
+            app={app}
+            sizes={sizes}
+            registerRef={registerRef}
+            appWindows={appWindows}
+            activeWindowId={activeWindowId}
+            controls={controls}
+            isPinned={pinned.includes(appId)}
+            badge={badgeOf(appId)}
+            onTogglePin={togglePin}
+            onDragPointerDown={reorder.onPointerDown}
+            onUninstall={canUninstall(appId) ? uninstall : undefined}
+          />
+        );
+      })}
+    </div>
   );
 }
 

@@ -3,6 +3,7 @@ import { effectsFor } from '@/lib/effects';
 import { COLOR_FILTERS } from '@/lib/accessibility';
 import { CLICK_EFFECTS, TRAIL_EFFECTS } from '@/lib/cursorEffects';
 import { getNotificationState, setDoNotDisturb } from '@/lib/notificationCenter';
+import { moveTaskbarItem, resetTaskbarItems, taskbarItemAlignment, TASKBAR_ALIGNMENTS, TASKBAR_ITEMS, TASKBAR_ITEM_IDS, type TaskbarAlignment } from '@/lib/taskbarItems';
 import { coerce } from './parse';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { command } from './util';
@@ -22,11 +23,13 @@ interface Setting {
   field?: keyof AppConfig;
   get?: (ctx: CommandContext) => unknown;
   set?: (ctx: CommandContext, value: unknown) => void;
+  reset?: (ctx: CommandContext) => void;
   /** Values other than the choices it takes (an imported effect's id). */
   accepts?: (raw: string) => boolean;
 }
 
 const bool = { type: 'boolean' } as const;
+const TASKBAR_ITEMS_PREFIX = 'taskbar.items';
 
 const SETTINGS: Setting[] = [
   { key: 'appearance.theme', field: 'theme', help: 'Light, dark, or as the system prefers', param: { type: 'string', choices: ['light', 'dark', 'system'] } },
@@ -93,6 +96,22 @@ const SETTINGS: Setting[] = [
   { key: 'taskbar.style', field: 'taskbarStyle', help: 'A tall taskbar (Windows 7) or a slim one (Windows Vista)', param: { type: 'string', choices: ['tall', 'slim'] } },
   { key: 'taskbar.position', field: 'taskbarPosition', help: 'The screen edge the taskbar runs along', param: { type: 'string', choices: ['bottom', 'top', 'left', 'right'] } },
   { key: 'taskbar.buttons', field: 'taskbarButtons', help: 'A taskbar button per app, its windows combined, or one per window', param: { type: 'string', choices: ['combine', 'separate'] } },
+  ...TASKBAR_ITEM_IDS.map((item): Setting => {
+    const { label, alignment } = TASKBAR_ITEMS[item];
+    const set = (ctx: CommandContext, position: TaskbarAlignment) => ctx.updateConfig((current) => ({
+      ...current,
+      taskbarItemPositions: moveTaskbarItem(current.taskbarItemPositions, item, position),
+    }));
+    return {
+      key: `${TASKBAR_ITEMS_PREFIX}.${item}`,
+      field: 'taskbarItemPositions',
+      help: `Position of ${label.toLowerCase()} along the taskbar (start is left or top)`,
+      param: { type: 'string', choices: [...TASKBAR_ALIGNMENTS] },
+      get: (ctx) => taskbarItemAlignment(ctx.config.taskbarItemPositions, item),
+      set: (ctx, value) => set(ctx, value as TaskbarAlignment),
+      reset: (ctx) => set(ctx, alignment),
+    };
+  }),
   { key: 'display.zoom', field: 'zoomLevel', help: 'Scale everything on the desktop, in percent (reset for the display’s own); on DinOS each monitor has its own, din display set --zoom', param: { type: 'integer', min: 50, max: 200 } },
   { key: 'accessibility.reduce-motion', field: 'reduceMotion', help: 'Keep animation to what’s needed, in Din and its apps', param: bool },
   { key: 'accessibility.reduce-transparency', field: 'reduceTransparency', help: 'Solid panels, menus and windows instead of frosted glass (Themes’ Glass or Solid)', param: bool },
@@ -210,9 +229,15 @@ export const settingsArea: Area = {
       }
       return { data: value, text: `${setting.key} = ${shown(value)}` };
     }),
-    command('settings', 'reset', 'Put a setting back to its default', [KEY], (args, ctx) => {
-      const setting = find(args.string('key'));
-      if (setting.field) {
+    command('settings', 'reset', 'Put a setting back to its default (taskbar.items resets all item positions)', [KEY], (args, ctx) => {
+      const key = args.string('key');
+      if (key === TASKBAR_ITEMS_PREFIX) {
+        ctx.updateConfig(resetTaskbarItems);
+        return;
+      }
+      const setting = find(key);
+      if (setting.reset) setting.reset(ctx);
+      else if (setting.field) {
         const field = setting.field;
         ctx.updateConfig((current) => {
           const next = { ...current };

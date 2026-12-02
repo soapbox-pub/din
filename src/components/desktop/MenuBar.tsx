@@ -1135,8 +1135,8 @@ function ComputerAccountButton({ pubkey, onSelect }: { pubkey: string; onSelect:
 /**
  * Menu-bar clock: weekday, date, and time. Clicking opens a calendar beside
  * the notification center; a dot beside the time marks unread notifications.
- * In the taskbar it's the time over the date, Windows style, at the corner
- * of the screen; down a taskbar at the side, the time over the day and month.
+ * In the taskbar it's the time over the date, Windows style; down a taskbar
+ * at the side, the time over the day and month.
  */
 export const ClockMenuItem = memo(function ClockMenuItem() {
   const { hasUnread, doNotDisturb } = useNotificationsBadge();

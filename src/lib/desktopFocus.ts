@@ -43,13 +43,13 @@ export function currentArea(): FocusArea | null {
 /** Give the keyboard to a part of the desktop; false when it isn't on screen. */
 export function focusArea(area: FocusArea): boolean {
   const el = areaElement(area);
-  const first = el && focusablesIn(el)[0];
+  const first = el && focusablesIn(el).find((item) => item.closest('[data-focus-area]') === el);
   if (!first) return false;
   if (!currentArea()) {
     const active = document.activeElement;
     returnTo = active instanceof HTMLElement && active !== document.body ? active : null;
   }
-  first.focus({ preventScroll: true });
+  first.focus();
   return true;
 }
 
