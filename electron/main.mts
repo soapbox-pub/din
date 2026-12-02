@@ -88,7 +88,7 @@ import { BLOSSOM_SCHEME, registerBlossomProtocol } from './blossom.mts';
 import { isProgram, registerNativeAppHandlers, rescanNativeApps, runProgram, terminalAppCommand, terminalEnvironment } from './native-apps.mts';
 import { registerNostrFlatpakHandlers } from './nostr-flatpaks.mts';
 import { registerNativeDisplayHandlers, sessionBusAddress } from './native-display.mts';
-import { attachLayoutKeys, registerKeyboardHandlers } from './keyboard.mts';
+import { attachLayoutKeys, handleLayoutHotkey, registerKeyboardHandlers } from './keyboard.mts';
 import { registerDateTimeHandlers } from './datetime.mts';
 import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers } from './network.mts';
 import { isOnionProxyCertificate } from './onion-proxy.mts';
@@ -4144,6 +4144,7 @@ function watchShellHotkeys(): void {
     else if (line === 'display-switch') switchAirPlayMode();
     else if (line === 'copilot') sendToShell('shortcut', { action: 'assistant', send: true } satisfies ShellShortcut);
     else if (line === 'copilot-released') sendToShell('shortcut', { action: 'assistant-released' } satisfies ShellShortcut);
+    else handleLayoutHotkey(line);
   });
 }
 

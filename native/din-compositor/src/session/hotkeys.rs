@@ -10,6 +10,8 @@
 //!   Microsoft's design): the assistant's prompt, held to speak to it. XKB
 //!   makes F23 XF86TouchpadOff, or XF86Assistant with Shift and Super. Its
 //!   release is told too, since a hold ends there.
+//! - The layout shortcuts on DinOS: Ctrl+Space and Ctrl+Alt+Space, before
+//!   an input method can use them to change a composition.
 //!
 //! Chromium gives their keysyms no DOM key, so Din sees each as key
 //! "Unidentified" with no code, like any other key it can't name. Din used
@@ -124,13 +126,19 @@ impl State {
     /// The evdev key CODE went down (PRESSED) or up: tell Din, if it's one of its.
     pub fn hotkey(&mut self, code: u32, pressed: bool) {
         let Some(name) = name(code, pressed) else { return };
-        let Some(client) = self.hotkeys.client.as_mut() else { return };
+        self.send_hotkey(name);
+    }
+
+    pub fn send_hotkey(&mut self, name: &str) -> bool {
+        let Some(client) = self.hotkeys.client.as_mut() else { return false };
         if let Err(err) = client.write_all(format!("{name}\n").as_bytes()) {
             if err.kind() != std::io::ErrorKind::WouldBlock {
                 info!("hotkeys: Din's connection closed: {err}");
                 self.hotkeys.client = None;
             }
+            return false;
         }
+        true
     }
 }
 

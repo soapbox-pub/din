@@ -330,7 +330,14 @@ function layoutCatalog(): Promise<LayoutEntry[]> {
       for (const file of ['evdev.lst', 'base.lst']) {
         try {
           const entries = parseRulesList(await fs.readFile(path.join(dir, file), 'utf8'));
-          if (entries.length > 0) return entries.sort((a, b) => a.name.localeCompare(b.name));
+          if (entries.length > 0) {
+            if (onShell && process.env.DIN_JAPANESE_IME) {
+              for (const entry of entries) {
+                if (entry.layout === 'jp') entry.name += ' · Mozc';
+              }
+            }
+            return entries.sort((a, b) => a.name.localeCompare(b.name));
+          }
         } catch {
           // try the next
         }
@@ -446,6 +453,7 @@ function canSwitch(groups: LayoutChoice[]): boolean {
 }
 
 const recentFile = () => path.join(app.getPath('userData'), 'keyboard-recent.json');
+let recentWrite = Promise.resolve();
 
 async function loadRecent(): Promise<void> {
   try {
@@ -459,7 +467,9 @@ async function loadRecent(): Promise<void> {
 function saveRecent(): void {
   const file = recentFile();
   const temp = `${file}.${process.pid}`;
-  void fs.writeFile(temp, JSON.stringify(recent))
+  const text = JSON.stringify(recent);
+  recentWrite = recentWrite
+    .then(() => fs.writeFile(temp, text))
     .then(() => fs.rename(temp, file))
     .catch((error) => console.error('keyboard: saving the layout in use failed:', error));
 }
@@ -486,6 +496,7 @@ async function tellShell(keymap: Keymap, group: number): Promise<void> {
 }
 
 let told = '';
+let shellWrite = Promise.resolve();
 
 /**
  * Recompute the keymap in effect and tell everyone who needs it: din-shell
@@ -500,7 +511,7 @@ function update(): void {
   const shell = JSON.stringify([current, active]);
   if (shell !== told) {
     told = shell;
-    void tellShell(current, active);
+    shellWrite = shellWrite.then(() => tellShell(current, active));
     for (const listener of statusListeners) listener();
   }
   const next = withGroups(current, [groups[active], ...groups.filter((_, i) => i !== active)].filter(Boolean));
@@ -683,6 +694,13 @@ function switchFromKeyboard(direction: 'previous' | 'next'): void {
   // select() reorders recent; the run keeps the order it started with.
   chain.at = (chain.at + 1) % chain.order.length;
   select(chain.order[chain.at]);
+}
+
+/** din-shell handles these before the IME has a chance to consume them. */
+export function handleLayoutHotkey(line: string): void {
+  if (line === 'layout-previous') switchFromKeyboard('previous');
+  else if (line === 'layout-next') switchFromKeyboard('next');
+  else if (line === 'layout-end') chain = null;
 }
 
 /** Take the switching keys in CONTENTS: the shell's, or any guest's that has focus. */

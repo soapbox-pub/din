@@ -910,6 +910,7 @@ impl State {
         let pointer =
             self.pointer_visible().then(|| self.seat.get_pointer().map(|p| p.current_location())).flatten();
         let Some(index) = self.backend.heads.iter().position(|h| h.id == id) else { return };
+        let input_popup = self.input_popup();
         let Backend { heads, renderer, .. } = &mut self.backend;
         let head = &mut heads[index];
         let Some(screen) = head.screen.as_mut() else { return };
@@ -939,6 +940,7 @@ impl State {
             cursors: &mut self.cursor,
             magnify: self.shake.scale(),
             dnd_icon: self.dnd_icon.as_ref(),
+            input_popup,
             zoom: self.accessibility.zoom,
             direct: self.direct.element(),
         };
@@ -1093,6 +1095,13 @@ impl State {
         }
         if let Some(icon) = &self.dnd_icon {
             send_frames_surface_tree(&icon.surface, output, now, throttle, |_, _| Some(output.clone()));
+        }
+        if let Some((surface, at)) = self.input_popup() {
+            if self.space.output_geometry(output).is_some_and(|area| {
+                area.overlaps(smithay::desktop::utils::bbox_from_surface_tree(&surface, at))
+            }) {
+                send_frames_surface_tree(&surface, output, now, throttle, |_, _| Some(output.clone()));
+            }
         }
     }
 
