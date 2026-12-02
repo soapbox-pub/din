@@ -106,6 +106,7 @@ import type { Hook, SandboxConfig } from './server-hooks.mts';
 import {
   bindVolumes,
   composeCopies,
+  composeMetadata,
   composeVariables,
   secretVariables,
   MAX_COMPOSE_BYTES,
@@ -196,8 +197,6 @@ const TOR_PROXY_PORT = '9050';
 
 const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yaml', 'compose.yml'];
 const MANIFEST = 'umbrel-app.yml';
-/** A folder's compose file's icon, beside it. */
-const FOLDER_ICONS = ['icon.svg', 'icon.png'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const QUICK_MS = 30_000;
 /** Pulling and building can take a long time on a slow connection. */
@@ -513,30 +512,32 @@ async function serverManifest(id: string): Promise<{ manifest: Manifest | null; 
   if (format === 'umbrel') return { ...(await readManifest(serverPath(id))), format };
   if (!composeFileIn(serverPath(id))) return { manifest: null, error: 'It has no compose file.', format };
   const n = record(id).nostr;
-  // A folder's app says its name with compose's own `name:`, and its icon
-  // is an icon.svg or icon.png beside its compose file.
+  // What the file's x-metadata says of it, under what its release on Nostr
+  // said, which is what Discover showed; the name then compose's own
+  // project name, then the folder's.
   const { doc } = await composeSource(id).catch(() => ({ doc: null }));
-  const named = typeof doc?.name === 'string' && doc.name.trim() ? doc.name.trim().slice(0, 64) : null;
+  const meta = composeMetadata(doc);
+  const project = typeof doc?.name === 'string' && doc.name.trim() ? doc.name.trim().slice(0, 64) : null;
   const folder = isLocal(id) ? path.basename(serverDir(id)) : id;
-  const icon = n ? n.icon : (FOLDER_ICONS.find((f) => fs.existsSync(path.join(serverDir(id), f))) ?? null);
+  const icon = n?.icon ?? meta.icon ?? null;
   return {
     format,
     error: null,
     manifest: {
       id: n?.identifier ?? id,
-      name: n?.name ?? named ?? folder,
-      tagline: n?.summary ?? null,
-      category: null,
+      name: n?.name ?? meta.name ?? project ?? folder,
+      tagline: n?.summary ?? meta.summary ?? null,
+      category: meta.categories?.[0] ?? null,
       version: n?.version ?? null,
       port: null,
       path: null,
-      description: n?.description ?? null,
+      description: n?.description ?? meta.description ?? null,
       developer: null,
-      website: n?.website ?? null,
-      repo: n?.repository ?? null,
+      website: n?.website ?? meta.url ?? null,
+      repo: n?.repository ?? meta.repository ?? null,
       support: null,
       icon,
-      gallery: [],
+      gallery: meta.images ?? [],
       releaseNotes: null,
       dependencies: [],
       implements: [],

@@ -952,9 +952,14 @@ picks and keeps (the file's own `published` where it's free); the server's
 page is the port named `web`, else the first whose `app_protocol` is http,
 else the first TCP port. Each named volume is a folder of the server's,
 `volumes/<name>/`, a bind of the local driver, which Podman fills from the
-image the first time as it does a volume of its own. A folder's app is
-named by compose's own top-level `name:`, and its icon is an `icon.svg` or
-`icon.png` beside its compose file. Inline
+image the first time as it does a volume of its own. What the app is
+called and looks like is a top-level `x-metadata` (compose leaves `x-`
+fields alone): `name`, `summary`, `description`, `icon` and `images` (https,
+or paths in its folder), `categories`, `url`, `repository` and `license`,
+named after a NIP-82 app's tags so that publishing one is a matter of
+copying them. Without a `name` there, it's compose's own `name:`, then the
+folder's. For an app from Nostr, its release's app event comes first, being
+what Discover showed. Inline
 `configs: content:` takes the place of templates. Apps that depend on one
 another aren't expressible yet; an app brings what it needs in its own file.
 

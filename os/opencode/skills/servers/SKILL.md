@@ -123,9 +123,26 @@ volumes:
 - **Never put a secret in the file**: a secret from `environment:` is made
   by Din (the server's page shows it, and `din servers show <id> --secrets`;
   use one for a password the user signs in with); a setting is the user's.
-- **Name and icon**: a folder's app takes its name from compose's top-level
-  `name:` (`name: My Relay`), and its icon from an `icon.svg` or `icon.png`
-  beside the compose file.
+- **What it's called**: a top-level `x-metadata` block says what the app
+  is, its fields named after a NIP-82 app's tags:
+
+  ```yaml
+  x-metadata:
+    name: My Relay
+    summary: A Nostr relay for my friends
+    description: |
+      What it is, for the Servers app.
+    icon: icon.svg            # a path in the folder, or https
+    images: [screenshots/1.png]
+    categories: [social]
+    url: https://…
+    repository: https://…
+    license: MIT
+  ```
+
+  Without a `name` there, the app is called by compose's `name:` (the
+  project's id, lowercase), then the folder's name; without an `icon`, it
+  has none.
 - **Paths**: relative paths (`./data:/data`, `build: .`) are the folder's.
   For data, prefer named volumes, which Din keeps with the server.
 - **One file**: a server app is its compose file alone (no files beside it

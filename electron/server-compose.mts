@@ -51,6 +51,47 @@ export interface ComposeVariable {
 
 const VARIABLE = /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])((?:[^}\\]|\\.)*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
 
+/**
+ * What a compose file says of the app it is, for the Servers app: its
+ * top-level `x-metadata`, its fields named after a NIP-82 app's tags.
+ * Values of the wrong type are ignored; a relative icon or image is the
+ * folder's, which the caller checks.
+ */
+export interface ComposeMetadata {
+  name?: string;
+  summary?: string;
+  description?: string;
+  icon?: string;
+  images?: string[];
+  categories?: string[];
+  url?: string;
+  repository?: string;
+  license?: string;
+}
+
+const field = (v: unknown, max = 512): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+const texts = (v: unknown): string[] | undefined => {
+  const list = (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).map((x) => field(x)).filter((x): x is string => !!x);
+  return list.length ? [...new Set(list)].slice(0, 16) : undefined;
+};
+
+export function composeMetadata(doc: Json | null): ComposeMetadata {
+  const own = doc && typeof doc['x-metadata'] === 'object' && doc['x-metadata'] && !Array.isArray(doc['x-metadata']) ? (doc['x-metadata'] as Json) : {};
+  const out: ComposeMetadata = {
+    name: field(own.name, 128),
+    summary: field(own.summary),
+    description: field(own.description, 20_000),
+    icon: field(own.icon),
+    images: texts(own.images),
+    categories: texts(own.categories),
+    url: field(own.url),
+    repository: field(own.repository),
+    license: field(own.license, 64),
+  };
+  for (const key of Object.keys(out) as (keyof ComposeMetadata)[]) if (out[key] === undefined) delete out[key];
+  return out;
+}
+
 /** The variables a compose file reads, in the order it first reads them, and those its secrets come from. */
 export function composeVariables(text: string, doc: Json | null): ComposeVariable[] {
   const secrets = secretVariables(doc);
