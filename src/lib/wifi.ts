@@ -33,6 +33,30 @@ export interface WifiStatus {
   device: WifiDeviceStatus | null;
   /** The first wired (ethernet) adapter, or null when none exists. */
   ethernet: WifiDeviceStatus | null;
+  /** How far the network reaches (electron/captive-portal.mts). */
+  connectivity: Connectivity;
+  /** Where to sign in, while a captive portal stands in the way. */
+  portalUrl: string | null;
+  /** The network asking for it, while `portal`. */
+  portalNetwork: string | null;
+}
+
+/**
+ * How far the network reaches: the internet (`full`), only a sign-in page
+ * (`portal`, a captive portal: a hotel's or café's), a network but not the
+ * internet (`limited`), no network (`none`), or not yet known.
+ */
+export type Connectivity = 'full' | 'portal' | 'limited' | 'none' | 'unknown';
+
+export interface ConnectivityState {
+  connectivity: Connectivity;
+  portalUrl: string | null;
+  portalNetwork: string | null;
+}
+
+/** Where to sign in, when the network wants that before it reaches the internet; else null. */
+export function portalSignInUrl(status: Partial<ConnectivityState> | undefined): string | null {
+  return status?.connectivity === 'portal' && status.portalUrl ? status.portalUrl : null;
 }
 
 /** Whether a wired ethernet link is currently up. */
@@ -216,6 +240,8 @@ export interface WifiBridge {
   forget(uuid: string): Promise<void>;
   /** Turn the WiFi radio on or off; on resets the adapter first where `canReset`. */
   setRadio(enabled: boolean): Promise<void>;
+  /** Check now whether the network reaches the internet or wants a sign-in first. */
+  checkConnectivity(): Promise<ConnectivityState>;
 }
 
 declare global {

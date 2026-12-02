@@ -1,5 +1,7 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { hasTabConsumer, publishTabCommand } from '@/lib/browserTabBus';
 import { getWifiBridge } from '@/lib/wifi';
 import type {
   NewWifiNetwork,
@@ -38,6 +40,34 @@ export function useWifiStatus() {
     refetchInterval: 30_000,
     retry: false,
   });
+}
+
+/**
+ * Opening a network's sign-in page (a captive portal's) in the Web Browser.
+ * It's the one page that can load before signing in, so it goes in a tab
+ * like any other, in a new window when no browser is open.
+ */
+export function useOpenSignInPage() {
+  const { open } = useWindowActions();
+  return useCallback(
+    (url: string) => {
+      if (!hasTabConsumer()) open('web-browser');
+      publishTabCommand({ type: 'open', url });
+    },
+    [open],
+  );
+}
+
+/**
+ * Has Din look again at whether the network wants a sign-in, while
+ * `enabled` (a panel about the network being open): it checks on its own
+ * as the network changes and every so often, but someone looking may just
+ * have signed in.
+ */
+export function useConnectivityCheck(enabled: boolean) {
+  useEffect(() => {
+    if (enabled) void getWifiBridge()?.checkConnectivity().catch(() => {});
+  }, [enabled]);
 }
 
 /** How many lists of networks are on screen, and so want scanning for. */

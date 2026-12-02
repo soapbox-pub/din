@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { app, ipcMain, session } from 'electron';
+import { connectivityState } from './captive-portal.mts';
 import { setOnionProxyTorPort, startOnionProxy } from './onion-proxy.mts';
 import { HOTSPOT_IFACE, withoutHotspot } from './quickshare-hotspot.mts';
 import { CommandError, runCommand } from './system.mts';
@@ -1030,10 +1031,11 @@ export function registerWifiHandlers(options: {
         canReset: Boolean(WIFI_HELPER),
         device,
         ethernet,
+        ...connectivityState(),
       };
     } catch (error) {
       if (messageOf(error) === 'nmcli-missing') {
-        return { available: false, radioEnabled: false, canReset: false, device: null, ethernet: null };
+        return { available: false, radioEnabled: false, canReset: false, device: null, ethernet: null, ...connectivityState() };
       }
       throw error;
     }

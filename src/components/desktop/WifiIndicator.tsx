@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   Check,
   EthernetPort,
+  Globe,
   Loader2,
   Lock,
   Settings2,
@@ -25,9 +26,11 @@ import { PopoverClose } from '@/components/ui/popover';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { trayFooter, trayFooterButton, trayHeader, trayRowClass, trayRuleBottom, trayTitle, trayTokenClass } from './trayPanel';
-import { cleanWifiError, isEnterprise, isEthernetConnected, isSecured, savedFor } from '@/lib/wifi';
+import { cleanWifiError, isEnterprise, isEthernetConnected, isSecured, portalSignInUrl, savedFor } from '@/lib/wifi';
 import type { WifiNetwork } from '@/lib/wifi';
 import {
+  useConnectivityCheck,
+  useOpenSignInPage,
   useSavedNetworks,
   useWifiMutations,
   useWifiNetworks,
@@ -52,6 +55,9 @@ export function WifiPopoverBody() {
   const saved = useSavedNetworks();
   const { connect, disconnect, setRadio } = useWifiMutations();
   const { open } = useWindowActions();
+  const openSignInPage = useOpenSignInPage();
+  const signInUrl = portalSignInUrl(status.data);
+  useConnectivityCheck(status.data?.available === true);
 
   // SSID whose inline password form is open, if any.
   const [joining, setJoining] = useState<string | null>(null);
@@ -90,6 +96,27 @@ export function WifiPopoverBody() {
 
       {/* One scroller for Ethernet and the networks, so they share its gutter and line up. */}
       <div className="max-h-80 overflow-y-auto p-2">
+        {signInUrl !== null && (
+          <PopoverClose asChild>
+            <button
+              type="button"
+              onClick={() => openSignInPage(signInUrl)}
+              className={cn(trayRowClass(), 'mb-0.5')}
+            >
+              <span className={trayTokenClass(true)}>
+                <Globe className="size-4" aria-hidden />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">
+                  Sign in to {status.data?.portalNetwork ?? 'this network'}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  It needs you to sign in before it reaches the internet
+                </span>
+              </span>
+            </button>
+          </PopoverClose>
+        )}
         {ethernet && (
           <div className={cn(trayRowClass(true), 'mb-0.5')}>
             <span className={trayTokenClass(true)}>

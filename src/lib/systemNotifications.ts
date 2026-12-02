@@ -52,6 +52,8 @@ export interface SystemNotification {
    * launch params a click opens the app with, open or not.
    */
   launch?: Record<string, string>;
+  /** For DinOS's own (electron/captive-portal.mts): a page a click opens in the Web Browser. */
+  url?: string;
   /**
    * A Din app's running task (electron/din-app-workers.mts): it can't be
    * dismissed, only stopped with its `din:stop` action, and acting on it

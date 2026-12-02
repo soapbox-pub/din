@@ -76,7 +76,7 @@ import { useWifiNetworks, useWifiStatus } from '@/hooks/useWifi';
 import { useBatteryStatus } from '@/hooks/usePower';
 import { useAudioStatus } from '@/hooks/useAudio';
 import { useBrightnessStatus } from '@/hooks/useBrightness';
-import { getWifiBridge, isEthernetConnected } from '@/lib/wifi';
+import { getWifiBridge, isEthernetConnected, portalSignInUrl } from '@/lib/wifi';
 import { chargeMark, getPowerBridge, isBatteryCritical, summarizePower } from '@/lib/power';
 import { PowerDialog, type PowerAction } from '@/components/desktop/PowerDialog';
 import { getAudioBridge } from '@/lib/audio';
@@ -720,7 +720,7 @@ export const AirPlayMenuItem = memo(function AirPlayMenuItem() {
           aria-label={label}
           title={label}
           className={cn(
-            'size-7 rounded-md hover:bg-foreground/10 hover:text-foreground',
+            'relative size-7 rounded-md hover:bg-foreground/10 hover:text-foreground',
             sharing.length > 0
               ? 'bg-selected text-foreground'
               : data.available ? 'text-foreground/90' : 'text-muted-foreground',
@@ -926,15 +926,17 @@ export const WifiMenuItem = memo(function WifiMenuItem() {
 
   const current = networks.data?.find((n) => n.inUse) ?? null;
   const connected = radioEnabled && current != null;
+  const signIn = portalSignInUrl(status.data) !== null;
 
   // A wired link takes visual priority over Wi-Fi when both are up.
-  const label = ethernet
+  const linkLabel = ethernet
     ? 'Connected via Ethernet'
     : !radioEnabled
       ? 'Wi-Fi off'
       : connected
         ? `Wi-Fi connected to ${current.ssid}`
         : 'Wi-Fi not connected';
+  const label = signIn ? `${linkLabel}, sign-in required` : linkLabel;
 
   return (
     <Popover>
@@ -957,6 +959,10 @@ export const WifiMenuItem = memo(function WifiMenuItem() {
             <WifiSignalIcon signal={current.signal} className="size-4.5" />
           ) : (
             <WifiXIcon className="size-4.5" />
+          )}
+          {/* The network wants a sign-in before it reaches the internet. */}
+          {signIn && (
+            <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-ink-accent ring-1 ring-background/60" />
           )}
         </Button>
       </PopoverTrigger>

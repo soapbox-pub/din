@@ -615,6 +615,12 @@ expose('wifi', {
    * @param {boolean} enabled
    */
   setRadio: (enabled) => ipcRenderer.invoke('wifi:setRadio', enabled),
+
+  /**
+   * Check now whether the network reaches the internet or stands a sign-in
+   * page (a captive portal) in its way (electron/captive-portal.mts).
+   */
+  checkConnectivity: () => ipcRenderer.invoke('wifi:checkConnectivity'),
 });
 
 // VPN bridge (window.dinos.vpn), backed by the vpn:* handlers in main.mts (nmcli /

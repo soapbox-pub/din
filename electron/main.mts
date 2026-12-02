@@ -90,6 +90,7 @@ import { registerNostrFlatpakHandlers } from './nostr-flatpaks.mts';
 import { registerNativeDisplayHandlers, sessionBusAddress } from './native-display.mts';
 import { attachLayoutKeys, registerKeyboardHandlers } from './keyboard.mts';
 import { registerDateTimeHandlers } from './datetime.mts';
+import { captivePortalNetworkChanged, registerCaptivePortal } from './captive-portal.mts';
 import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers } from './network.mts';
 import { isOnionProxyCertificate } from './onion-proxy.mts';
 import { registerFirewallHandlers } from './firewall.mts';
@@ -3451,6 +3452,8 @@ function registerSystemEvents(): void {
         if (topic === 'audio') followAudioDevices();
         // A network with a proxy of its own may have come up or gone down.
         if (topic === 'network') void refreshWifiProxy().catch(() => {});
+        // A network just joined may put a sign-in page before the internet.
+        if (topic === 'network') captivePortalNetworkChanged();
         // Tor reconnects, or goes quiet, with the network.
         if (topic === 'network') torNetworkChanged();
         // A network just joined has its AirPlay receivers looked for at once.
@@ -6907,6 +6910,7 @@ app.whenReady().then(async () => {
     torSession: torBrowserSession(),
   });
   registerVpnHandlers({ assertShellSender });
+  registerCaptivePortal({ assertShellSender, sendToShell });
   registerTorHandlers({ assertShellSender, sendToShell });
   registerFirewallHandlers({ assertShellSender, sendToShell });
   registerSiteLocationHandlers({ assertShellSender, sendToShell });
