@@ -718,7 +718,8 @@ expose('tor', {
 
 /**
  * @typedef {{ protocol: 'tcp' | 'udp' | 'both', from: number, to: number, name: string }} FirewallRule
- * @typedef {{ canChange: boolean, manager: 'dinos' | 'firewalld' | null, active: boolean | null, rules: FirewallRule[] }} FirewallStatus
+ * @typedef {{ enabled: boolean, running: boolean, keys: number, user: string }} RemoteLogin
+ * @typedef {{ canChange: boolean, manager: 'dinos' | 'firewalld' | null, active: boolean | null, rules: FirewallRule[], remoteLogin: RemoteLogin | null }} FirewallStatus
  */
 
 // Firewall bridge (window.dinos.firewall), backed by the firewall:* handlers
@@ -741,6 +742,13 @@ expose('firewall', {
    * @returns {Promise<FirewallStatus>}
    */
   remove: (rule) => ipcRenderer.invoke('firewall:remove', rule),
+
+  /**
+   * Turn Remote Login, DinOS's SSH server, on or off.
+   * @param {boolean} on
+   * @returns {Promise<FirewallStatus>}
+   */
+  setRemoteLogin: (on) => ipcRenderer.invoke('firewall:setRemoteLogin', on),
 
   /**
    * With firewalld: let in the ports Din's own features listen on.

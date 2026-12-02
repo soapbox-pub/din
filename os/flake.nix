@@ -157,8 +157,9 @@
         # Installer app puts DinOS on the computer's own disk.
         image = makeImage self.nixosConfigurations.dinos;
 
-        # `nix build ./os#debug-image`: the image with sshd and mDNS. Add an
-        # authorized key to /root/.ssh on the written drive before booting.
+        # `nix build ./os#debug-image`: the image with SSH on from the first
+        # boot, root login too, and mDNS. Add an authorized key to /root/.ssh
+        # on the written drive before booting.
         debug-image = makeImage self.nixosConfigurations.dinos-debug;
 
         # `nix build ./os#vm` -> ./result/bin/run-dinos-vm demos the same

@@ -459,8 +459,12 @@ by the soapbox.pub key, with the file on Blossom.
 `npm run os:release -- --stage-only` builds it into `.release-artifacts/`
 without publishing anything. Installed systems don't use releases.
 
-For debugging on real hardware, `nix build ./os#debug-image` builds the same
-image plus an SSH server (key-only) and mDNS (`dinos.local`). No key is baked
+DinOS has an SSH server, keys only, with no root login, off until Remote
+Login is turned on in Settings → Firewall (`din firewall remote-login on`,
+`os/din-ssh.sh`); put a public key in `~/.ssh/authorized_keys` to log in as
+`din`. For debugging on real hardware, `nix build ./os#debug-image` builds
+the same image with it on from the first boot, plus root login by key and
+mDNS (`dinos.local`). No key is baked
 in: after writing the drive, mount its root partition and put a public key in
 `/root/.ssh/authorized_keys`, and a NetworkManager profile in
 `/etc/NetworkManager/system-connections/` (mode 600) if the machine needs

@@ -264,7 +264,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'System',
     name: 'Firewall',
     icon: Shield,
-    search: ['Allowed ports', 'Allow a port', 'What it’s for', 'Port', 'Protocol', 'TCP', 'UDP', 'open a port', 'port forwarding', 'incoming connections', 'LocalSend', 'game server', 'server', 'iptables', 'security', 'network'],
+    search: ['Allowed ports', 'Allow a port', 'What it’s for', 'Port', 'Protocol', 'TCP', 'UDP', 'Remote Login', 'SSH', 'sshd', 'authorized_keys', 'open a port', 'port forwarding', 'incoming connections', 'LocalSend', 'game server', 'server', 'iptables', 'security', 'network'],
   },
   {
     id: 'datetime',
