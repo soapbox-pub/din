@@ -27,29 +27,55 @@ export const TASKBAR_ITEMS = {
 } as const satisfies Record<string, { label: string; alignment: TaskbarAlignment }>;
 
 export type TaskbarItem = keyof typeof TASKBAR_ITEMS;
-export type TaskbarLayout = Record<TaskbarItemPosition, readonly TaskbarItem[]>;
+export type BarLayout<Item extends string> = Record<TaskbarItemPosition, readonly Item[]>;
+export type TaskbarLayout = BarLayout<TaskbarItem>;
 export const TASKBAR_ITEM_IDS = Object.keys(TASKBAR_ITEMS) as TaskbarItem[];
 
+export type MenuBarItem = Exclude<TaskbarItem, 'start' | 'apps'> | 'launcher' | 'app-menus';
+export type MenuBarLayout = BarLayout<MenuBarItem>;
+export type BarItem = TaskbarItem | MenuBarItem;
+export type BarLayoutField = 'taskbarLayout' | 'menuBarLayout';
+
+export const DEFAULT_MENU_BAR_LAYOUT: MenuBarLayout = {
+  start: ['launcher', 'app-menus'],
+  center: ['clock'],
+  end: ['recording', 'studio', 'screen-share', 'workspaces', 'tray', 'assistant',
+    'keyboard', 'airplay', 'brightness', 'volume', 'battery', 'bluetooth', 'wifi', 'account'],
+  hidden: [],
+};
+export const MENU_BAR_ITEM_IDS = Object.values(DEFAULT_MENU_BAR_LAYOUT).flat();
+
+export function barItemLabel(item: BarItem): string {
+  switch (item) {
+    case 'launcher': return 'App launcher';
+    case 'app-menus': return 'Application menus';
+    default: return TASKBAR_ITEMS[item].label;
+  }
+}
+
 export function legacyTaskbarLayout(positions: Partial<Record<TaskbarItem, TaskbarItemPosition>>): TaskbarLayout {
-  const grouped = Object.groupBy(TASKBAR_ITEM_IDS, (item) => positions[item] ?? TASKBAR_ITEMS[item].alignment);
-  const start = grouped.start ?? [];
+  const grouped: Record<TaskbarItemPosition, TaskbarItem[]> = { start: [], center: [], end: [], hidden: [] };
+  for (const item of TASKBAR_ITEM_IDS) {
+    const position = positions[item] ?? TASKBAR_ITEMS[item].alignment;
+    grouped[position].push(item);
+  }
   // The old layout always put the app strip after the other items on the left.
-  return {
-    start: start.includes('apps') ? [...start.filter((item) => item !== 'apps'), 'apps'] : start,
-    center: grouped.center ?? [],
-    end: grouped.end ?? [],
-    hidden: grouped.hidden ?? [],
-  };
+  const appsIndex = grouped.start.indexOf('apps');
+  if (appsIndex !== -1) {
+    grouped.start.splice(appsIndex, 1);
+    grouped.start.push('apps');
+  }
+  return grouped;
 }
 
 export const DEFAULT_TASKBAR_LAYOUT = legacyTaskbarLayout({});
 
-export function taskbarItemPosition(layout: TaskbarLayout, item: TaskbarItem): TaskbarItemPosition {
-  return TASKBAR_ITEM_POSITIONS.find((position) => layout[position].includes(item)) ?? TASKBAR_ITEMS[item].alignment;
+export function barItemPosition<Item extends string>(layout: BarLayout<Item>, item: Item): TaskbarItemPosition {
+  return TASKBAR_ITEM_POSITIONS.find((position) => layout[position].includes(item)) ?? 'hidden';
 }
 
-export function moveTaskbarItem(layout: TaskbarLayout, item: TaskbarItem, to: TaskbarItemPosition, before?: TaskbarItem): TaskbarLayout {
-  const from = taskbarItemPosition(layout, item);
+export function moveBarItem<Item extends string>(layout: BarLayout<Item>, item: Item, to: TaskbarItemPosition, before?: Item): BarLayout<Item> {
+  const from = barItemPosition(layout, item);
   if (before === item) return layout;
   const destination = layout[to].filter((id) => id !== item);
   const index = before ? destination.indexOf(before) : destination.length;
@@ -58,15 +84,15 @@ export function moveTaskbarItem(layout: TaskbarLayout, item: TaskbarItem, to: Ta
   return { ...layout, [from]: layout[from].filter((id) => id !== item), [to]: destination };
 }
 
-export function resetTaskbarItem(layout: TaskbarLayout, item: TaskbarItem): TaskbarLayout {
-  const position = TASKBAR_ITEMS[item].alignment;
-  const defaults = DEFAULT_TASKBAR_LAYOUT[position];
+export function resetBarItem<Item extends string>(layout: BarLayout<Item>, defaultLayout: BarLayout<Item>, item: Item): BarLayout<Item> {
+  const position = barItemPosition(defaultLayout, item);
+  const defaults = defaultLayout[position];
   const before = defaults.slice(defaults.indexOf(item) + 1).find((id) => layout[position].includes(id));
-  return moveTaskbarItem(layout, item, position, before);
+  return moveBarItem(layout, item, position, before);
 }
 
-export function resetTaskbarLayout(config: Partial<AppConfig>): Partial<AppConfig> {
+export function resetBarLayout(config: Partial<AppConfig>, field: BarLayoutField): Partial<AppConfig> {
   const next = { ...config };
-  delete next.taskbarLayout;
+  delete next[field];
   return next;
 }

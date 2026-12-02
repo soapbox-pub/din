@@ -108,6 +108,14 @@ export const appsArea: Area = {
       const apps = await call(native.fileHandlers(args.string('file')));
       return { data: apps.map((app) => ({ id: app.id, name: app.name })), text: apps.map((app) => `${app.id}\t${app.name}`).join('\n') || 'No installed app opens it' };
     }),
+    ...(['pin', 'unpin'] as const).map((verb) => command('apps', verb, verb === 'pin'
+      ? 'Keep an app in the Dock or taskbar'
+      : 'Remove an app from the Dock or taskbar pins', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps.filter((entry) => !entry.hidden), args.string('app'), (entry) => [entry.id, entry.name], 'app');
+      ctx.setAppPinned(app.dockAs ?? app.id, verb === 'pin');
+    })),
     command('apps', 'install', 'Install a website as an app', [
       { name: 'url', type: 'string', positional: true, help: 'Its https URL' },
       { name: 'name', type: 'string', optional: true, help: 'What to call it (default: its host)' },

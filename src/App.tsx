@@ -18,7 +18,7 @@ import { AppConfig } from '@/contexts/AppContext';
 import { APP_RELAYS } from '@/lib/appRelays';
 import { instrumentQueryCache } from '@/lib/perfRuntime';
 import { loginStorage } from '@/lib/loginStorage';
-import { DEFAULT_TASKBAR_LAYOUT } from '@/lib/taskbarItems';
+import { DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT } from '@/lib/taskbarItems';
 import AppRouter from './AppRouter';
 
 const head = createHead({
@@ -97,12 +97,15 @@ const defaultConfig: AppConfig = {
   dockMagnificationScale: 1.5,
   dockSize: 80,
   dockStyle: 'none',
+  dockAlignment: 'center',
+  dockShowRunningApps: true,
   hiddenBadges: [],
   dockAllWorkspaces: false,
   taskbarStyle: 'tall',
   taskbarPosition: 'bottom',
   taskbarButtons: 'combine',
   taskbarLayout: DEFAULT_TASKBAR_LAYOUT,
+  menuBarLayout: DEFAULT_MENU_BAR_LAYOUT,
   desktopIcons: true,
   desktopIconSize: 'medium',
   nostrLinkChooser: true,

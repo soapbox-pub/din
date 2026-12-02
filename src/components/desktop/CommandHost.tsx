@@ -14,6 +14,7 @@ import { useNostrLinks } from '@/hooks/useNostrLinks';
 import { useSchemeLinks } from '@/hooks/useSchemeLinks';
 import { useUploadFile } from '@/hooks/useUploadFile';
 import { useOpenUrl } from '@/hooks/useOpenUrl';
+import { usePinnedApps, withAppPinned } from '@/hooks/usePinnedApps';
 import { runCommandLine, runStructured, type CommandContext } from '@/lib/commands';
 import { getCommandBridge, parseCommandRequest, type CommandRequest } from '@/lib/commands/bridge';
 import { addCommandQuestion, answerCommandQuestion, COMMAND_CONFIRM_APP_ID, type CommandAnswer, type CommandQuestion } from '@/lib/commandConfirmWindows';
@@ -47,10 +48,11 @@ export function CommandHost() {
   const nostrLinks = useNostrLinks();
   const schemeLinks = useSchemeLinks();
   const { nostr } = useNostr();
+  const [, setPinned] = usePinnedApps();
 
-  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr });
+  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned });
   useLayoutEffect(() => {
-    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr };
+    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned };
   });
 
   useEffect(() => {
@@ -74,6 +76,7 @@ export function CommandHost() {
         get windows() { return store.get().windows; },
         get actions() { return live.current.actions; },
         get apps() { return live.current.apps; },
+        setAppPinned: (id, keep) => live.current.setPinned((current) => withAppPinned(current, id, keep)),
         get widgets() { return live.current.widgets; },
         get desktopIcons() { return live.current.desktopIcons; },
         get workspaces() { return store.get().active; },

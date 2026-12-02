@@ -319,7 +319,7 @@ function DesktopSession() {
                       </main>
 
                       <UnderFullscreen areas={areas}>
-                        {taskbar ? <Taskbar /> : <Dock workspaceRef={workspaceRef} />}
+                        {taskbar ? <Taskbar /> : config.desktopLayout === 'dock' && <Dock workspaceRef={workspaceRef} />}
                       </UnderFullscreen>
                       <SessionOverlays />
                     </Wallpaper>

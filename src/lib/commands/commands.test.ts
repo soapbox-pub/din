@@ -15,6 +15,7 @@ function context(config: Partial<AppConfig> = {}): CommandContext & { config: Ap
     windows: [],
     actions: {} as CommandContext['actions'],
     apps: {} as CommandContext['apps'],
+    setAppPinned: vi.fn(),
     widgets: {} as CommandContext['widgets'],
     desktopIcons: {} as CommandContext['desktopIcons'],
     workspaces: {},
@@ -94,6 +95,34 @@ describe('runCommandLine', () => {
     expect(await runCommandLine(['settings', 'reset', 'taskbar.items'], ctx)).toMatchObject({ ok: true });
     expect(ctx.config.taskbarLayout).toBeUndefined();
     expect(await runCommandLine(['settings', 'get', 'taskbar.items.workspaces'], ctx)).toMatchObject({ ok: true, data: 'end' });
+  });
+
+  it('customizes the menu bar and Dock without changing the taskbar layout', async () => {
+    const ctx = context();
+    expect(await runCommandLine(['settings', 'set', 'desktop.layout', 'menu-bar'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'dock.alignment', 'end'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'dock.show-running-apps', 'off'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'move-menu-bar-item', 'clock', 'start', '--before', 'launcher'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'menu-bar.items.wifi', 'hidden'], ctx)).toMatchObject({ ok: true });
+    expect(parseStoredAppConfig(ctx.config)).toMatchObject({
+      desktopLayout: 'menu-bar',
+      dockAlignment: 'end',
+      dockShowRunningApps: false,
+      menuBarLayout: { start: ['clock', 'launcher', 'app-menus'], center: [], hidden: ['wifi'] },
+    });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
+    expect(await runCommandLine(['settings', 'reset', 'menu-bar.items'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'get', 'menu-bar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'center' });
+  });
+
+  it('pins and unpins the same tile used by the app launcher', async () => {
+    const base = context();
+    const app = { id: 'editor', name: 'Editor', icon: '', component: () => null, dockAs: 'suite' };
+    const ctx = { ...base, apps: { ...base.apps, apps: [app] } };
+    expect(await runCommandLine(['apps', 'pin', 'Editor'], ctx)).toMatchObject({ ok: true });
+    expect(base.setAppPinned).toHaveBeenLastCalledWith('suite', true);
+    expect(await runCommandLine(['apps', 'unpin', 'editor'], ctx)).toMatchObject({ ok: true });
+    expect(base.setAppPinned).toHaveBeenLastCalledWith('suite', false);
   });
 
   it('turns away values a setting doesn’t take', async () => {

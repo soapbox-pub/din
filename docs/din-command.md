@@ -17,6 +17,8 @@ din settings set windows.tiling on
 din settings set taskbar.items.clock center
 din settings set taskbar.items.workspaces start
 din settings move-taskbar-item workspaces start --before apps
+din settings set desktop.layout menu-bar
+din settings move-menu-bar-item clock start --before launcher
 din shortcuts bind apps-menu Super+D
 din sound volume 40
 din wifi connect "Home" --password hunter2
@@ -99,6 +101,14 @@ before an item in that group. Omit `--before` to put the item last.
 The groups are `start`, `center`, `end`, and `hidden`. On a horizontal
 bar, `start` and `end` mean left and right. On a vertical bar, they mean
 top and bottom. `din settings reset taskbar.items` restores the default layout.
+
+The menu bar uses the same groups. To see or restore its layout, use
+`din settings get menu-bar.items` or `din settings reset menu-bar.items`.
+`desktop.layout` selects `dock` (menu bar and Dock), `menu-bar`, or `taskbar`.
+Set `dock.alignment` to `start`, `center`, or `end` to move the Dock along the
+bottom edge. Turn `dock.show-running-apps` off to show only pinned apps.
+Use `din apps pin <app>` or `din apps unpin <app>` to change the pins shared
+by the Dock and taskbar.
 
 ### What it asks first
 

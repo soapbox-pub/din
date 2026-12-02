@@ -48,7 +48,7 @@ import { useDockWindows, useFocusedWindowId, useWindowActions } from '@/contexts
 import { useAppContext } from '@/hooks/useAppContext';
 import { useDragReorder } from '@/hooks/useDragReorder';
 import { useLoggedInAccounts } from '@/hooks/useLoggedInAccounts';
-import { usePinnedApps, useTileBadges } from '@/hooks/usePinnedApps';
+import { usePinnedApps, useTileBadges, withAppPinned } from '@/hooks/usePinnedApps';
 import { getAvatarShape } from '@/lib/avatarShape';
 import { useLaunching, useLaunchingApps } from '@/lib/appLaunches';
 import type { AppBadge } from '@/lib/appBadges';
@@ -56,7 +56,7 @@ import { appsDockedAs, windowTile, type AppDefinition } from '@/lib/apps';
 import { registerDockTile } from '@/lib/dockTiles';
 import { clickTile, cycleTile, type DockControls, type DockWindow } from '@/lib/dockTileActions';
 import { getFsBridge } from '@/lib/fs';
-import { taskbarItemPosition, TASKBAR_ALIGNMENTS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
+import { barItemPosition, TASKBAR_ALIGNMENTS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
 import { isTaskbarVertical, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
 import { cn } from '@/lib/utils';
 import { USER_DIRS } from '@/shared/userDirs';
@@ -158,7 +158,7 @@ function TaskbarSurface() {
   const barRef = useRef<HTMLElement>(null);
   const [unpinnedOrder, setUnpinnedOrder] = useState<string[]>([]);
   const layout = config.taskbarLayout;
-  const appsAlignment = taskbarItemPosition(layout, 'apps');
+  const appsAlignment = barItemPosition(layout, 'apps');
 
   useLayoutEffect(() => {
     const bar = barRef.current;
@@ -432,7 +432,7 @@ function TaskButtons({ sizes, separate, alignment, unpinnedOrder, setUnpinnedOrd
 
   const togglePin = useCallback(
     (appId: string) =>
-      setPinned((prev) => (prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId])),
+      setPinned((prev) => withAppPinned(prev, appId)),
     [setPinned],
   );
   const uninstall = useCallback(

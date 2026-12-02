@@ -2,16 +2,18 @@ import { z } from 'zod';
 import type { AppConfig, BlossomServerMetadata, RelayMetadata } from '@/contexts/AppContext';
 import { DesktopThemeSchema, ProfileThemeMetadataSchema } from '@/lib/profileTheme';
 import { COLOR_FILTERS } from '@/lib/accessibility';
-import { DEFAULT_TASKBAR_LAYOUT, legacyTaskbarLayout, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS } from '@/lib/taskbarItems';
+import { DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT, legacyTaskbarLayout, MENU_BAR_ITEM_IDS, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS, type BarLayout } from '@/lib/taskbarItems';
 
 const taskbarItem = z.enum(TASKBAR_ITEM_IDS);
 const legacyTaskbarPositions = z.partialRecord(taskbarItem, z.enum(TASKBAR_ITEM_POSITIONS));
-const taskbarLayout = z.record(z.enum(TASKBAR_ITEM_POSITIONS), z.array(taskbarItem).readonly())
-  .refine((layout) => {
-    const items = Object.values(layout).flat();
-    return items.length === TASKBAR_ITEM_IDS.length && new Set(items).size === items.length;
-  })
-  .catch(DEFAULT_TASKBAR_LAYOUT);
+function barLayoutSchema<Item extends string>(ids: Item[], defaults: BarLayout<Item>) {
+  return z.record(z.enum(TASKBAR_ITEM_POSITIONS), z.array(z.enum(ids)).readonly())
+    .refine((layout) => {
+      const items = Object.values(layout).flat();
+      return items.length === ids.length && new Set(items).size === items.length;
+    })
+    .catch(defaults);
+}
 
 // Zod schema for RelayMetadata validation
 const RelayMetadataSchema = z.object({
@@ -72,17 +74,20 @@ export const AppConfigSchema = z.object({
   pauseMediaWhileRecording: z.boolean(),
   volumeFeedback: z.boolean(),
   startupSound: z.boolean(),
-  desktopLayout: z.enum(['dock', 'taskbar']),
+  desktopLayout: z.enum(['dock', 'menu-bar', 'taskbar']),
   dockMagnification: z.boolean(),
   dockMagnificationScale: z.number().min(1).max(3),
   dockSize: z.number().min(32).max(160),
   dockStyle: z.enum(['none', 'modern', 'classic']),
+  dockAlignment: z.enum(TASKBAR_ALIGNMENTS),
+  dockShowRunningApps: z.boolean(),
   hiddenBadges: z.array(z.string()),
   dockAllWorkspaces: z.boolean(),
   taskbarStyle: z.enum(['tall', 'slim']),
   taskbarPosition: z.enum(['bottom', 'top', 'left', 'right']),
   taskbarButtons: z.enum(['combine', 'separate']),
-  taskbarLayout,
+  taskbarLayout: barLayoutSchema(TASKBAR_ITEM_IDS, DEFAULT_TASKBAR_LAYOUT),
+  menuBarLayout: barLayoutSchema(MENU_BAR_ITEM_IDS, DEFAULT_MENU_BAR_LAYOUT),
   desktopIcons: z.boolean(),
   nostrLinkChooser: z.boolean(),
   desktopIconSize: z.enum(['small', 'medium', 'large']),

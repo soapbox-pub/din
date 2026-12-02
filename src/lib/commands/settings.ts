@@ -3,7 +3,11 @@ import { effectsFor } from '@/lib/effects';
 import { COLOR_FILTERS } from '@/lib/accessibility';
 import { CLICK_EFFECTS, TRAIL_EFFECTS } from '@/lib/cursorEffects';
 import { getNotificationState, setDoNotDisturb } from '@/lib/notificationCenter';
-import { DEFAULT_TASKBAR_LAYOUT, moveTaskbarItem, resetTaskbarItem, resetTaskbarLayout, taskbarItemPosition, TASKBAR_ITEMS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS, type TaskbarItem, type TaskbarItemPosition } from '@/lib/taskbarItems';
+import {
+  barItemLabel, barItemPosition, DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT, MENU_BAR_ITEM_IDS,
+  moveBarItem, resetBarItem, resetBarLayout, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS,
+  type BarItem, type BarLayout, type BarLayoutField, type TaskbarItemPosition,
+} from '@/lib/taskbarItems';
 import { coerce } from './parse';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { command } from './util';
@@ -29,7 +33,10 @@ interface Setting {
 }
 
 const bool = { type: 'boolean' } as const;
-const TASKBAR_ITEMS_PREFIX = 'taskbar.items';
+const BAR_SETTINGS: { id: string; label: string; field: BarLayoutField; defaults: BarLayout<BarItem>; items: BarItem[] }[] = [
+  { id: 'taskbar', label: 'taskbar', field: 'taskbarLayout', defaults: DEFAULT_TASKBAR_LAYOUT, items: TASKBAR_ITEM_IDS },
+  { id: 'menu-bar', label: 'menu bar', field: 'menuBarLayout', defaults: DEFAULT_MENU_BAR_LAYOUT, items: MENU_BAR_ITEM_IDS },
+];
 
 const SETTINGS: Setting[] = [
   { key: 'appearance.theme', field: 'theme', help: 'Light, dark, or as the system prefers', param: { type: 'string', choices: ['light', 'dark', 'system'] } },
@@ -85,37 +92,38 @@ const SETTINGS: Setting[] = [
   { key: 'sound.startup-sound', field: 'startupSound', help: 'Din plays a chime as the desktop fades in when it starts', param: bool },
   { key: 'sound.pause-media', field: 'pauseMediaWhileRecording', help: 'What’s playing pauses while dictation or Record Audio listens, and plays again after', param: bool },
   { key: 'windows.reopen', field: 'restoreWindows', help: 'Din reopens your windows when it starts again', param: bool },
-  { key: 'desktop.layout', field: 'desktopLayout', help: 'The menu bar and Dock, or a taskbar', param: { type: 'string', choices: ['dock', 'taskbar'] } },
+  { key: 'desktop.layout', field: 'desktopLayout', help: 'Menu bar and Dock, menu bar only, or taskbar', param: { type: 'string', choices: ['dock', 'menu-bar', 'taskbar'] } },
   { key: 'desktop.icons', field: 'desktopIcons', help: 'What’s in ~/Desktop shows as icons on the wallpaper', param: bool },
   { key: 'desktop.icon-size', field: 'desktopIconSize', help: 'How large desktop icons are', param: { type: 'string', choices: ['small', 'medium', 'large'] } },
   { key: 'dock.size', field: 'dockSize', help: 'The size of a Dock icon, in pixels', param: { type: 'integer', min: 32, max: 160 } },
   { key: 'dock.magnification', field: 'dockMagnification', help: 'Dock icons grow under the pointer', param: bool },
   { key: 'dock.magnification-scale', field: 'dockMagnificationScale', help: 'How much they grow (1.5 is half again)', param: { type: 'number', min: 1, max: 3 } },
   { key: 'dock.style', field: 'dockStyle', help: 'What the Dock sits on', param: { type: 'string', choices: ['none', 'modern', 'classic'] } },
+  { key: 'dock.alignment', field: 'dockAlignment', help: 'Where the Dock sits along the bottom edge (start is left)', param: { type: 'string', choices: [...TASKBAR_ALIGNMENTS] } },
+  { key: 'dock.show-running-apps', field: 'dockShowRunningApps', help: 'Show unpinned apps in the Dock while they are running', param: bool },
   { key: 'dock.all-workspaces', field: 'dockAllWorkspaces', help: 'The Dock and taskbar show the windows on every workspace, not only the ones on screen', param: bool },
   { key: 'taskbar.style', field: 'taskbarStyle', help: 'A tall taskbar (Windows 7) or a slim one (Windows Vista)', param: { type: 'string', choices: ['tall', 'slim'] } },
   { key: 'taskbar.position', field: 'taskbarPosition', help: 'The screen edge the taskbar runs along', param: { type: 'string', choices: ['bottom', 'top', 'left', 'right'] } },
   { key: 'taskbar.buttons', field: 'taskbarButtons', help: 'A taskbar button per app, its windows combined, or one per window', param: { type: 'string', choices: ['combine', 'separate'] } },
-  ...TASKBAR_ITEM_IDS.map((item): Setting => {
-    const { label } = TASKBAR_ITEMS[item];
-    return {
-      key: `${TASKBAR_ITEMS_PREFIX}.${item}`,
-      field: 'taskbarLayout',
-      help: `Where ${label.toLowerCase()} appears on the taskbar, or hidden (start is left or top)`,
+  ...BAR_SETTINGS.flatMap(({ id, label, field, defaults, items }) =>
+    items.map((item): Setting => ({
+      key: `${id}.items.${item}`,
+      field,
+      help: `Where ${barItemLabel(item).toLowerCase()} appears on the ${label}, or hidden`,
       param: { type: 'string', choices: [...TASKBAR_ITEM_POSITIONS] },
-      get: (ctx) => taskbarItemPosition(ctx.config.taskbarLayout ?? DEFAULT_TASKBAR_LAYOUT, item),
+      get: (ctx) => barItemPosition(ctx.config[field] ?? defaults, item),
       set: (ctx, value) => ctx.updateConfig((current) => {
-        const layout = current.taskbarLayout ?? DEFAULT_TASKBAR_LAYOUT;
+        const layout = current[field] ?? defaults;
         const position = value as TaskbarItemPosition;
-        if (taskbarItemPosition(layout, item) === position) return current;
-        return { ...current, taskbarLayout: moveTaskbarItem(layout, item, position) };
+        if (barItemPosition(layout, item) === position) return current;
+        return { ...current, [field]: moveBarItem(layout, item, position) };
       }),
       reset: (ctx) => ctx.updateConfig((current) => ({
         ...current,
-        taskbarLayout: resetTaskbarItem(current.taskbarLayout ?? DEFAULT_TASKBAR_LAYOUT, item),
+        [field]: resetBarItem(current[field] ?? defaults, defaults, item),
       })),
-    };
-  }),
+    })),
+  ),
   { key: 'display.zoom', field: 'zoomLevel', help: 'Scale everything on the desktop, in percent (reset for the display’s own); on DinOS each monitor has its own, din display set --zoom', param: { type: 'integer', min: 50, max: 200 } },
   { key: 'accessibility.reduce-motion', field: 'reduceMotion', help: 'Keep animation to what’s needed, in Din and its apps', param: bool },
   { key: 'accessibility.reduce-transparency', field: 'reduceTransparency', help: 'Solid panels, menus and windows instead of frosted glass (Themes’ Glass or Solid)', param: bool },
@@ -204,8 +212,9 @@ export const settingsArea: Area = {
       };
     }),
     command('settings', 'get', 'A setting’s value', [KEY], (args, ctx) => {
-      if (args.string('key') === TASKBAR_ITEMS_PREFIX) {
-        const layout = ctx.config.taskbarLayout ?? DEFAULT_TASKBAR_LAYOUT;
+      const bar = BAR_SETTINGS.find(({ id }) => args.string('key') === `${id}.items`);
+      if (bar) {
+        const layout = ctx.config[bar.field] ?? bar.defaults;
         return { data: layout, text: TASKBAR_ITEM_POSITIONS.map((position) => `${position}: ${layout[position].join(', ')}`).join('\n') };
       }
       const value = read(ctx, find(args.string('key')));
@@ -237,26 +246,28 @@ export const settingsArea: Area = {
       }
       return { data: value, text: `${setting.key} = ${shown(value)}` };
     }),
-    command('settings', 'move-taskbar-item', 'Move or reorder a taskbar item', [
-      { name: 'item', type: 'string', positional: true, choices: TASKBAR_ITEM_IDS, help: 'The item to move' },
+    ...BAR_SETTINGS.map(({ id, label, field, defaults, items }) => command('settings', `move-${id}-item`, `Move or reorder an item on the ${label}`, [
+      { name: 'item', type: 'string', positional: true, choices: items, help: 'The item to move' },
       { name: 'position', type: 'string', positional: true, choices: [...TASKBAR_ITEM_POSITIONS], help: 'The destination group' },
-      { name: 'before', type: 'string', optional: true, choices: TASKBAR_ITEM_IDS, help: 'Insert before this item in the destination group. Omit to put it last' },
+      { name: 'before', type: 'string', optional: true, choices: items, help: 'Insert before this item in the destination group. Omit to put it last' },
     ], (args, ctx) => {
-      const item = args.string('item') as TaskbarItem;
+      const item = args.string('item') as BarItem;
       const position = args.string('position') as TaskbarItemPosition;
-      const before = args.optString('before') as TaskbarItem | undefined;
-      if (before && !(ctx.config.taskbarLayout ?? DEFAULT_TASKBAR_LAYOUT)[position].includes(before)) {
+      const before = args.optString('before') as BarItem | undefined;
+      const currentLayout: BarLayout<BarItem> = ctx.config[field] ?? defaults;
+      if (before && !currentLayout[position].includes(before)) {
         throw new CommandError(`${before} is not in the ${position} group`, 'usage');
       }
       ctx.updateConfig((current) => ({
         ...current,
-        taskbarLayout: moveTaskbarItem(current.taskbarLayout ?? DEFAULT_TASKBAR_LAYOUT, item, position, before),
+        [field]: moveBarItem(current[field] ?? defaults, item, position, before),
       }));
-    }),
-    command('settings', 'reset', 'Put a setting back to its default (taskbar.items resets the taskbar layout)', [KEY], (args, ctx) => {
+    })),
+    command('settings', 'reset', 'Put a setting back to its default', [KEY], (args, ctx) => {
       const key = args.string('key');
-      if (key === TASKBAR_ITEMS_PREFIX) {
-        ctx.updateConfig(resetTaskbarLayout);
+      const bar = BAR_SETTINGS.find(({ id }) => key === `${id}.items`);
+      if (bar) {
+        ctx.updateConfig((current) => resetBarLayout(current, bar.field));
         return;
       }
       const setting = find(key);
