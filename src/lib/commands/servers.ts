@@ -263,7 +263,7 @@ export const serversArea: Area = {
       return { data: withoutSecrets(s), text: started(s, 'Installed') };
     }),
     command('servers', 'add', 'Run a compose file of your own as a server, where it is: its folder is where its relative paths are, as compose has it', [
-      { name: 'file', type: 'path', positional: true, help: 'The compose file, or a folder for its compose.yaml (or compose.yml, docker-compose.yml)' },
+      { name: 'file', type: 'path', positional: true, help: 'The compose file (compose.yaml, relay.yml…), not its folder' },
       { name: 'name', type: 'string', optional: true, help: 'A name of its own, rather than its x-metadata’s' },
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
     ], async (args, ctx) => {
@@ -271,7 +271,7 @@ export const serversArea: Area = {
       return { data: withoutSecrets(s), text: started(s, 'Added') };
     }),
     command('servers', 'publish', 'Publish a compose file of yours on Nostr as a server app, signed by you, for anyone to install: the file and the pictures its x-metadata names to your Blossom servers, then a release of its version (asks on screen first). Its images must be named by their digest, nothing built, and nothing read from files beside it', [
-      { name: 'file', type: 'path', positional: true, help: 'The compose file, or a folder for its compose.yaml or docker-compose.yml' },
+      { name: 'file', type: 'path', positional: true, help: 'The compose file (compose.yaml, relay.yml…), not its folder' },
       { name: 'version', type: 'string', help: 'This release’s version (1.0.0); each release has a new one' },
       { name: 'id', type: 'string', optional: true, help: 'Its id on Nostr, the same for every release (com.example.relay; default: compose’s name:, else the file’s)' },
       { name: 'notes', type: 'string', optional: true, help: 'What’s new in this release' },

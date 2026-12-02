@@ -2645,8 +2645,9 @@ async function publishable(raw: unknown): Promise<PublishableServer> {
   if (typeof raw !== 'string' || !path.isAbsolute(raw)) throw new Error('Which compose file?');
   const picked = realOrSame(raw);
   const stat = fs.statSync(picked, { throwIfNoEntry: false });
-  const file = stat?.isDirectory() ? composeFileIn(picked) : stat?.isFile() ? picked : null;
-  if (!file) throw new Error(stat?.isDirectory() ? 'That folder has no compose file (compose.yaml or docker-compose.yml).' : 'There’s no compose file there.');
+  if (stat?.isDirectory()) throw new Error('That’s a folder: give the compose file in it (its compose.yaml, say).');
+  if (!stat?.isFile()) throw new Error('There’s no compose file there.');
+  const file = picked;
   if (fs.statSync(file).size > MAX_COMPOSE_BYTES) throw new Error('That compose file is too big to publish.');
   const text = await fsp.readFile(file, 'utf8');
   let doc: Json | null = null;
@@ -2681,9 +2682,8 @@ async function publishable(raw: unknown): Promise<PublishableServer> {
 
 /**
  * Run a compose file of the user's as a server, where it is: its folder is
- * where its relative paths are, as compose has it. A folder means its
- * standard compose file (compose.yaml, compose.yml, docker-compose.yml…). It's run as
- * plain compose whatever is beside it: an umbrel-app.yml, its exports.sh
+ * where its relative paths are, as compose has it. It's a file, never a
+ * folder to look in. It's run as plain compose whatever is beside it: an umbrel-app.yml, its exports.sh
  * and hooks are never read.
  */
 async function addFile(raw: unknown): Promise<ServerInfo> {
@@ -2693,8 +2693,9 @@ async function addFile(raw: unknown): Promise<ServerInfo> {
   const picked = realOrSame(req.path);
   const stat = fs.statSync(picked, { throwIfNoEntry: false });
   if (!stat) throw new Error('There’s nothing there.');
-  const file = stat.isDirectory() ? composeFileIn(picked) : stat.isFile() ? picked : null;
-  if (!file) throw new Error(stat.isDirectory() ? 'That folder has no compose file (compose.yaml, compose.yml or docker-compose.yml).' : 'That isn’t a file.');
+  if (stat.isDirectory()) throw new Error('That’s a folder: give the compose file in it (its compose.yaml, say).');
+  if (!stat.isFile()) throw new Error('That isn’t a file.');
+  const file = picked;
   if (!/\.ya?ml$/i.test(file)) throw new Error('A compose file is YAML (.yaml or .yml).');
   const folder = path.dirname(file);
   if (within(ROOT, folder)) throw new Error('That file is one of Din’s own.');

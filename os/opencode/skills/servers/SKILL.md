@@ -78,13 +78,13 @@ pulls its images again.
 
 When nothing has it, write a plain compose file in a folder of its own, in
 the user's projects (ask where if it isn't clear, e.g. `~/Projects/<name>`),
-then add it. The server is the file, run where it is, and its folder is
+then add the file itself (`din servers add` takes a file, never a folder).
+The server is the file, run where it is, and its folder is
 where its relative paths are, as compose has it; editing the file and
 restarting it is how it changes:
 
 ```sh
 din servers add ~/Projects/my-relay/compose.yaml
-din servers add ~/Projects/my-relay       # the same: a folder means its compose.yaml (or compose.yml, docker-compose.yml)
 din servers restart my-relay              # after changing its files
 ```
 
