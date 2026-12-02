@@ -1,5 +1,6 @@
 import { appNaddr, parseAppNaddr, parsePubkey } from '@/lib/nip82';
 import { fetchServerApp, fetchServerApps, installedFrom, withRelease } from '@/lib/serverApps';
+import { defaultIdentifier, publishServerApp } from '@/lib/serverPublish';
 import {
   getServersBridge,
   needsSettings,
@@ -115,7 +116,7 @@ function describe(s: ServerInfo): string {
     src?.updateAvailable ? `Update available: ${src.version ?? '?'} → ${src.latest}${src.modified ? ' (its files were changed since; updating replaces them)' : ''}` : '',
     src && src.kind === 'store' && !src.detached && !src.updateAvailable && src.latest === null ? 'Its store no longer has it' : '',
     src?.modified && !src.updateAvailable ? 'Its files were changed since it was installed' : '',
-    `Folder: ${s.dir}`,
+    s.file ? `Compose file: ${s.file}` : `Folder: ${s.dir}`,
     s.dependencies.length ? `Needs: ${s.dependencies.join(', ')}` : '',
     `Starts with the computer: ${s.autostart ? 'yes' : 'no'}`,
     'Reachable: from this computer only',
@@ -268,6 +269,33 @@ export const serversArea: Area = {
     ], async (args, ctx) => {
       const s = await call((await ready()).addFile({ path: resolvePath(args.string('file'), ctx.cwd), name: args.optString('name'), autostart: args.optBool('autostart') }));
       return { data: withoutSecrets(s), text: started(s, 'Added') };
+    }),
+    command('servers', 'publish', 'Publish a compose file of yours on Nostr as a server app, signed by you, for anyone to install: the file and the pictures its x-metadata names to your Blossom servers, then a release of its version (asks on screen first). Its images must be named by their digest, nothing built, and nothing read from files beside it', [
+      { name: 'file', type: 'path', positional: true, help: 'The compose file, or a folder for its compose.yaml or docker-compose.yml' },
+      { name: 'version', type: 'string', help: 'This release’s version (1.0.0); each release has a new one' },
+      { name: 'id', type: 'string', optional: true, help: 'Its id on Nostr, the same for every release (com.example.relay; default: compose’s name:, else the file’s)' },
+      { name: 'notes', type: 'string', optional: true, help: 'What’s new in this release' },
+    ], async (args, ctx) => {
+      if (!ctx.pubkey) throw new CommandError('No one is signed in');
+      const p = await call(servers().publishable(resolvePath(args.string('file'), ctx.cwd)));
+      if (p.problem) throw new CommandError(`${p.file} can’t be published: ${p.problem}`);
+      const identifier = args.optString('id') ?? defaultIdentifier(p);
+      const version = args.string('version');
+      const ok = await ctx.confirm({
+        title: `Publish ${p.name} ${version} on Nostr?`,
+        description: `A command asked to publish ${p.file} as the server app ${identifier}, version ${version}, signed by you, for anyone to install. The file goes to your Blossom servers as it is: anything written in it is public.`,
+        action: 'Publish',
+      });
+      if (!ok) throw new CommandError('You didn’t allow it');
+      const pubkey = ctx.pubkey;
+      const address = await call(publishServerApp(p, { identifier, version, notes: args.optString('notes') }, {
+        upload: (file) => ctx.upload(file),
+        publish: (template) => ctx.publish(template),
+        query: (filters) => ctx.query(filters),
+        pubkey,
+        progress: (text, percent) => ctx.progress?.({ text, percent }),
+      }));
+      return { data: { address, identifier, version }, text: `Published ${p.name} ${version}: ${address}` };
     }),
     command('servers', 'update', 'Update a server: to its publisher’s newest release on Nostr or its store’s new version (its compose file or files replaced, never its data), or, for one that’s current or a compose file of your own, its images pulled again', [
       SERVER,

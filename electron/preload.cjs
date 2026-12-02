@@ -2291,7 +2291,7 @@ expose('torrents', {
 // Types in src/lib/servers.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const servers = {};
-for (const method of ['status', 'list', 'catalog', 'stores', 'addStore', 'removeStore', 'install', 'addFile', 'start', 'stop', 'restart', 'update', 'detach', 'configure', 'approve', 'logs', 'stats', 'remove']) {
+for (const method of ['status', 'list', 'catalog', 'stores', 'addStore', 'removeStore', 'install', 'addFile', 'publishable', 'start', 'stop', 'restart', 'update', 'detach', 'configure', 'approve', 'logs', 'stats', 'remove']) {
   servers[method] = (...args) => ipcRenderer.invoke(`servers:${method}`, ...args);
 }
 expose('servers', {

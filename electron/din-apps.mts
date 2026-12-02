@@ -81,7 +81,7 @@ const SYSTEM_PERMISSIONS = {
   // BitTorrent transfers, by Din's own Transmission (torrents.mts).
   torrents: /^torrents:(status|list|detail|inspect|add|start|stop|verify|reannounce|remove|setFiles|setLocation|setSettings|testPort|reveal|open)$/,
   // Servers: Umbrel apps, from app stores or the user's folders, by rootless Podman (servers.mts).
-  servers: /^servers:(status|list|catalog|stores|addStore|removeStore|install|addFile|start|stop|restart|update|detach|configure|approve|logs|stats|remove)$/,
+  servers: /^servers:(status|list|catalog|stores|addStore|removeStore|install|addFile|publishable|start|stop|restart|update|detach|configure|approve|logs|stats|remove)$/,
   // Installing the optional feature something of the app's needs (Studio's
   // transcripts, Files' archives), as Settings → Optional Features does.
   features: /^features:(state|install)$/,

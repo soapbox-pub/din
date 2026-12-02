@@ -114,12 +114,15 @@ import {
   portKey,
   publishedPort,
   readPort,
+  standalone,
   unpinned,
   webPort,
 } from './server-compose.mts';
 import type { ComposePort, ComposeVariable } from './server-compose.mts';
 import type {
   AddFileRequest,
+  PublishablePicture,
+  PublishableServer,
   CatalogApp,
   ContainerPort,
   InstallRequest,
@@ -2619,6 +2622,63 @@ function fileName(file: string): string {
   return COMPOSE_FILES.includes(base) ? path.basename(path.dirname(file)) : base.replace(/\.ya?ml$/i, '');
 }
 
+/** A picture a compose file's x-metadata names, as publishing it uploads it: an https URL as it is, or a file in its folder. */
+function publishablePicture(folder: string, ref: string): PublishablePicture | string | null {
+  const url = httpsUrl(ref);
+  if (url) return url;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(ref) || path.isAbsolute(ref)) return null;
+  const file = realOrSame(path.resolve(folder, ref));
+  const mime = /\.svg$/i.test(file) ? 'image/svg+xml' : /\.png$/i.test(file) ? 'image/png' : /\.jpe?g$/i.test(file) ? 'image/jpeg' : /\.webp$/i.test(file) ? 'image/webp' : null;
+  if (!mime || !within(realOrSame(folder), file)) return null;
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 8 * 1024 * 1024) return null;
+  return { name: path.basename(file), mime, data: new Uint8Array(fs.readFileSync(file)) };
+}
+
+/**
+ * A compose file of the user's as publishing it on Nostr needs it: its
+ * text, what its x-metadata says, the pictures that names, and why it
+ * can't be published, if it can't (an image not named by its digest,
+ * something built, something it reads from files beside it).
+ */
+async function publishable(raw: unknown): Promise<PublishableServer> {
+  if (typeof raw !== 'string' || !path.isAbsolute(raw)) throw new Error('Which compose file?');
+  const picked = realOrSame(raw);
+  const stat = fs.statSync(picked, { throwIfNoEntry: false });
+  const file = stat?.isDirectory() ? composeFileIn(picked) : stat?.isFile() ? picked : null;
+  if (!file) throw new Error(stat?.isDirectory() ? 'That folder has no compose file (compose.yaml or docker-compose.yml).' : 'There’s no compose file there.');
+  if (fs.statSync(file).size > MAX_COMPOSE_BYTES) throw new Error('That compose file is too big to publish.');
+  const text = await fsp.readFile(file, 'utf8');
+  let doc: Json | null = null;
+  let problem: string | null = null;
+  try {
+    const parsed = (await yaml()).parse(text) as unknown;
+    doc = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Json) : null;
+  } catch (error) {
+    problem = `It isn’t YAML: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (!doc && !problem) problem = 'It isn’t a compose file.';
+  if (doc) problem = unpinned(doc) ?? standalone(doc);
+  const meta = composeMetadata(doc);
+  const folder = path.dirname(file);
+  const project = typeof doc?.name === 'string' && doc.name.trim() ? doc.name.trim() : null;
+  return {
+    file,
+    text,
+    problem,
+    name: meta.name ?? project ?? fileName(file),
+    project,
+    summary: meta.summary ?? null,
+    description: meta.description ?? null,
+    categories: meta.categories ?? [],
+    url: meta.url ?? null,
+    repository: meta.repository ?? null,
+    license: meta.license ?? null,
+    icon: meta.icon ? publishablePicture(folder, meta.icon) : null,
+    images: (meta.images ?? []).map((i) => publishablePicture(folder, i)).filter((i): i is PublishablePicture | string => i !== null),
+  };
+}
+
 /**
  * Run a compose file of the user's as a server, where it is: its folder is
  * where its relative paths are, as compose has it. A folder means its
@@ -3083,6 +3143,7 @@ export function registerServersHandlers(options: {
   handle('removeStore', (url) => removeStore(url));
   handle('install', (req) => install(req));
   handle('addFile', (req) => addFile(req));
+  handle('publishable', (file) => publishable(file));
   handle('start', (id) => start(checkId(id)));
   handle('stop', (id) => stop(checkId(id)));
   handle('restart', (id) => restart(checkId(id)));

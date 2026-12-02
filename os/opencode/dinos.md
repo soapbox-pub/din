@@ -45,8 +45,8 @@ Mac app with Xcode, testing on Windows), load the `vms` skill.
 
 This computer can be a server too. `din servers` runs services that keep
 going with Din closed and start with the computer (a media server, a photo
-library, a relay, a website): Umbrel apps, installed from app stores or run
-from a folder of the user's, by rootless Podman. When the user wants
+library, a relay, a website): compose files published on Nostr or the
+user's own, and Umbrel apps from app stores, by rootless Podman. When the user wants
 something hosted or self-hosted, load the `servers` skill.
 
 ## The web

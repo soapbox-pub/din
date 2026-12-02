@@ -156,22 +156,32 @@ volumes:
 
 ### Publishing one on Nostr
 
-Only when the user asks, with their key (or the one they say): pin every
-image by its digest (`docker.io/library/nginx@sha256:…`, the multi-arch
-index's), upload the file to Blossom, then publish, all by the same key:
+Only when the user asks. `din servers publish` signs as the signed-in user
+and asks them on screen first:
 
-- the asset, kind 3063: `i` (the app's id), `url` (https, the Blossom
-  blob), `m application/vnd.docker.compose.file+yaml`, `x` (its sha256),
-  `size`, `version`, and `f linux-x86_64` / `f linux-aarch64` for the
-  images' platforms;
-- the release, kind 30063: `a 32267:<pubkey>:<id>`, `i`, `version`,
-  `d <id>@<version>`, `c main`, `e <asset id>`, the same `f`s;
-- the app, kind 32267: `d <id>` (reverse DNS), `name`, `summary`, `icon`,
-  `image`s, `t` categories, `f`s, and `m
-  application/vnd.docker.compose.file+yaml`, which is how Din finds it.
+```sh
+din servers publish ~/Projects/my-relay/compose.yaml --version 1.0.0 --id com.example.my-relay
+din servers publish ~/Projects/my-relay --version 1.0.1 --notes "Fixes the start page"
+```
 
-Its `naddr1…` (kind 32267, the pubkey, the id) is what `din servers install`
-takes. A newer release is how its servers update.
+It uploads the file (and the `icon` and `images` its `x-metadata` names,
+from its folder) to the user's Blossom servers, then publishes the asset
+(kind 3063, `m application/vnd.docker.compose.file+yaml`), a release of the
+version (kind 30063, `d <id>@<version>`) and the app (kind 32267, from
+`x-metadata`, only when that changed). Its answer is the app's `naddr1…`,
+which is what `din servers install` takes. A newer release is how its
+servers update; a version is published once.
+
+`--id` is the same for every release (reverse DNS is usual); without it,
+it's compose's `name:`, else the file's name. Before publishing, the file
+must:
+
+- name every image by its digest (`docker.io/library/nginx@sha256:…`, the
+  multi-arch index's: `skopeo inspect --raw docker://nginx:1.27 | sha256sum`,
+  or `podman manifest inspect`), and build nothing;
+- read nothing from files beside it: named volumes, not `./data` binds;
+  `configs: content:`, not `file:`; no `env_file`, `extends: file` or
+  `include`.
 
 ### An Umbrel app
 

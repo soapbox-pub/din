@@ -932,7 +932,11 @@ compose file asset (kind 3063, `m application/vnd.docker.compose.file+yaml`,
 Docker's own type for a compose file, its sha256 in `x`, fetched over
 https, usually from Blossom). The app event carries the same `m` tag, so
 relays can be asked for server apps alone; a publisher who wants their app
-in Din adds it. The Servers app reads relays in its own process (the
+in Din adds it. `din servers publish <file> --version <v>` publishes one
+(`src/lib/serverPublish.ts`): the file, and the pictures its `x-metadata`
+names, to the user's Blossom servers, then the asset, a release of the
+version and the app, from `x-metadata`; the file must name each image by
+its digest, build nothing, and read nothing from files beside it. The Servers app reads relays in its own process (the
 `nostr` permission, for the user's pubkey; their read relays and Din's
 catalog relay), as the App Store does: Discover lists the apps of Din's
 publishers, the user and the people they follow, and an `naddr1…` or an

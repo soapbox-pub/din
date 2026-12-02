@@ -290,6 +290,34 @@ export interface AddFileRequest {
   autostart?: boolean;
 }
 
+/** A picture a server app's x-metadata names, in its folder, for publishing it. */
+export interface PublishablePicture {
+  name: string;
+  mime: string;
+  data: Uint8Array;
+}
+
+/** A compose file of the user's as publishing it on Nostr takes it (`din servers publish`). */
+export interface PublishableServer {
+  file: string;
+  text: string;
+  /** Why it can't be published, or null: an image not named by its digest, something built, a file beside it it reads. */
+  problem: string | null;
+  /** Its x-metadata's name, else compose's `name:`, else its file's. */
+  name: string;
+  /** Compose's `name:`, the project's id. */
+  project: string | null;
+  summary: string | null;
+  description: string | null;
+  categories: string[];
+  url: string | null;
+  repository: string | null;
+  license: string | null;
+  /** Its icon: an https URL, or a picture in its folder to upload. */
+  icon: PublishablePicture | string | null;
+  images: (PublishablePicture | string)[];
+}
+
 /** What can be changed of a server: its name, whether it starts with the computer, and a compose file's settings. */
 export interface ServerPatch {
   name?: string;
@@ -325,6 +353,8 @@ export interface ServersBridge {
   install(request: InstallRequest): Promise<ServerInfo>;
   /** Run a folder of the user's own as a server, where it is. */
   addFile(request: AddFileRequest): Promise<ServerInfo>;
+  /** A compose file of the user's, as `din servers publish` publishes it. */
+  publishable(file: string): Promise<PublishableServer>;
   /** Bring it up, writing its unit; resolves once systemd has it starting. */
   start(id: string): Promise<ServerInfo>;
   stop(id: string): Promise<ServerInfo>;

@@ -138,6 +138,35 @@ export function unpinned(doc: Json): string | null {
   return null;
 }
 
+/**
+ * Why a compose file can't be published on its own, or null: what it reads
+ * from files beside it (a relative bind, an env_file, a config or secret
+ * from a file, another file it extends or includes), which a published file
+ * doesn't have.
+ */
+export function standalone(doc: Json): string | null {
+  const relative = (p: unknown) => typeof p === 'string' && /^\.\.?(\/|$)/.test(p);
+  if (doc.include !== undefined) return 'It includes other compose files.';
+  for (const kind of ['configs', 'secrets'] as const) {
+    const top = doc[kind];
+    if (!top || typeof top !== 'object') continue;
+    for (const [name, c] of Object.entries(top as Record<string, Json | null>)) {
+      if (c && typeof c === 'object' && c.file !== undefined) return `Its ${kind === 'configs' ? 'config' : 'secret'} “${name}” is a file beside it (use ${kind === 'configs' ? '`content:`' : '`environment:`'} instead).`;
+    }
+  }
+  const services = doc.services && typeof doc.services === 'object' ? (doc.services as Record<string, Json | null>) : {};
+  for (const [name, s] of Object.entries(services)) {
+    if (!s || typeof s !== 'object') continue;
+    if (s.env_file !== undefined) return `Its service “${name}” reads an env_file beside it.`;
+    if (s.extends && typeof s.extends === 'object' && (s.extends as Json).file !== undefined) return `Its service “${name}” extends another file.`;
+    for (const v of Array.isArray(s.volumes) ? s.volumes : []) {
+      const source = typeof v === 'string' ? v.split(':')[0] : v && typeof v === 'object' ? (v as Json).source : null;
+      if (relative(source)) return `Its service “${name}” binds ${String(source)}, a folder beside it (use a named volume instead).`;
+    }
+  }
+  return null;
+}
+
 /** Whether a compose file can run more than once on a computer: not with fixed addresses, the host's network or container names of its own. */
 export function composeCopies(text: string): boolean {
   return !/ipv4_address|ipv6_address|network_mode:\s*["']?host|container_name\s*:/.test(text);
