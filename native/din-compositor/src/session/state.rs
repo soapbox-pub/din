@@ -437,7 +437,7 @@ delegate_shm!(State);
 delegate_dmabuf!(State);
 delegate_output!(State);
 delegate_seat!(State);
-crate::data_device::delegate_data_device_cancelling_refused_drags!(State);
+crate::data_device::delegate_data_device_cancelling_refused!(State);
 delegate_primary_selection!(State);
 delegate_data_control!(State);
 delegate_presentation!(State);

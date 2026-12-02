@@ -1048,7 +1048,7 @@ delegate_shm!(State);
 delegate_xdg_shell!(State);
 delegate_xdg_decoration!(State);
 delegate_seat!(State);
-crate::data_device::delegate_data_device_cancelling_refused_drags!(State);
+crate::data_device::delegate_data_device_cancelling_refused!(State);
 delegate_data_control!(State);
 delegate_ext_data_control!(State);
 delegate_output!(State);

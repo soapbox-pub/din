@@ -1,5 +1,5 @@
-//! wl_data_device for both compositors: Smithay's, except that a drag it
-//! refuses is cancelled.
+//! wl_data_device for both compositors: Smithay's, except that a drag or a
+//! selection it refuses is cancelled.
 //!
 //! Smithay refuses a start_drag whose serial isn't a button or touch still
 //! held, which a client sends when the button came up before its drag got
@@ -8,10 +8,18 @@
 //! waits on the drag for good. In Chromium the page it began in then ignores
 //! the pointer's moves (no hover, only clicks) until it's reloaded. wlroots
 //! cancels the source there, as the protocol has it.
+//!
+//! It refuses a set_selection from a client without the keyboard the same
+//! way (a copy that lands before Din's focus does). That client goes on
+//! believing it owns the clipboard, and SDL then pastes its own stale copy
+//! (empty, once anything else was copied) instead of the selection offered
+//! to it. Cancelled, the source is dropped and the next paste reads the
+//! clipboard everyone else sees.
 
 /// `delegate_data_device!`, but with a wl_data_device handler that cancels
-/// the drags Smithay refuses. `$ty` must have a `seat: Seat<$ty>` field.
-macro_rules! delegate_data_device_cancelling_refused_drags {
+/// the drags and selections Smithay refuses. `$ty` must have a
+/// `seat: Seat<$ty>` field.
+macro_rules! delegate_data_device_cancelling_refused {
     ($ty:ty) => {
         smithay::reexports::wayland_server::delegate_global_dispatch!($ty: [
             smithay::reexports::wayland_server::protocol::wl_data_device_manager::WlDataDeviceManager: ()
@@ -46,6 +54,14 @@ macro_rules! delegate_data_device_cancelling_refused_drags {
                             || state.seat.get_touch().is_some_and(|t| t.has_grab(serial));
                         (!held).then(|| source.clone())
                     }
+                    // Smithay's own test for who may set the selection.
+                    wl_data_device::Request::SetSelection { source: Some(source), .. } => {
+                        let focused = state
+                            .seat
+                            .get_keyboard()
+                            .is_some_and(|k| k.client_of_object_has_focus(&resource.id()));
+                        (!focused).then(|| source.clone())
+                    }
                     _ => None,
                 };
                 <smithay::wayland::selection::data_device::DataDeviceState as Dispatch<
@@ -76,4 +92,4 @@ macro_rules! delegate_data_device_cancelling_refused_drags {
     };
 }
 
-pub(crate) use delegate_data_device_cancelling_refused_drags;
+pub(crate) use delegate_data_device_cancelling_refused;
