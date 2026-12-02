@@ -38,6 +38,7 @@ import { PACKAGE_PREFIX, loadPackage } from '@/lib/cursorEffects/packages';
 import { type CursorImage, Scene } from '@/lib/cursorEffects/scene';
 import type { Rgb } from '@/lib/cursorEffects/sprites';
 import { Water } from '@/lib/cursorEffects/water';
+import { keepAccelerated } from '@/lib/cpuCanvas';
 import { getGuestInput } from '@/lib/guestInput';
 import { getScreenshotBridge } from '@/lib/screenshot';
 
@@ -390,6 +391,23 @@ class CursorEffectsEngine {
     if (!this.host) return null;
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;visibility:hidden';
+    // On the GPU, unlike the shell's other 2D canvases (src/lib/cpuCanvas.ts):
+    // a trail is hundreds of soft sprites blended over each other every
+    // frame, which in memory the desktop's main thread painted itself, then
+    // sent whole to the GPU, taking a busy desktop's last half core for as
+    // long as the pointer moved (34-67% of a core on a GPU canvas's 11%,
+    // measured on amdgpu). What a reset of the GPU process loses here is one
+    // frame: it's cleared and drawn whole every frame, from sprites that stay
+    // in memory, and a lost context gets a new canvas.
+    keepAccelerated(canvas);
+    canvas.addEventListener('contextlost', () => {
+      if (this.canvas !== canvas) return;
+      canvas.remove();
+      this.canvas = null;
+      this.ctx = null;
+      this.area = null;
+      this.canvasSize = { width: 0, height: 0, scale: 0 };
+    });
     this.host.appendChild(canvas);
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
