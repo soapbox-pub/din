@@ -201,8 +201,8 @@ export function Overview({
             </div>
             <div className="flex items-center gap-3 px-4 py-3">
               <span className="min-w-0 flex-1 text-sm">
-                Folder
-                <span className="block truncate font-mono text-xs text-muted-foreground">{server.dir}</span>
+                {server.file ? 'Compose file' : 'Folder'}
+                <span className="block truncate font-mono text-xs text-muted-foreground">{server.file ?? server.dir}</span>
               </span>
               <ToolButton label="Show in Files" size="sm" onClick={() => onAction('showInFiles')}>
                 <FolderOpen className="size-4.5" strokeWidth={1.75} />

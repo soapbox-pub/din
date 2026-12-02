@@ -917,10 +917,13 @@ optional feature.
 The Servers app (`src/apps/servers/`, `din servers`) runs services that keep
 going on this computer, a photo library, a media server, a relay, a Bitcoin
 node, so a Din computer left on is a server too. A server is one of two
-things: a plain compose file, published on Nostr or in a folder of the
-user's, or an [Umbrel](https://github.com/getumbrel/umbrel-apps) app, run
-as umbrelOS runs them, so the apps in Umbrel's store and in other stores run
-here.
+things: a plain compose file, published on Nostr or the user's own, run
+where it is (its folder being where its relative paths are, as compose has
+it), or an [Umbrel](https://github.com/getumbrel/umbrel-apps) app from an
+app store, run as umbrelOS runs them, so the apps in Umbrel's store and in
+other stores run here. A compose file of the user's runs as plain compose
+whatever is beside it: an `umbrel-app.yml`, `exports.sh` and hooks there
+aren't read.
 
 **Server apps on Nostr** are NIP-82 software (`src/lib/serverApps.ts`, on
 `src/lib/nip82.ts`, which the App Store's Linux apps share): an app (kind
@@ -958,7 +961,7 @@ fields alone): `name`, `summary`, `description`, `icon` and `images` (https,
 or paths in its folder), `categories`, `url`, `repository` and `license`,
 named after a NIP-82 app's tags so that publishing one is a matter of
 copying them. Without a `name` there, it's compose's own `name:`, then the
-folder's. For an app from Nostr, its release's app event comes first, being
+file's (its folder's, for a standard name like `compose.yaml`). For an app from Nostr, its release's app event comes first, being
 what Discover showed. Inline
 `configs: content:` takes the place of templates. Apps that depend on one
 another aren't expressible yet; an app brings what it needs in its own file.
@@ -983,10 +986,10 @@ Each server is a folder of its own in `~/.local/share/din/servers/<id>/`:
 the files it brought and their hash, or a release on Nostr, with its file's
 hash; its name, ports, settings, and what's been approved of it); `app/`,
 the app (a store's app's files, an Umbrel app's `$APP_DATA_DIR` with its
-`data/`, or the published compose file), or a link to a folder of the
-user's, which runs where it is; and a compose file's `volumes/` and
-`secrets/`. Removing a server sends its folder to the Trash (a folder of the
-user's stays where it is). An app can be installed more than once, each
+`data/`, or the published compose file), unless it's a compose file of the
+user's, which `server.json` names (`compose`) and runs where it is; and a
+compose file's `volumes/` and `secrets/`. Removing a server sends its folder
+to the Trash (a compose file of the user's stays where it is). An app can be installed more than once, each
 copy a server of its own (`<id>-2`, `-3`…), unless it takes fixed
 addresses, the host's network or container names of its own, or, for an
 Umbrel app, has `exports.sh` (which other apps read by its id) or hooks
@@ -996,7 +999,8 @@ that name its containers. `.umbrel/` is what Umbrel's apps find in
 `app-data/<id>` linking to each Umbrel server's `app/`, and the links to
 the user's Downloads and home. Servers kept the way they were before (all
 of `servers/` as `$UMBREL_ROOT`, `app-data/<id>` and one `servers.json`)
-are moved into folders of their own when Din starts.
+are moved into folders of their own when Din starts, and a plain compose
+folder of the user's, which `app/` linked to, becomes its compose file.
 
 A server from Nostr updates to its publisher's newer release: its compose
 file is replaced (the one it had kept beside its state), and it's brought up

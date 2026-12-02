@@ -200,7 +200,7 @@ type SetKey = (typeof SET_KEYS)[number];
 
 export const serversArea: Area = {
   name: 'servers',
-  summary: 'Servers: apps that keep running on this computer, by rootless Podman: compose files published on Nostr, Umbrel apps from app stores (Umbrel’s, and any added), or a folder of your own',
+  summary: 'Servers: apps that keep running on this computer, by rootless Podman: compose files published on Nostr, Umbrel apps from app stores (Umbrel’s, and any added), or a compose file of your own',
   commands: [
     command('servers', 'status', 'Whether servers can run here, where they’re kept, and whether they run with nobody signed in', [], async () => {
       const status = await call(servers().status());
@@ -261,15 +261,15 @@ export const serversArea: Area = {
       const s = await call(bridge.install(a.nostr ? { nostr: a.nostr, ...how } : { store: a.store, app: a.id, ...how }));
       return { data: withoutSecrets(s), text: started(s, 'Installed') };
     }),
-    command('servers', 'add', 'Run a folder of your own as a server, where it is: a compose file (compose.yml or docker-compose.yml), or an Umbrel app with umbrel-app.yml beside it', [
-      { name: 'folder', type: 'path', positional: true, help: 'The app’s folder' },
-      { name: 'name', type: 'string', optional: true, help: 'A name of its own, rather than its manifest’s' },
+    command('servers', 'add', 'Run a compose file of your own as a server, where it is: its folder is where its relative paths are, as compose has it', [
+      { name: 'file', type: 'path', positional: true, help: 'The compose file, or a folder for its compose.yaml or docker-compose.yml' },
+      { name: 'name', type: 'string', optional: true, help: 'A name of its own, rather than its x-metadata’s' },
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
     ], async (args, ctx) => {
-      const s = await call((await ready()).addFolder({ path: resolvePath(args.string('folder'), ctx.cwd), name: args.optString('name'), autostart: args.optBool('autostart') }));
+      const s = await call((await ready()).addFile({ path: resolvePath(args.string('file'), ctx.cwd), name: args.optString('name'), autostart: args.optBool('autostart') }));
       return { data: withoutSecrets(s), text: started(s, 'Added') };
     }),
-    command('servers', 'update', 'Update a server: to its publisher’s newest release on Nostr or its store’s new version (its compose file or files replaced, never its data), or, for one that’s current or from a folder, its images pulled again', [
+    command('servers', 'update', 'Update a server: to its publisher’s newest release on Nostr or its store’s new version (its compose file or files replaced, never its data), or, for one that’s current or a compose file of your own, its images pulled again', [
       SERVER,
       { name: 'replace-changes', type: 'boolean', optional: true, help: 'Replace its files with the release’s or the store’s even if they were changed since it was installed' },
     ], async (args, ctx) => {
@@ -362,20 +362,20 @@ export const serversArea: Area = {
       ctx.openUrl(s.url);
       return { data: { url: s.url }, text: `Opened ${s.url}` };
     }),
-    command('servers', 'remove', 'Remove a server: its containers go, and its folder to the Trash (a folder of your own stays where it is; asks on screen first)', [SERVER], async (args, ctx) => {
+    command('servers', 'remove', 'Remove a server: its containers go, and its folder to the Trash (a compose file of your own stays where it is; asks on screen first)', [SERVER], async (args, ctx) => {
       const bridge = await ready();
       const s = await target(bridge, args.string('server'));
       const ok = await ctx.confirm({
         title: `Remove “${s.name}”?`,
         description: s.local
-          ? `A command asked to remove this server. Its containers are deleted; its folder, ${s.dir}, stays where it is.`
+          ? `A command asked to remove this server. Its containers are deleted; its files, in ${s.dir}, stay where they are.`
           : 'A command asked to remove this server. Its containers and their volumes are deleted, and its folder, with what it keeps in data/, goes to the Trash.',
         action: 'Remove',
         destructive: true,
       });
       if (!ok) throw new CommandError('You didn’t allow it');
       await call(bridge.remove(s.id));
-      return { data: { removed: s.id }, text: s.local ? `Removed ${s.name}; its folder is where it was` : `Removed ${s.name}; its folder is in the Trash` };
+      return { data: { removed: s.id }, text: s.local ? `Removed ${s.name}; its files are where they were` : `Removed ${s.name}; its folder is in the Trash` };
     }),
     command('servers', 'stores', 'The app stores servers are installed from, in order (Umbrel’s alone until changed)', [], async () => {
       const list = await call(servers().stores());

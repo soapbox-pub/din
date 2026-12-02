@@ -119,7 +119,7 @@ import {
 } from './server-compose.mts';
 import type { ComposePort, ComposeVariable } from './server-compose.mts';
 import type {
-  AddFolderRequest,
+  AddFileRequest,
   CatalogApp,
   ContainerPort,
   InstallRequest,
@@ -510,7 +510,7 @@ async function readManifest(dir: string): Promise<{ manifest: Manifest | null; e
 async function serverManifest(id: string): Promise<{ manifest: Manifest | null; error: string | null; format: Format }> {
   const format = formatOf(id);
   if (format === 'umbrel') return { ...(await readManifest(serverPath(id))), format };
-  if (!composeFileIn(serverPath(id))) return { manifest: null, error: 'It has no compose file.', format };
+  if (!serverComposeFile(id)) return { manifest: null, error: record(id).compose ? `Its compose file, ${record(id).compose}, isn’t there.` : 'It has no compose file.', format };
   const n = record(id).nostr;
   // What the file's x-metadata says of it, under what its release on Nostr
   // said, which is what Discover showed; the name then compose's own
@@ -518,7 +518,7 @@ async function serverManifest(id: string): Promise<{ manifest: Manifest | null; 
   const { doc } = await composeSource(id).catch(() => ({ doc: null }));
   const meta = composeMetadata(doc);
   const project = typeof doc?.name === 'string' && doc.name.trim() ? doc.name.trim().slice(0, 64) : null;
-  const folder = isLocal(id) ? path.basename(serverDir(id)) : id;
+  const folder = record(id).compose ? fileName(record(id).compose as string) : id;
   const icon = n?.icon ?? meta.icon ?? null;
   return {
     format,
@@ -624,6 +624,8 @@ interface ServerRecord {
   source?: SourceRecord;
   /** The release on Nostr it's from. */
   nostr?: NostrRecord;
+  /** The compose file of the user's it runs, where it is: its folder is where its relative paths are. */
+  compose?: string;
   /** An Umbrel app's port on this computer, where it isn't the app's own. */
   port?: number;
   /** A compose file's ports on this computer, by portKey(). */
@@ -1005,13 +1007,15 @@ function serverHome(id: string): string {
   return path.join(ROOT, id);
 }
 
-/** Its app's folder as Din reaches it: <id>/app, a link for a folder of the user's. */
+/** Its app's folder as Din keeps it: <id>/app (a link, for an Umbrel app's folder of the user's from before servers were files). */
 function serverPath(id: string): string {
   return path.join(serverHome(id), 'app');
 }
 
-/** Its folder where it really is. */
+/** Its folder where it really is: a compose file of the user's own's folder, where its relative paths are. */
 function serverDir(id: string): string {
+  const own = record(id).compose;
+  if (own) return path.dirname(realOrSame(own));
   try {
     return fs.realpathSync(serverPath(id));
   } catch {
@@ -1019,7 +1023,16 @@ function serverDir(id: string): string {
   }
 }
 
+/** The compose file it runs: the user's own, or the one in its app's folder. */
+function serverComposeFile(id: string): string | null {
+  const own = record(id).compose;
+  if (own) return fs.existsSync(own) ? own : null;
+  return composeFileIn(serverPath(id));
+}
+
+/** Run where it is, the user's own: removing it leaves its files. */
 function isLocal(id: string): boolean {
+  if (record(id).compose) return true;
   try {
     return fs.lstatSync(serverPath(id)).isSymbolicLink();
   } catch {
@@ -1051,6 +1064,7 @@ async function makeServer(id: string, rec: ServerRecord): Promise<void> {
 type Format = 'umbrel' | 'compose';
 
 function formatOf(id: string): Format {
+  if (record(id).compose) return 'compose';
   return fs.existsSync(path.join(serverPath(id), MANIFEST)) ? 'umbrel' : 'compose';
 }
 
@@ -1503,7 +1517,7 @@ function services(project: Json | null): [string, Json][] {
 const composeTexts = new Map<string, { key: string; text: string; doc: Json | null }>();
 
 async function composeSource(id: string): Promise<{ file: string; text: string; doc: Json | null }> {
-  const file = composeFileIn(serverPath(id));
+  const file = serverComposeFile(id);
   if (!file) throw new Error('It has no compose file.');
   const key = statKey(file);
   const cached = composeTexts.get(file);
@@ -2254,6 +2268,7 @@ async function infoFor(id: string, unit: UnitState | undefined, list: ServerCont
     website: m.website,
     icon: art?.icon ?? localIcon(dir, m),
     dir,
+    file: rec.compose ?? null,
     local: isLocal(id),
     source,
     state,
@@ -2594,38 +2609,38 @@ async function install(raw: unknown): Promise<ServerInfo> {
   return startNew(id, req.autostart, 'Installing it failed', (prepared) => runHook(id, 'post-install', prepared.env));
 }
 
-/** Run a folder of the user's as a server, where it is: an Umbrel app, or a plain compose file. */
-async function addFolder(raw: unknown): Promise<ServerInfo> {
-  const req = (raw && typeof raw === 'object' ? raw : {}) as AddFolderRequest;
-  if (typeof req.path !== 'string' || !path.isAbsolute(req.path)) throw new Error('Which folder?');
+/** What a compose file of the user's is called when it says nothing of itself: its own name, or its folder's for a standard one (compose.yaml). */
+function fileName(file: string): string {
+  const base = path.basename(file);
+  return COMPOSE_FILES.includes(base) ? path.basename(path.dirname(file)) : base.replace(/\.ya?ml$/i, '');
+}
+
+/**
+ * Run a compose file of the user's as a server, where it is: its folder is
+ * where its relative paths are, as compose has it. A folder means its
+ * standard compose file (compose.yaml, docker-compose.yml…). It's run as
+ * plain compose whatever is beside it: an umbrel-app.yml, its exports.sh
+ * and hooks are never read.
+ */
+async function addFile(raw: unknown): Promise<ServerInfo> {
+  const req = (raw && typeof raw === 'object' ? raw : {}) as AddFileRequest;
+  if (typeof req.path !== 'string' || !path.isAbsolute(req.path)) throw new Error('Which compose file?');
   await ready();
-  const folder = realOrSame(req.path);
-  if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error('That isn’t a folder.');
-  if (within(ROOT, folder)) throw new Error('That folder is one of Din’s own.');
-  if (folder === HOME || within(folder, HOME)) throw new Error('A server can’t be your home folder.');
-  if (!composeFileIn(folder)) throw new Error('That folder has no compose file (compose.yml or docker-compose.yml).');
-  const umbrel = fs.existsSync(path.join(folder, MANIFEST));
-  let base = path.basename(folder);
-  let appPort: number | null = null;
-  if (umbrel) {
-    const { manifest, error } = await readManifest(folder);
-    if (!manifest) throw new Error(error ?? `Its ${MANIFEST} can’t be read.`);
-    if (hasScripts(folder) && !sandbox()) throw new Error(NO_SANDBOX);
-    base = manifest.id;
-    appPort = manifest.port;
-  }
-  for (const id of await serverIds()) if (serverDir(id) === folder) throw new Error('That folder is a server already.');
-  const id = await freeId(base);
+  const picked = realOrSame(req.path);
+  const stat = fs.statSync(picked, { throwIfNoEntry: false });
+  if (!stat) throw new Error('There’s nothing there.');
+  const file = stat.isDirectory() ? composeFileIn(picked) : stat.isFile() ? picked : null;
+  if (!file) throw new Error(stat.isDirectory() ? 'That folder has no compose file (compose.yaml or docker-compose.yml).' : 'That isn’t a file.');
+  if (!/\.ya?ml$/i.test(file)) throw new Error('A compose file is YAML (.yaml or .yml).');
+  const folder = path.dirname(file);
+  if (within(ROOT, folder)) throw new Error('That file is one of Din’s own.');
+  if (folder === HOME || within(folder, HOME)) throw new Error('A compose file’s folder is where its relative paths are, and that can’t be your home folder: put it in a folder of its own.');
+  for (const id of await serverIds()) if (record(id).compose && realOrSame(record(id).compose as string) === file) throw new Error('That compose file is a server already.');
+  const id = await freeId(fileName(file));
   try {
-    await makeServer(id, {});
-    await fsp.symlink(folder, serverPath(id));
-    await linkUmbrelAppData(id);
-    const port = await choosePort(appPort, id);
     const name = typeof req.name === 'string' && req.name.trim() ? req.name.trim().slice(0, 64) : undefined;
-    await keep(id, { name, port: port && port !== appPort ? port : undefined });
+    await makeServer(id, { compose: file, name });
   } catch (e) {
-    await fsp.rm(path.join(UMBREL_APP_DATA, id), { force: true });
-    await fsp.unlink(serverPath(id)).catch(() => {});
     await fsp.rm(serverHome(id), { recursive: true, force: true });
     throw e;
   }
@@ -2876,7 +2891,7 @@ async function remove(id: string): Promise<void> {
     // Trash or change in their folder: it's theirs again.
     for (const dir of [serverDir(id), serverHome(id)]) await run(t.podman, ['unshare', 'chown', '-R', '0:0', dir], { timeout: 10 * 60_000 }).catch(() => {});
     await fsp.rm(path.join(UMBREL_APP_DATA, id), { force: true });
-    if (local) await fsp.unlink(serverPath(id));
+    if (local) await fsp.unlink(serverPath(id)).catch(() => {});
     // Its folder to the Trash, with what it kept; one with nothing but Din's record of it just goes.
     const left = await fsp.readdir(serverHome(id)).catch((): string[] => []);
     if (left.every((f) => f === RECORD_FILE)) await fsp.rm(serverHome(id), { recursive: true, force: true });
@@ -2984,6 +2999,25 @@ async function migrate(): Promise<void> {
   if (fs.existsSync(recordsFile)) await fsp.rename(recordsFile, path.join(UMBREL_ROOT, 'servers.json.before-move'));
 }
 
+/**
+ * A folder of the user's run as a plain compose server, from before servers
+ * were compose files: <id>/app, a link to the folder, becomes the record's
+ * `compose`, the folder's compose file. It's the same file in the same
+ * folder, so what was approved still is. An Umbrel app's folder stays a
+ * link.
+ */
+async function migrateFolders(): Promise<void> {
+  for (const id of await serverIds()) {
+    if (record(id).compose || !fs.lstatSync(serverPath(id), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    const folder = realOrSame(serverPath(id));
+    if (fs.existsSync(path.join(folder, MANIFEST))) continue;
+    const file = composeFileIn(folder);
+    if (!file) continue;
+    await keep(id, { compose: file });
+    await fsp.unlink(serverPath(id));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
@@ -2995,7 +3029,7 @@ export function registerServersHandlers(options: {
   const { assertShellSender } = options;
   sendToShell = options.sendToShell;
 
-  const moved = migrate().catch((error: unknown) => console.warn('[servers] moving servers to folders of their own failed:', error instanceof Error ? error.message : error));
+  const moved = migrate().then(migrateFolders).catch((error: unknown) => console.warn('[servers] moving servers to folders of their own failed:', error instanceof Error ? error.message : error));
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(`servers:${channel}`, async (event, ...args: unknown[]) => {
       assertShellSender(event);
@@ -3019,7 +3053,7 @@ export function registerServersHandlers(options: {
   handle('addStore', (url) => addStore(url));
   handle('removeStore', (url) => removeStore(url));
   handle('install', (req) => install(req));
-  handle('addFolder', (req) => addFolder(req));
+  handle('addFile', (req) => addFile(req));
   handle('start', (id) => start(checkId(id)));
   handle('stop', (id) => stop(checkId(id)));
   handle('restart', (id) => restart(checkId(id)));

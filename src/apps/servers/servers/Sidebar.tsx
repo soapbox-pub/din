@@ -1,4 +1,4 @@
-import { Compass, FolderPlus, Store } from 'lucide-react';
+import { Compass, FilePlus, Store } from 'lucide-react';
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
@@ -23,7 +23,7 @@ export function Sidebar({
   selected,
   onDiscover,
   onSelect,
-  onAddFolder,
+  onAddFile,
   onStores,
   onAction,
   className,
@@ -34,7 +34,7 @@ export function Sidebar({
   selected: string | null;
   onDiscover: () => void;
   onSelect: (id: string) => void;
-  onAddFolder: () => void;
+  onAddFile: () => void;
   onStores: () => void;
   onAction: (server: ServerInfo, action: ServerAction) => void;
   className?: string;
@@ -43,8 +43,8 @@ export function Sidebar({
   return (
     <nav aria-label="Servers" className={cn('flex h-full shrink-0 flex-col', sidebarWidthClass, className)}>
       <SidebarTitle icon={<SidebarTitleIcon src="/icons/apps/servers.png" />} title="Servers">
-        <ToolButton label="Add a Server from a Folder…" onClick={onAddFolder}>
-          <FolderPlus {...toolIcon} />
+        <ToolButton label="Add a Compose File…" onClick={onAddFile}>
+          <FilePlus {...toolIcon} />
         </ToolButton>
         <ToolButton label="App Stores…" onClick={onStores}>
           <Store {...toolIcon} />

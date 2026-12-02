@@ -1,6 +1,6 @@
 {
   "name": "Servers",
-  "description": "Self-hosted apps on this computer, published on Nostr, from Umbrel-compatible app stores or a folder of your own: a photo library, a media server, a relay, a Bitcoin node. They keep running with Din closed, and start with the computer.",
+  "description": "Self-hosted apps on this computer, published on Nostr, from Umbrel-compatible app stores or a compose file of your own: a photo library, a media server, a relay, a Bitcoin node. They keep running with Din closed, and start with the computer.",
   "icons": [{ "src": "/icons/apps/servers.png", "sizes": "512x512", "type": "image/png" }],
   "start_url": "/",
   "launch_handler": { "client_mode": "focus-existing" },

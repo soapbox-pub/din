@@ -1,6 +1,6 @@
 ---
 name: servers
-description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are plain compose files published on Nostr (NIP-82 apps with a compose file asset), Umbrel apps from app stores (git repositories added by https:// or nostr:// address, Umbrel's to begin with), or a folder with a compose file; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", publish a server app, or asks about their servers or the app stores.
+description: Run services that keep running on this computer (a photo library, a media server, Nextcloud, a Nostr relay, a Bitcoin node, a website, a bot) as servers in Din's Servers app, with `din servers`. Servers are plain compose files published on Nostr (NIP-82 apps with a compose file asset), Umbrel apps from app stores (git repositories added by https:// or nostr:// address, Umbrel's to begin with), or a compose file of the user's own; rootless Podman runs them, starting with the computer. Use when the user wants to host, self-host or run something "as a server", publish a server app, or asks about their servers or the app stores.
 ---
 
 # Servers
@@ -14,12 +14,13 @@ A **server is a compose file or an Umbrel app**:
 
 - A plain **compose file**, published on Nostr as a NIP-82 app (its release
   names a compose file asset, `m application/vnd.docker.compose.file+yaml`,
-  every image named by its digest), or in a folder of the user's. Nothing in
+  every image named by its digest), or one of the user's own, run where it
+  is. Nothing in
   it is Din's own; Din reads standard compose by a few conventions (below).
 - An **Umbrel app**: a folder with `umbrel-app.yml` (its name, version,
   port…) and `docker-compose.yml`, and whatever else the app brings
-  (`exports.sh`, `hooks/`, `*.template` files, `data/`), from an app store.
-  Din runs them the way umbrelOS does.
+  (`exports.sh`, `hooks/`, `*.template` files, `data/`), from an app store
+  only. Din runs them the way umbrelOS does.
 
 In what you tell the user, they're servers; say Umbrel or Nostr only where
 it matters (where one came from).
@@ -77,13 +78,18 @@ pulls its images again.
 
 When nothing has it, write a plain compose file in a folder of its own, in
 the user's projects (ask where if it isn't clear, e.g. `~/Projects/<name>`),
-then add it. It runs where it is, so editing the folder and restarting it
-is how it changes:
+then add it. The server is the file, run where it is, and its folder is
+where its relative paths are, as compose has it; editing the file and
+restarting it is how it changes:
 
 ```sh
-din servers add ~/Projects/my-relay       # its compose.yml
+din servers add ~/Projects/my-relay/compose.yaml
+din servers add ~/Projects/my-relay       # the same: a folder means its compose.yaml or docker-compose.yml
 din servers restart my-relay              # after changing its files
 ```
+
+Its id is the file's name (`relay.yml` is `relay`), or its folder's for a
+standard name like `compose.yaml`.
 
 Din reads standard compose, by these conventions:
 
@@ -141,9 +147,9 @@ volumes:
   ```
 
   Without a `name` there, the app is called by compose's `name:` (the
-  project's id, lowercase), then the folder's name; without an `icon`, it
-  has none.
-- **Paths**: relative paths (`./data:/data`, `build: .`) are the folder's.
+  project's id, lowercase), then the file's name (its folder's, for
+  `compose.yaml`); without an `icon`, it has none.
+- **Paths**: relative paths (`./data:/data`, `build: .`) are the file's folder's.
   For data, prefer named volumes, which Din keeps with the server.
 - **One file**: a server app is its compose file alone (no files beside it
   once published), so configuration goes in `configs: content:`.
@@ -169,8 +175,10 @@ takes. A newer release is how its servers update.
 
 ### An Umbrel app
 
-Write one only for a store in Umbrel's format, or for what a plain compose
-file can't do (an app that reads another's `exports.sh`). `umbrel-app.yml`,
+Write one only for a store in Umbrel's format: Din runs Umbrel apps as
+Umbrel apps from app stores alone. Adding one's compose file runs it as
+plain compose, without its `umbrel-app.yml`, `exports.sh` or hooks.
+`umbrel-app.yml`,
 the fields Din uses:
 
 ```yaml
@@ -255,7 +263,7 @@ din servers stop|start|restart <id>
 din servers set <id> autostart off
 din servers set <id> name "Family Photos"
 din servers open <id>            # its page in the Web Browser
-din servers remove <id>          # asks on screen; a folder of the user's stays
+din servers remove <id>          # asks on screen; a compose file of the user's stays
 ```
 
 States: `starting` (pulling images can take minutes), `running`, `degraded`
@@ -268,7 +276,8 @@ id under the user's systemd (`din-server-<id>.service`), so `podman ps`,
 work (an Umbrel app's containers are `<id>_<service>_1`, a compose file's
 `<id>-<service>-1`). Each server is a folder of its own in
 `~/.local/share/din/servers/<id>/` (`server.json`, `app/`, `volumes/`,
-`secrets/`); `din servers show` says its app's folder. The compose file Din
+`secrets/`), its app in `app/` unless it's a compose file of the user's,
+which `server.json` names; `din servers show` says where it is. The compose file Din
 runs (its own, patched for Din) is in `~/.local/state/din/servers/<id>/`.
 
 ## Reaching it

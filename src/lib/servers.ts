@@ -138,9 +138,11 @@ export interface ServerInfo {
   website: string | null;
   /** Its icon: an https URL, or a data: URL of one in its folder. */
   icon: string | null;
-  /** Its app's folder: its files, or a folder of the user's. */
+  /** Its app's folder: its files, or where a compose file of the user's is. */
   dir: string;
-  /** A folder of the user's own, run in place: removing the server leaves it. */
+  /** The compose file of the user's it runs, where it is, or null. */
+  file: string | null;
+  /** The user's own, run in place: removing the server leaves its files. */
   local: boolean;
   /** The store or the release on Nostr it came from, or null for a folder of the user's own. */
   source: ServerSource | null;
@@ -281,8 +283,8 @@ export interface InstallRequest {
   autostart?: boolean;
 }
 
-/** A folder of the user's own to run as a server, where it is: a compose file, or an Umbrel app (umbrel-app.yml beside its docker-compose.yml). */
-export interface AddFolderRequest {
+/** A compose file of the user's own to run as a server, where it is (its folder is where its relative paths are), or a folder, for its compose.yaml or docker-compose.yml. */
+export interface AddFileRequest {
   path: string;
   name?: string;
   autostart?: boolean;
@@ -322,7 +324,7 @@ export interface ServersBridge {
   /** Install an app from a store: its folder copied, then brought up unless what it asks for needs approving. */
   install(request: InstallRequest): Promise<ServerInfo>;
   /** Run a folder of the user's own as a server, where it is. */
-  addFolder(request: AddFolderRequest): Promise<ServerInfo>;
+  addFile(request: AddFileRequest): Promise<ServerInfo>;
   /** Bring it up, writing its unit; resolves once systemd has it starting. */
   start(id: string): Promise<ServerInfo>;
   stop(id: string): Promise<ServerInfo>;
@@ -388,5 +390,5 @@ export function needsSettings(server: Pick<ServerInfo, 'settings'>): ServerSetti
 /** Where it came from, in a few words: its store, or the folder it's run from. */
 export function serverOrigin(server: Pick<ServerInfo, 'source' | 'local'>): string {
   if (server.source) return server.source.detached ? `From ${server.source.storeName}, detached` : `From ${server.source.storeName}`;
-  return server.local ? 'From a folder of yours' : 'Made on this computer';
+  return server.local ? 'A compose file of yours' : 'Made on this computer';
 }

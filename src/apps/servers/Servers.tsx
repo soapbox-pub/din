@@ -255,20 +255,25 @@ function Main({ bridge }: { bridge: ServersBridge }) {
     [bridge, fail, go, queryClient],
   );
 
-  const addFolder = useCallback(async () => {
-    let handle: FileSystemDirectoryHandle;
+  const addFile = useCallback(async () => {
+    let handle: FileSystemFileHandle;
     try {
-      handle = await showDirectoryPicker({ title: 'Choose an App’s Folder', confirmLabel: 'Add Server', mode: 'read' });
+      [handle] = await window.showOpenFilePicker({
+        title: 'Choose a Compose File',
+        confirmLabel: 'Add Server',
+        mode: 'read',
+        types: [{ description: 'Compose files', accept: { 'application/yaml': ['.yaml', '.yml'] } }],
+      });
     } catch {
       return;
     }
     try {
-      const made = await bridge.addFolder({ path: din.files.path(handle) });
+      const made = await bridge.addFile({ path: din.files.path(handle) });
       await queryClient.invalidateQueries({ queryKey: ['servers'] });
       go({ kind: 'server', id: made.id });
       if (needsApproval(made)) setApproving(made);
     } catch (err) {
-      toast('That folder can’t be a server', { body: cleanServersError(err), destructive: true });
+      toast('That compose file can’t be a server', { body: cleanServersError(err), destructive: true });
     }
   }, [bridge, din, go, queryClient]);
 
@@ -279,7 +284,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
       label: 'Server',
       items: [
         { id: 'discover', label: 'Discover' },
-        { id: 'folder', label: 'Add from a Folder…' },
+        { id: 'file', label: 'Add a Compose File…' },
         { id: 'stores', label: 'App Stores…' },
         ...(server ? [{ type: 'separator' } as const, ...serverMenuItems(server)] : []),
       ],
@@ -288,7 +293,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
   ];
   useMenuBar(menus, (id) => {
     if (id === 'discover') go({ kind: 'discover' });
-    else if (id === 'folder') void addFolder();
+    else if (id === 'file') void addFile();
     else if (id === 'stores') openServerWindow({ window: 'stores' });
     else if (id === 'lid') openLidSettings();
     else if (id.startsWith('server:') && server) act(server, id.slice(7) as ServerAction);
@@ -352,7 +357,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
         selected={server?.id ?? null}
         onDiscover={() => go({ kind: 'discover' })}
         onSelect={(id) => go({ kind: 'server', id })}
-        onAddFolder={() => void addFolder()}
+        onAddFile={() => void addFile()}
         onStores={() => openServerWindow({ window: 'stores' })}
         onAction={act}
         className={cn(
@@ -517,7 +522,7 @@ function Main({ bridge }: { bridge: ServersBridge }) {
             <AlertDialogTitle>Remove “{removing?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
               {removing?.local
-                ? `Its containers are deleted. Its folder, ${removing.dir}, stays where it is.`
+                ? `Its containers are deleted. Its files, in ${removing.dir}, stay where they are.`
                 : 'Its containers and their volumes are deleted. Its folder, with what it keeps in data/, goes to the Trash.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
