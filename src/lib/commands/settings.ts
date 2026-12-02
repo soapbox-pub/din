@@ -3,7 +3,7 @@ import { effectsFor } from '@/lib/effects';
 import { COLOR_FILTERS } from '@/lib/accessibility';
 import { CLICK_EFFECTS, TRAIL_EFFECTS } from '@/lib/cursorEffects';
 import { getNotificationState, setDoNotDisturb } from '@/lib/notificationCenter';
-import { moveTaskbarItem, resetTaskbarItems, taskbarItemAlignment, TASKBAR_ALIGNMENTS, TASKBAR_ITEMS, TASKBAR_ITEM_IDS, type TaskbarAlignment } from '@/lib/taskbarItems';
+import { resetTaskbarItems, setTaskbarItemPosition, taskbarItemPosition, TASKBAR_ITEMS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS, type TaskbarItemPosition } from '@/lib/taskbarItems';
 import { coerce } from './parse';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { command } from './util';
@@ -98,17 +98,17 @@ const SETTINGS: Setting[] = [
   { key: 'taskbar.buttons', field: 'taskbarButtons', help: 'A taskbar button per app, its windows combined, or one per window', param: { type: 'string', choices: ['combine', 'separate'] } },
   ...TASKBAR_ITEM_IDS.map((item): Setting => {
     const { label, alignment } = TASKBAR_ITEMS[item];
-    const set = (ctx: CommandContext, position: TaskbarAlignment) => ctx.updateConfig((current) => ({
+    const set = (ctx: CommandContext, position: TaskbarItemPosition) => ctx.updateConfig((current) => ({
       ...current,
-      taskbarItemPositions: moveTaskbarItem(current.taskbarItemPositions, item, position),
+      taskbarItemPositions: setTaskbarItemPosition(current.taskbarItemPositions, item, position),
     }));
     return {
       key: `${TASKBAR_ITEMS_PREFIX}.${item}`,
       field: 'taskbarItemPositions',
-      help: `Position of ${label.toLowerCase()} along the taskbar (start is left or top)`,
-      param: { type: 'string', choices: [...TASKBAR_ALIGNMENTS] },
-      get: (ctx) => taskbarItemAlignment(ctx.config.taskbarItemPositions, item),
-      set: (ctx, value) => set(ctx, value as TaskbarAlignment),
+      help: `Where ${label.toLowerCase()} appears on the taskbar, or hidden (start is left or top)`,
+      param: { type: 'string', choices: [...TASKBAR_ITEM_POSITIONS] },
+      get: (ctx) => taskbarItemPosition(ctx.config.taskbarItemPositions, item),
+      set: (ctx, value) => set(ctx, value as TaskbarItemPosition),
       reset: (ctx) => set(ctx, alignment),
     };
   }),

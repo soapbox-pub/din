@@ -309,7 +309,7 @@ import { ThemeSettings } from '@/components/desktop/apps/ThemeSettings';
 import { DockPreview } from '@/components/desktop/Dock';
 import { DOCK_STYLES } from '@/lib/dockStyles';
 import { isTaskbarVertical, TASKBAR_BUTTONS, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
-import { moveTaskbarItem, resetTaskbarItems, taskbarItemAlignment, TASKBAR_ALIGNMENTS, TASKBAR_ITEMS, TASKBAR_ITEM_IDS } from '@/lib/taskbarItems';
+import { resetTaskbarItems, setTaskbarItemPosition, taskbarItemPosition, TASKBAR_ITEMS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS } from '@/lib/taskbarItems';
 import { WindowShortcuts } from '@/components/desktop/apps/WindowShortcuts';
 import { SECTIONS, matchingSections } from '@/lib/settingsSections';
 import type { SectionId } from '@/lib/settingsSections';
@@ -4618,8 +4618,8 @@ function TaskbarButtonsPreview({ buttons }: { buttons: TaskbarButtons }) {
 function TaskbarOptions() {
   const { config, updateConfig } = useAppContext();
   const itemPositions = isTaskbarVertical(config.taskbarPosition)
-    ? { start: 'Top', center: 'Center', end: 'Bottom' }
-    : { start: 'Left', center: 'Center', end: 'Right' };
+    ? { start: 'Top', center: 'Center', end: 'Bottom', hidden: 'Hide' }
+    : { start: 'Left', center: 'Center', end: 'Right', hidden: 'Hide' };
 
   return (
     <>
@@ -4667,7 +4667,7 @@ function TaskbarOptions() {
           Restore default positions
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">Choose where each item appears along the taskbar.</p>
+      <p className="text-xs text-muted-foreground">Choose where each item appears, or hide it from the taskbar.</p>
       <div className="grid gap-x-6 gap-y-2 @2xl:grid-cols-2">
         {TASKBAR_ITEM_IDS.map((item) => {
           const id = `taskbar-item-${item}`;
@@ -4678,17 +4678,17 @@ function TaskbarOptions() {
                 id={id}
                 size="sm"
                 className="w-28 shrink-0"
-                value={taskbarItemAlignment(config.taskbarItemPositions, item)}
+                value={taskbarItemPosition(config.taskbarItemPositions, item)}
                 onChange={(event) => {
-                  const alignment = TASKBAR_ALIGNMENTS.find((value) => value === event.target.value);
-                  if (alignment) updateConfig((current) => ({
+                  const position = TASKBAR_ITEM_POSITIONS.find((value) => value === event.target.value);
+                  if (position) updateConfig((current) => ({
                     ...current,
-                    taskbarItemPositions: moveTaskbarItem(current.taskbarItemPositions, item, alignment),
+                    taskbarItemPositions: setTaskbarItemPosition(current.taskbarItemPositions, item, position),
                   }));
                 }}
               >
-                {TASKBAR_ALIGNMENTS.map((alignment) => (
-                  <option key={alignment} value={alignment}>{itemPositions[alignment]}</option>
+                {TASKBAR_ITEM_POSITIONS.map((position) => (
+                  <option key={position} value={position}>{itemPositions[position]}</option>
                 ))}
               </NativeSelect>
             </div>

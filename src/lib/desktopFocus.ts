@@ -49,7 +49,8 @@ export function focusArea(area: FocusArea): boolean {
     const active = document.activeElement;
     returnTo = active instanceof HTMLElement && active !== document.body ? active : null;
   }
-  first.focus();
+  first.focus({ preventScroll: true });
+  first.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   return true;
 }
 

@@ -93,8 +93,8 @@ preset in the project's `.opencode/opencode.jsonc` or its existing
 `.opencode/opencode.json`, so it also applies in a Terminal's `opencode`.
 
 `din settings list taskbar.items` lists the taskbar item positions. Each
-takes `start`, `center`, or `end`. On a horizontal bar, `start` and `end`
-mean left and right; on a vertical bar, they mean top and bottom.
+takes `start`, `center`, `end`, or `hidden`. On a horizontal bar, `start`
+and `end` mean left and right; on a vertical bar, they mean top and bottom.
 `din settings reset taskbar.items` restores all the default positions.
 
 ### What it asks first

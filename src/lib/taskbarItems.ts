@@ -2,6 +2,8 @@ import type { AppConfig } from '@/contexts/AppContext';
 
 export const TASKBAR_ALIGNMENTS = ['start', 'center', 'end'] as const;
 export type TaskbarAlignment = (typeof TASKBAR_ALIGNMENTS)[number];
+export const TASKBAR_ITEM_POSITIONS = [...TASKBAR_ALIGNMENTS, 'hidden'] as const;
+export type TaskbarItemPosition = (typeof TASKBAR_ITEM_POSITIONS)[number];
 
 // The display order of the status indicators also sets their order in Settings.
 export const TASKBAR_ITEMS = {
@@ -25,17 +27,17 @@ export const TASKBAR_ITEMS = {
 } as const satisfies Record<string, { label: string; alignment: TaskbarAlignment }>;
 
 export type TaskbarItem = keyof typeof TASKBAR_ITEMS;
-export type TaskbarItemPositions = Partial<Record<TaskbarItem, TaskbarAlignment>>;
+export type TaskbarItemPositions = Partial<Record<TaskbarItem, TaskbarItemPosition>>;
 export const TASKBAR_ITEM_IDS = Object.keys(TASKBAR_ITEMS) as TaskbarItem[];
 
-export function taskbarItemAlignment(positions: TaskbarItemPositions | undefined, item: TaskbarItem): TaskbarAlignment {
+export function taskbarItemPosition(positions: TaskbarItemPositions | undefined, item: TaskbarItem): TaskbarItemPosition {
   return positions?.[item] ?? TASKBAR_ITEMS[item].alignment;
 }
 
-export function moveTaskbarItem(positions: TaskbarItemPositions | undefined, item: TaskbarItem, alignment: TaskbarAlignment) {
+export function setTaskbarItemPosition(positions: TaskbarItemPositions | undefined, item: TaskbarItem, position: TaskbarItemPosition) {
   const next = { ...positions };
-  if (alignment === TASKBAR_ITEMS[item].alignment) delete next[item];
-  else next[item] = alignment;
+  if (position === TASKBAR_ITEMS[item].alignment) delete next[item];
+  else next[item] = position;
   return next;
 }
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { AppConfig, BlossomServerMetadata, RelayMetadata } from '@/contexts/AppContext';
 import { DesktopThemeSchema, ProfileThemeMetadataSchema } from '@/lib/profileTheme';
 import { COLOR_FILTERS } from '@/lib/accessibility';
-import { TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS } from '@/lib/taskbarItems';
+import { TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS } from '@/lib/taskbarItems';
 
 // Zod schema for RelayMetadata validation
 const RelayMetadataSchema = z.object({
@@ -73,7 +73,7 @@ export const AppConfigSchema = z.object({
   taskbarStyle: z.enum(['tall', 'slim']),
   taskbarPosition: z.enum(['bottom', 'top', 'left', 'right']),
   taskbarButtons: z.enum(['combine', 'separate']),
-  taskbarItemPositions: z.partialRecord(z.enum(TASKBAR_ITEM_IDS), z.enum(TASKBAR_ALIGNMENTS)).catch({}),
+  taskbarItemPositions: z.partialRecord(z.enum(TASKBAR_ITEM_IDS), z.enum(TASKBAR_ITEM_POSITIONS)).catch({}),
   desktopIcons: z.boolean(),
   nostrLinkChooser: z.boolean(),
   desktopIconSize: z.enum(['small', 'medium', 'large']),

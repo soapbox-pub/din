@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { nip19 } from 'nostr-tools';
 import { Home, Settings2, Store } from 'lucide-react';
@@ -56,7 +56,7 @@ import { appsDockedAs, windowTile, type AppDefinition } from '@/lib/apps';
 import { registerDockTile } from '@/lib/dockTiles';
 import { clickTile, cycleTile, type DockControls, type DockWindow } from '@/lib/dockTileActions';
 import { getFsBridge } from '@/lib/fs';
-import { taskbarItemAlignment, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
+import { taskbarItemPosition, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
 import { isTaskbarVertical, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
 import { cn } from '@/lib/utils';
 import { USER_DIRS } from '@/shared/userDirs';
@@ -155,12 +155,48 @@ function TaskbarSurface() {
   const sizes = TASKBAR_SIZES[config.taskbarStyle][isTaskbarVertical(position) ? 'column' : 'row'];
   const vertical = sizes.vertical;
   const menuAbove = useMenuAbove();
+  const barRef = useRef<HTMLElement>(null);
   const [unpinnedOrder, setUnpinnedOrder] = useState<string[]>([]);
-  const items = Object.groupBy(TASKBAR_ITEM_IDS, (item) => taskbarItemAlignment(config.taskbarItemPositions, item));
-  const appsAlignment = taskbarItemAlignment(config.taskbarItemPositions, 'apps');
+  const positions = config.taskbarItemPositions;
+  const items = Object.groupBy(TASKBAR_ITEM_IDS, (item) => taskbarItemPosition(positions, item));
+  const appsAlignment = taskbarItemPosition(positions, 'apps');
+
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar || appsAlignment !== 'center') return;
+
+    const zones = [...bar.querySelectorAll('[data-taskbar-zone]')];
+    const fixedItems = zones.map((zone) => [...zone.querySelectorAll<HTMLElement>('[data-taskbar-fixed]')]);
+    const size = (item: HTMLElement) => vertical ? item.offsetHeight : item.offsetWidth;
+    const measure = () => {
+      const style = getComputedStyle(bar);
+      const gap = parseFloat(vertical ? style.rowGap : style.columnGap);
+      const padding = parseFloat(vertical ? style.paddingTop : style.paddingLeft) +
+        parseFloat(vertical ? style.paddingBottom : style.paddingRight);
+      const available = (vertical ? bar.clientHeight : bar.clientWidth) - padding - gap * 2;
+      const [start, center, end] = fixedItems.map((items, index) => {
+        const visible = items.map(size).filter(Boolean);
+        // The middle group also needs a gap alongside the app buttons.
+        const gaps = index === 1 ? visible.length : Math.max(0, visible.length - 1);
+        return visible.reduce((total, item) => total + item, gap * gaps);
+      });
+      // Leave enough room on both sides to keep the middle group centered.
+      const limit = Math.max(0, available - 2 * Math.max(start, end) - center);
+      bar.style.setProperty('--taskbar-center-apps-limit', `${limit}px`);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    fixedItems.flat().forEach((item) => observer.observe(item));
+    measure();
+    return () => {
+      observer.disconnect();
+      bar.style.removeProperty('--taskbar-center-apps-limit');
+    };
+  }, [appsAlignment, positions, vertical]);
 
   return (
     <footer
+      ref={barRef}
       aria-label="Taskbar"
       data-focus-area="status"
       onKeyDown={(e) => moveAmongItems(e, STATUS_SELECTOR, vertical ? 'vertical' : 'horizontal')}
@@ -170,7 +206,7 @@ function TaskbarSurface() {
         appsAlignment === 'end'
           ? '[--taskbar-tracks:auto_0px_minmax(min-content,1fr)]'
           : '[--taskbar-tracks:minmax(min-content,1fr)_0px_auto]',
-        'has-[[data-taskbar-zone=center]_button]:[--taskbar-tracks:minmax(min-content,1fr)_minmax(0,max-content)_minmax(min-content,1fr)]',
+        'has-[[data-taskbar-zone=center]_button]:[--taskbar-tracks:minmax(min-content,1fr)_auto_minmax(min-content,1fr)]',
         sizes.bar,
         sizes.glass,
         'bar-glass border-border/60 backdrop-blur-2xl backdrop-saturate-150',
@@ -189,6 +225,7 @@ function TaskbarSurface() {
         <ContextMenuTrigger aria-hidden className="absolute inset-0" {...menuAbove.trigger} />
         <TaskbarMenuContent above={menuAbove.content} />
       </ContextMenu>
+      {items.hidden?.includes('start') && <StartMenu sizes={sizes} hidden />}
       {TASKBAR_ALIGNMENTS.map((alignment) => {
         const zone = items[alignment] ?? [];
         const appButtons = zone.includes('apps') && (
@@ -219,6 +256,7 @@ function TaskbarSurface() {
             )}
             {alignment !== 'start' && appButtons}
             <div
+              data-taskbar-fixed
               data-taskbar-status
               role="group"
               aria-label="Status"
@@ -231,7 +269,7 @@ function TaskbarSurface() {
               })}
             </div>
             {zone.includes('clock') && (
-              <div data-taskbar-status className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
+              <div data-taskbar-fixed data-taskbar-status className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
                 <ClockMenuItem />
               </div>
             )}
@@ -247,15 +285,16 @@ function TaskbarSurface() {
  * The Start button opens the app launcher with shortcuts to folders,
  * Settings, and power controls.
  */
-const StartMenu = memo(function StartMenu({ sizes }: { sizes: TaskbarSizes }) {
+const StartMenu = memo(function StartMenu({ sizes, hidden }: { sizes: TaskbarSizes; hidden?: boolean }) {
   const [powerAction, setPowerAction] = useState<PowerAction | null>(null);
 
   return (
     <>
       <AppLauncherPopover
-        trigger={
+        trigger={hidden ? undefined : (
           <button
             type="button"
+            data-taskbar-fixed
             aria-label="Start"
             title="Start"
             className={cn(
@@ -274,7 +313,7 @@ const StartMenu = memo(function StartMenu({ sizes }: { sizes: TaskbarSizes }) {
               draggable={false}
             />
           </button>
-        }
+        )}
         sidebar={<StartSidebar onPower={setPowerAction} />}
       />
       <PowerDialog action={powerAction} onClose={() => setPowerAction(null)} />
@@ -449,7 +488,10 @@ function TaskButtons({ sizes, separate, alignment, unpinnedOrder, setUnpinnedOrd
           : 'min-w-0 py-0.5 has-[button]:min-w-16',
         // The app strip can scroll. Its full contents must not push the center away.
         alignment !== 'center' && '[contain:size]',
-        alignment === 'center' && 'justify-center-safe',
+        alignment === 'center' && cn(
+          'justify-center-safe',
+          sizes.vertical ? 'max-h-(--taskbar-center-apps-limit)' : 'max-w-(--taskbar-center-apps-limit)',
+        ),
         alignment === 'end' && 'justify-end-safe',
       )}
     >
