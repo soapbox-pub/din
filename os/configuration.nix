@@ -382,6 +382,14 @@ let
     text = builtins.readFile ./din-time.sh;
   };
 
+  # The privileged half of Settings → About → Name, which renames the
+  # computer (see the script, and electron/hostname.mts).
+  din-hostname = pkgs.writeShellApplication {
+    name = "din-hostname";
+    runtimeInputs = [ pkgs.systemd config.services.avahi.package ];
+    text = builtins.readFile ./din-hostname.sh;
+  };
+
   # The privileged half of Settings → Wi-Fi → Tor, which turns Tor on and
   # off (see the script, and electron/tor.mts).
   din-tor = pkgs.writeShellApplication {
@@ -629,6 +637,7 @@ let
     export DIN_KEYBOARD=${din-keyboard}/bin/din-keyboard
     export DIN_BOOT_SCREEN=${din-boot-screen}/bin/din-boot-screen
     export DIN_TIME=${din-time}/bin/din-time
+    export DIN_HOSTNAME=${din-hostname}/bin/din-hostname
     export DIN_CHARGE_LIMIT=${din-charge-limit}/bin/din-charge-limit
     export DIN_LID=${din-lid}/bin/din-lid
     export DIN_AGENT_CPU=${din-agent-cpu}/bin/din-agent-cpu
@@ -859,7 +868,26 @@ let
   '';
 in
 {
+  # The computer's name, which Settings → About changes (os/din-hostname.sh,
+  # electron/hostname.mts): "dinos" until it's renamed. NixOS would keep
+  # /etc/hostname in the store, read-only, and point systemd-hostnamed at it
+  # there, so it and /etc/machine-info (the name as written, "Din's Laptop")
+  # live in /var/lib/din/name instead, which hostnamed may write.
   networking.hostName = "dinos";
+  environment.etc.hostname.source = lib.mkForce "/var/lib/din/name/hostname";
+  environment.etc."machine-info".source = "/var/lib/din/name/machine-info";
+  systemd.services.systemd-hostnamed = {
+    environment = {
+      SYSTEMD_ETC_HOSTNAME = lib.mkForce "/var/lib/din/name/hostname";
+      SYSTEMD_ETC_MACHINE_INFO = lib.mkForce "/var/lib/din/name/machine-info";
+    };
+    serviceConfig.ReadWritePaths = [ "/var/lib/din/name" ];
+  };
+  # Before systemd starts, which names the computer from /etc/hostname.
+  system.activationScripts.din-hostname = ''
+    mkdir -p /var/lib/din/name
+    [ -s /var/lib/din/name/hostname ] || echo ${lib.escapeShellArg config.networking.hostName} >/var/lib/din/name/hostname
+  '';
 
   # Which release this is, and the commit it's built from (os/flake.nix), for
   # the updater (os/din-update.sh), which reads them from a system's etc/ -
@@ -1135,6 +1163,7 @@ in
       "${din-keyboard}/bin/din-keyboard"
       "${din-boot-screen}/bin/din-boot-screen"
       "${din-time}/bin/din-time"
+      "${din-hostname}/bin/din-hostname"
       # Only where charging stops, which UPower lets the session switch on
       # and off anyway.
       "${din-charge-limit}/bin/din-charge-limit"

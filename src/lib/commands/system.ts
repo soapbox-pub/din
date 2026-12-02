@@ -6,13 +6,14 @@ import { requestHighlight } from '@/lib/highlights';
 import { FINGERPRINT_SETUP_APP_ID, getLockBridge } from '@/lib/lock';
 import { blossomListTags, normalizeBlossomUrl, normalizeRelayUrl, relayListTags } from '@/lib/relayLists';
 import { getUpdaterBridge, shortRevision, UPDATE_STEP_LABELS } from '@/lib/updater';
+import { getHostnameBridge, MAX_COMPUTER_NAME } from '@/lib/hostname';
 import { planDinRestart } from '@/lib/updateNotice';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { bare, call, command, need, pick } from './util';
 import { getKindLabel } from '@/lib/kindLabels';
 import { ANY_METHOD, getProgramSignerBridge, programRules, type ProgramGrants } from '@/lib/programSigner';
 
-/** `din update`, `din firmware`, `din lock`, `din nostr`: Settings → About, Password and Nostr & Storage. */
+/** `din name`, `din update`, `din firmware`, `din lock`, `din nostr`: Settings → About, Password and Nostr & Storage. */
 
 const updater = () => need(getUpdaterBridge(), 'DinOS updates');
 const firmware = () => need(getFirmwareBridge(), 'Firmware updates');
@@ -24,6 +25,30 @@ const RESTART_DELAY_MS = 1_000;
 function restartDinSoon(bridge = updater()) {
   setTimeout(() => void bridge.restartDin().catch(() => planDinRestart(false)), RESTART_DELAY_MS);
 }
+
+const hostname = () => need(getHostnameBridge(), 'The computer’s name');
+
+export const nameArea: Area = {
+  name: 'name',
+  summary: 'The computer’s name, which nearby devices see, and its name on the network',
+  commands: [
+    bare(command('name', 'status', 'The computer’s name, and its name on the network', [], async () => {
+      const status = await call(hostname().status());
+      return { data: status, text: `${status.name} (${status.hostname} on the network)` };
+    })),
+    command('name', 'set', 'Rename the computer; its network name is made from the name', [
+      { name: 'name', type: 'string', positional: true, help: `The name, e.g. "Din’s Laptop" (up to ${MAX_COMPUTER_NAME} characters)` },
+    ], async (args) => {
+      const bridge = hostname();
+      const name = args.string('name').trim();
+      if (!name || [...name].length > MAX_COMPUTER_NAME) throw new CommandError(`A name is 1 to ${MAX_COMPUTER_NAME} characters`, 'usage');
+      if (!(await call(bridge.status())).canChange) throw new CommandError('Din can’t rename this computer; rename it in your system’s settings');
+      await call(bridge.setName(name));
+      const status = await call(bridge.status());
+      return { data: status, text: `${status.name} (${status.hostname} on the network)` };
+    }),
+  ],
+};
 
 export const updateArea: Area = {
   name: 'update',
