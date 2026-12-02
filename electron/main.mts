@@ -7918,6 +7918,19 @@ app.on('web-contents-created', (_event, contents) => {
   // (e.g. uBlock Origin's "Block element...").
   contents.on('context-menu', (_e, params) => {
     const grammar = grammarMenuItems(contents, params);
+    const openLink = (url: string, disposition: string) => {
+      // What a tab can load (isAllowedTabUrl): plain http too, since the
+      // user picked it (a dev server's images, say), and nsite: pages'.
+      if (/^(https?|nsite|chrome-extension):\/\//i.test(url) || /^blossom:/i.test(url)) {
+        // "Open link/image in new tab" (disposition 'default') opens in the
+        // background like Chrome; "Open in new window" stays foreground.
+        sendToShell('crx:openTab', {
+          url,
+          openerWcId: contents.id,
+          background: disposition === 'default' || disposition === 'background-tab',
+        });
+      }
+    };
     let menu = buildChromeContextMenu({
       params,
       webContents: contents,
@@ -7925,50 +7938,44 @@ app.on('web-contents-created', (_event, contents) => {
         chromeExtensions && isBrowserTab
           ? chromeExtensions.getContextMenuItems(contents, params)
           : [],
-      openLink: (url, disposition) => {
-        // What a tab can load (isAllowedTabUrl): plain http too, since the
-        // user picked it (a dev server's images, say), and nsite: pages'.
-        if (/^(https?|nsite|chrome-extension):\/\//i.test(url) || /^blossom:/i.test(url)) {
-          // "Open link/image in new tab" (disposition 'default') opens in the
-          // background like Chrome; "Open in new window" stays foreground.
-          sendToShell('crx:openTab', {
-            url,
-            openerWcId: contents.id,
-            background: disposition === 'default' || disposition === 'background-tab',
-          });
-        }
-      },
+      openLink,
     });
     // buildChromeContextMenu only offers "Open image in new tab" and "Copy
-    // image address" for images - no way to save the file itself. Insert
-    // Chrome's "Save Image" / "Copy Image" after "Open image in new tab".
-    // Saving reuses downloadURL(), which the will-download handler routes
-    // straight to ~/Downloads.
+    // image address" for images - no way to save the file itself - and
+    // nothing at all for an image inside a link, where it gives the link's
+    // items alone. Add Chrome's "Save Image" / "Copy Image" after "Open image
+    // in new tab", and for a linked image the whole image group after the
+    // link's. Saving reuses downloadURL(), which the will-download handler
+    // routes straight to ~/Downloads.
     if (params.mediaType === 'image' && params.srcURL) {
-      menu.insert(
-        1,
-        new MenuItem({
-          label: 'Save Image',
-          click: () => contents.downloadURL(params.srcURL),
-        }),
+      const src = params.srcURL;
+      const linked = Boolean(params.linkURL);
+      const items: MenuItem[] = [];
+      if (linked) {
+        items.push(new MenuItem({ label: 'Open image in new tab', click: () => openLink(src, 'default') }));
+      }
+      items.push(
+        new MenuItem({ label: 'Save Image', click: () => contents.downloadURL(src) }),
+        new MenuItem({ label: 'Copy Image', click: () => contents.copyImageAt(params.x, params.y) }),
       );
-      menu.insert(
-        2,
-        new MenuItem({
-          label: 'Copy Image',
-          click: () => contents.copyImageAt(params.x, params.y),
-        }),
-      );
+      if (linked) {
+        items.push(new MenuItem({ label: 'Copy image address', click: () => clipboard.writeText(src) }));
+      }
       // https only: the URL may go into the user's profile theme as is.
-      if (/^https:\/\//i.test(params.srcURL)) {
-        menu.insert(
-          3,
+      if (/^https:\/\//i.test(src)) {
+        items.push(
           new MenuItem({
             label: 'Set Image as Desktop Background',
-            click: () => sendToShell('theme:setBackground', { url: params.srcURL }),
+            click: () => sendToShell('theme:setBackground', { url: src }),
           }),
         );
       }
+      // A linked image's group goes after the link's (its "Copy link
+      // address" and the separator under it), with a separator of its own.
+      const copyLink = menu.items.findIndex((item) => item.label === 'Copy link address');
+      const at = linked && copyLink !== -1 ? copyLink + 2 : 1;
+      items.forEach((item, index) => menu.insert(at + index, item));
+      if (linked && copyLink !== -1) menu.insert(at + items.length, new MenuItem({ type: 'separator' }));
     }
     // Download Video on a page's video or audio, as the address bar's button
     // does: yt-dlp saves the page's, which a YouTube <video>'s blob: stream
