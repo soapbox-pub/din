@@ -178,6 +178,12 @@ export interface BrowserBridge {
    */
   preconnect(url: string): void;
   /**
+   * Tell main the search engine chosen (src/lib/searchEngine.ts), for a
+   * page's right-click "Search … for": its name, and its results page with
+   * `%s` where the query goes.
+   */
+  setSearchEngine(name: string, url: string): void;
+  /**
    * Let tabs show a `file:` URL the user asked for, and the folder it's in:
    * tabs refuse every other local file. In the persistent session, or
    * (`isPrivate`) the private one. Call it just before loading the URL.

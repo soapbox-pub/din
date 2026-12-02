@@ -6238,7 +6238,18 @@ function registerBrowserDataHandlers(): void {
 // connecting before the user commits to a site would leave a trace of what
 // they typed (Tor would also be slow to bother with).
 // ---------------------------------------------------------------------------
-function registerBrowserPreconnectHandler(): void {
+// The Web Browser's search engine, for a page's right-click "Search … for":
+// the one the user chose (src/lib/searchEngine.ts), which the shell tells us
+// as it starts and whenever it changes.
+let searchEngine = { name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q=%s' };
+
+function registerBrowserAddressBarHandlers(): void {
+  ipcMain.on('browser:setSearchEngine', (event, name: unknown, url: unknown) => {
+    if (!isShellSender(event) || typeof name !== 'string' || typeof url !== 'string') return;
+    if (!name || name.length > 64 || !/^https:\/\/\S+$/i.test(url) || !url.includes('%s')) return;
+    searchEngine = { name, url };
+  });
+
   ipcMain.on('browser:preconnect', (event, url: unknown) => {
     if (!isShellSender(event) || typeof url !== 'string') return;
     let origin: string;
@@ -6948,7 +6959,7 @@ app.whenReady().then(async () => {
   registerCrxHandlers();
   registerCertificateHandling();
   registerBrowserDataHandlers();
-  registerBrowserPreconnectHandler();
+  registerBrowserAddressBarHandlers();
   registerFindHandlers();
   registerThemeHandler();
   registerUserscriptHandlers({ assertShellSender, sendToShell });
@@ -8052,8 +8063,8 @@ app.on('web-contents-created', (_event, contents) => {
       menu.insert(items.length, new MenuItem({ type: 'separator' }));
     }
     // Chrome's "Search Google for “…”" on selected text, after "Copy". The
-    // search opens in a new foreground tab with the same engine the address
-    // bar uses.
+    // search opens in a new foreground tab with the engine the address bar
+    // uses (browser:setSearchEngine).
     const selection = params.selectionText.trim().replace(/\s+/g, ' ');
     const copyIndex = menu.items.findIndex((item) => item.label === 'Copy');
     if (selection && copyIndex !== -1) {
@@ -8062,10 +8073,10 @@ app.on('web-contents-created', (_event, contents) => {
         copyIndex + 1,
         new MenuItem({
           // A lone "&" would be taken as a mnemonic marker.
-          label: `Search DuckDuckGo for “${shown.replace(/&/g, '&&')}”`,
+          label: `Search ${searchEngine.name.replace(/&/g, '&&')} for “${shown.replace(/&/g, '&&')}”`,
           click: () => {
             sendToShell('crx:openTab', {
-              url: `https://duckduckgo.com/?q=${encodeURIComponent(selection)}`,
+              url: searchEngine.url.replace('%s', encodeURIComponent(selection)),
               openerWcId: contents.id,
               background: false,
             });

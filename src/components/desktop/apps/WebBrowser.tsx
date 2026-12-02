@@ -50,6 +50,7 @@ import {
   sanitizeUrl,
   viewSourceUrl,
 } from '@/lib/sanitizeUrl';
+import { getSearchEngine } from '@/lib/searchEngine';
 import { canonicalHostOfUrl, nsiteAppId, nsiteAppUrl } from '@/lib/nsiteApps';
 import { getNsiteStore } from '@/lib/nsiteStore';
 import { ensureNsiteAppInfo } from '@/lib/nsiteAppInfo';
@@ -1059,7 +1060,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   const predictNavigation = useMemo(() => {
     if (isPrivate || !browserBridge) return undefined;
     return (text: string) => {
-      const url = resolveNavigation(historyDestination(historyRef.current, text) ?? text);
+      const url = resolveNavigation(historyDestination(historyRef.current, text) ?? text, getSearchEngine().url);
       if (url && /^https?:\/\//i.test(url) && !isOnionUrl(url)) browserBridge.preconnect(url);
     };
   }, [isPrivate, browserBridge]);
@@ -1695,7 +1696,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   /** `typed`: the user asked for `raw` in the address bar or new-tab page's search box. */
   const navigateTab = useCallback(
     (id: string, raw: string, typed = false) => {
-      const destination = resolveNavigation(historyDestination(historyRef.current, raw) ?? raw);
+      const destination = resolveNavigation(historyDestination(historyRef.current, raw) ?? raw, getSearchEngine().url);
       if (!destination) return;
       // Tracking tokens never reach the site or the address bar.
       const resolved = stripTrackingParams(destination);

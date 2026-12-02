@@ -5,6 +5,7 @@ import {
 import { SITE_CAPABILITIES } from '@/lib/siteCapabilities';
 import { listTabAudio, setTabMuted } from '@/lib/tabAudio';
 import { DAILY_MINUTES, describeLimit, formatSpent, getSiteLimitsBridge, type SiteLimitMode } from '@/lib/siteLimits';
+import { getSearchEngine, SEARCH_ENGINES, setSearchEngine, type SearchEngineId } from '@/lib/searchEngine';
 import { SNAP_ZONES, type SnapZone } from '@/lib/monitors';
 import type { Direction } from '@/lib/wmBindings';
 import { getFsBridge } from '@/lib/fs';
@@ -675,7 +676,7 @@ function siteOrigin(site: string): string {
 
 export const browserArea: Area = {
   name: 'browser',
-  summary: 'The Web Browser: its bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
+  summary: 'The Web Browser: its bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
   commands: [
     ...bookmarkCommands,
     ...pageCommentCommands,
@@ -754,6 +755,14 @@ export const browserArea: Area = {
       }
       if (!(await call(setTabMuted(wcId, muted)))) throw new CommandError(`No tab ${wcId}`);
       return { text: muted ? 'Muted' : 'Unmuted' };
+    }),
+    command('browser', 'search-engine', 'The search engine the address bar and a page’s right-click Search use, as Browser Settings → Search engine has it; or choose another', [
+      { name: 'engine', type: 'string', positional: true, optional: true, choices: SEARCH_ENGINES.map((e) => e.id), help: 'The engine to use; without it, the one chosen' },
+    ], async (args) => {
+      const id = args.optString('engine') as SearchEngineId | undefined;
+      if (id) setSearchEngine(id);
+      const engine = getSearchEngine();
+      return { data: { id: engine.id, name: engine.name, url: engine.url }, text: id ? `The browser searches with ${engine.name}` : engine.name };
     }),
     command('browser', 'site-permissions', 'What a site may do, as its site info shows: camera, microphone, location, notifications, background refresh, the clipboard', [
       { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },
