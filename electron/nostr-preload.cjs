@@ -33,8 +33,10 @@ const { contextBridge, ipcRenderer } = require('electron');
  * as it always has, plus Din's additions for clients that hold their
  * accounts themselves (docs/window-nostr.md):
  *
- * - connect(): asks the user to give the site an account (always a
- *   question), resolving with a signer for it.
+ * - connect({ permissions }?): asks the user to give the site an account
+ *   (always a question), resolving with a signer for it. `permissions`
+ *   (`{ method: 'signEvent', kind: 1 }`, `{ method: 'nip44.decrypt' }`) are
+ *   shown next, each with a switch; those left on are allowed unasked.
  * - getSigner(pubkey): a signer for an account the site holds; never asks.
  *   Rejects with NotFoundError if the site doesn't hold it.
  * - disconnect(pubkey): the site stops holding the account; never asks, and
@@ -129,10 +131,32 @@ function installNostr(bridge) {
   /** @param {unknown} pubkey */
   const key = (pubkey) => (typeof pubkey === 'string' ? pubkey.toLowerCase() : pubkey);
 
+  /**
+   * connect()'s options as plain data, read here in the page so no getter or
+   * proxy of the page's crosses over: `permissions` as `{ method, kind? }`
+   * objects (the desktop checks them again, and drops what it doesn't grant).
+   * @param {unknown} options
+   */
+  const connectParams = (options) => {
+    if (options === undefined || options === null) return undefined;
+    if (typeof options !== 'object') throw new TypeError('connect() takes an options object');
+    const permissions = /** @type {{ permissions?: unknown }} */ (options).permissions;
+    if (permissions === undefined || permissions === null) return undefined;
+    if (!Array.isArray(permissions)) throw new TypeError('permissions must be an array');
+    return {
+      permissions: permissions.slice(0, 100).map((entry) => {
+        if (!entry || typeof entry !== 'object') return null;
+        const { method, kind } = /** @type {{ method?: unknown, kind?: unknown }} */ (entry);
+        return { method: typeof method === 'string' ? method : null, kind: typeof kind === 'number' ? kind : null };
+      }),
+    };
+  };
+
   const nostr = Object.freeze({
     getPublicKey: () => call('getPublicKey'),
     ...signerMethods(),
-    connect: async () => pinned(await call('connect')),
+    /** @param {{ permissions?: { method: string, kind?: number }[] }} [options] */
+    connect: async (options) => pinned(await call('connect', connectParams(options))),
     /** @param {string} pubkey */
     getSigner: async (pubkey) => pinned(await call('getSigner', { account: key(pubkey) })),
     /** @param {string} pubkey */

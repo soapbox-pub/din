@@ -19,9 +19,13 @@ import {
 import {
   decide,
   isSignerMethod,
+  permissionKey,
+  rememberedDecision,
+  requestedPermissions,
   withDecision,
   type Decision,
   type GuardedMethod,
+  type RequestedPermission,
   type SignerMethod,
   type SignerGrants,
   type SiteGrant,
@@ -396,10 +400,19 @@ export function NostrBridgeHost() {
     /**
      * Give a site an account (connect): the user always picks which
      * of the signed-in accounts, and it resolves with the one they gave.
+     * The permissions it asks for (connect({ permissions })) are shown next,
+     * each with a switch, and those the user leaves on are allowed without
+     * asking from then on.
      */
     async function connectAnother(request: NostrBridgeRequest, name: string, tabKey: string): Promise<string> {
       const { origin } = request;
       const { users } = latest.current;
+      let permissions: RequestedPermission[];
+      try {
+        permissions = requestedPermissions((request.params as { permissions?: unknown } | undefined)?.permissions);
+      } catch (error) {
+        throw invalid(error instanceof Error ? error.message : 'Invalid permissions');
+      }
       if (suppressed.current.has(tabKey)) throw rejected();
       const choices = users
         .filter((u) => grantOf(u.pubkey, origin)?.status !== 'blocked')
@@ -415,6 +428,11 @@ export function NostrBridgeHost() {
         signer: userOf(first.pubkey)?.signer ?? users[0].signer,
         choices,
         another: choices.some((c) => c.held),
+        permissions: permissions.length > 0 ? permissions : undefined,
+        rememberedFor: (account, permission) => {
+          const g = grantOf(account, origin);
+          return g?.status === 'connected' ? rememberedDecision(g, permission) : undefined;
+        },
         recheck: () => 'ask',
       });
       if (answer.choice !== 'allow' || !answer.account) {
@@ -424,9 +442,21 @@ export function NostrBridgeHost() {
       const chosen = answer.account;
       if (!userOf(chosen) || grantOf(chosen, origin)?.status === 'blocked') throw rejected();
       const now = Date.now();
-      updateGrant(chosen, origin, (g) =>
-        g?.status === 'connected' ? g : { status: 'connected', name, methods: {}, kinds: {}, createdAt: now, lastUsed: now },
-      );
+      // Only what the site asked for is written: a switch left on allows it,
+      // and one turned off takes back an earlier "allow" (it's asked about
+      // again), while an earlier "don't allow" stays.
+      const requested = new Set(permissions.map(permissionKey));
+      const switches = (answer.permissions ?? []).filter((p) => requested.has(permissionKey(p)));
+      updateGrant(chosen, origin, (g) => {
+        let grant: SiteGrant =
+          g?.status === 'connected' ? g : { status: 'connected', name, methods: {}, kinds: {}, createdAt: now, lastUsed: now };
+        for (const { allow, ...permission } of switches) {
+          const remembered = rememberedDecision(grant, permission);
+          if (allow) grant = withDecision(grant, permission.method, permission.kind, 'allow');
+          else if (remembered === 'allow') grant = withDecision(grant, permission.method, permission.kind, null);
+        }
+        return grant;
+      });
       return chosen;
     }
 

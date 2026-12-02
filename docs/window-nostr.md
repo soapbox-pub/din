@@ -30,17 +30,32 @@ interface NostrSigner {
   signPsbt(psbtHex: string): Promise<string>
 }
 
+/** What a site may ask to do without asking, when it connects. */
+type Permission =
+  | { method: 'signEvent'; kind: number }
+  | { method: 'nip04.encrypt' | 'nip04.decrypt' | 'nip44.encrypt' | 'nip44.decrypt' }
+
+interface ConnectOptions {
+  permissions?: Permission[]
+}
+
 /** window.nostr: NIP-07 as Din's account, plus the accounts the site holds. */
 interface NostrProvider extends NostrSigner {
-  connect(): Promise<NostrSigner>                 // always asks
-  getSigner(pubkey: string): Promise<NostrSigner> // never asks
-  disconnect(pubkey: string): Promise<void>       // never asks
+  connect(options?: ConnectOptions): Promise<NostrSigner> // always asks
+  getSigner(pubkey: string): Promise<NostrSigner>         // never asks
+  disconnect(pubkey: string): Promise<void>               // never asks
 }
 ```
 
 ```ts
 if ('connect' in window.nostr) {
-  const signer = await window.nostr.connect()                 // "Add account"
+  const signer = await window.nostr.connect({                 // "Add account"
+    permissions: [
+      { method: 'signEvent', kind: 1 },                       // posts
+      { method: 'signEvent', kind: 7 },                       // reactions
+      { method: 'nip44.decrypt' },                            // reading DMs
+    ],
+  })
   save(await signer.getPublicKey())                           // answers at once
   const again = await window.nostr.getSigner(savedPubkey)     // on later loads
   await window.nostr.disconnect(savedPubkey)                  // "Sign out"
@@ -73,11 +88,14 @@ NIP-07's methods that acts as one account.
 
 ### Methods
 
-- **`connect(): Promise<NostrSigner>`** asks the user to give the site an
-  account. It MUST ask, even if the site already holds accounts. It resolves
-  with a signer for the chosen account, which the site now holds. Choosing
-  an account the site already holds is not an error. It rejects with
-  `NotAllowedError` if the user declines.
+- **`connect(options?: ConnectOptions): Promise<NostrSigner>`** asks the
+  user to give the site an account. It MUST ask, even if the site already
+  holds accounts. It resolves with a signer for the chosen account, which
+  the site now holds. Choosing an account the site already holds is not an
+  error. It rejects with `NotAllowedError` if the user declines.
+  `options.permissions` asks to be allowed some things without asking
+  ([below](#permissions)); it rejects with `TypeError` if `options` isn't an
+  object or `permissions` isn't an array.
 - **`getSigner(pubkey: string): Promise<NostrSigner>`** MUST NOT ask the
   user. It resolves with a signer for `pubkey` if the site holds that
   account, and otherwise rejects with `NotFoundError`. It rejects with
@@ -94,6 +112,47 @@ A provider that supports these MUST define all three.
 Din's signer keeps these rules by building every signer in the preload
 (`nostr-preload.cjs`) around the key main answered with: its
 `getPublicKey()` never leaves the page.
+
+### Permissions
+
+A client that knows what it will do can say so when it connects, as NIP-46's
+`perms` and NIP-55's `permissions` do, so the user isn't asked again for each
+post or message. Each permission is an object naming the method as the
+client will call it:
+
+| Permission | Allows, without asking |
+|---|---|
+| `{ method: 'signEvent', kind: 1 }` | `signEvent` for events of that kind (one entry per kind) |
+| `{ method: 'nip44.encrypt' }`, `{ method: 'nip44.decrypt' }` | NIP-44 encryption or decryption |
+| `{ method: 'nip04.encrypt' }`, `{ method: 'nip04.decrypt' }` | NIP-04 encryption or decryption |
+
+- Permissions are a request, not a grant. The provider SHOULD show them to
+  the user after the account is chosen, and MUST let the user turn any of
+  them off before connecting. Whatever the user leaves on is allowed for
+  that site and that account. Anything they turn off is asked about each
+  time, as if it had never been requested.
+- The provider MUST ignore entries it doesn't grant ahead of time rather
+  than reject the call, so a client asking for more still connects. Din
+  ignores:
+  - `signEvent` without a whole-number `kind` from 0 to 65535 (it would
+    mean every kind);
+  - `getPublicKey` and `getRelays`, which connecting already allows;
+  - `signPsbt`, which is asked every time;
+  - unknown methods, entries that aren't objects, and duplicates;
+  - anything past the first 100 entries.
+- `connect()` resolves the same way whatever the user allowed. A client
+  finds out what it wasn't allowed when that call asks.
+
+In Din the permissions are the connect prompt's second step: the account is
+chosen first (Continue), then the request appears as a list in the style of
+Android's and iOS's permission screens, grouped into signing (per kind) and
+encrypted messages, each with a switch that starts on. A switch starts off
+if this account already said no to that permission for this site. Connect
+saves the rules into the account's grant for the site
+(`src/lib/signerPermissions.ts`'s `requestedPermissions`). A switch left on
+saves "allow". A switch turned off removes an earlier "allow" and keeps an
+earlier "don't allow". Settings → Connected apps lists the rules afterward,
+and each can be taken back there.
 
 ## Service workers
 

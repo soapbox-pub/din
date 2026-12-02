@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import type { NostrSigner } from '@nostrify/nostrify';
 import { AppWindow, Check, ChevronRight, Globe, Loader2, Smartphone } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
@@ -21,8 +21,9 @@ import { useSiteIdentity, type SiteIdentity } from '@/hooks/useSiteIdentity';
 import { getKindLabel } from '@/lib/kindLabels';
 import { formatEventJson, parseDraftEvent } from '@/lib/draftEvent';
 import type { NostrBridgeRequest } from '@/lib/nostrBridge';
-import type { SignerQuestion } from '@/lib/signerLabels';
-import { alwaysAsks, type Decision } from '@/lib/signerPermissions';
+import { permissionLabel, type SignerQuestion } from '@/lib/signerLabels';
+import { alwaysAsks, permissionKey, type Decision, type RequestedPermission } from '@/lib/signerPermissions';
+import { Switch } from '@/components/ui/switch';
 import { cn, middleEllipsis } from '@/lib/utils';
 import { chosenClass, focusRing } from '@/shared/appChromeStyles';
 import type { PsbtSummary } from '@/shared/bitcoin';
@@ -49,6 +50,14 @@ export interface SignerPromptItem {
   choices?: { pubkey: string; held: boolean }[];
   /** Connect questions: the site already has an account and asks for another (window.nostr.connect). */
   another?: boolean;
+  /**
+   * Connect questions: what the site asks to be allowed without asking
+   * (window.nostr.connect({ permissions })), shown after the account is
+   * chosen, each with a switch.
+   */
+  permissions?: RequestedPermission[];
+  /** What the chosen account already remembers about one of `permissions` for this site. */
+  rememberedFor?: (account: string, permission: RequestedPermission) => Decision | undefined;
   /** What the grants say now; anything but 'ask' settles the question unshown. */
   recheck: () => Decision | 'ask';
   resolve: (answer: PromptAnswer) => void;
@@ -68,6 +77,8 @@ export interface PromptAnswer {
   preview?: string;
   /** Connect questions: the account the user gave the site. */
   account?: string;
+  /** Connect questions: each permission the site asked for, and whether its switch was left on. */
+  permissions?: (RequestedPermission & { allow: boolean })[];
 }
 
 function shortNpub(pubkey: string): string {
@@ -185,6 +196,61 @@ function AccountChoice({ pubkey, held, chosen, onChoose }: { pubkey: string; hel
   );
 }
 
+/**
+ * What a connecting site asks to be allowed without asking, as Android's and
+ * iOS's permission screens list them: grouped, each with a switch.
+ */
+function PermissionList({
+  permissions,
+  allowed,
+  onChange,
+}: {
+  permissions: RequestedPermission[];
+  allowed: Record<string, boolean>;
+  onChange: (key: string, allow: boolean) => void;
+}) {
+  const id = useId();
+  const groups = [
+    { heading: 'Sign', items: permissions.filter((p) => p.method === 'signEvent') },
+    { heading: 'Encrypted messages', items: permissions.filter((p) => p.method !== 'signEvent') },
+  ].filter((group) => group.items.length > 0);
+  return (
+    <div className="space-y-4">
+      {groups.map((group, g) => (
+        <section key={group.heading} aria-labelledby={`${id}-${g}`}>
+          <h3 id={`${id}-${g}`} className="px-1 pb-1.5 text-xs font-semibold text-muted-foreground">
+            {group.heading}
+          </h3>
+          <div className="rounded-xl bg-muted/50">
+            {group.items.map((permission, i) => {
+              const key = permissionKey(permission);
+              const switchId = `${id}-${g}-${i}`;
+              const label = permissionLabel(permission);
+              return (
+                <div key={key} className="px-3">
+                  <div className={cn('flex min-h-12 items-center gap-3 py-2', i > 0 && 'border-t border-border/60')}>
+                    <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer text-sm">
+                      <span className="block truncate">{label}</span>
+                      {permission.kind !== undefined && label !== `Kind ${permission.kind}` && (
+                        <span className="block text-xs text-muted-foreground">Kind {permission.kind}</span>
+                      )}
+                    </label>
+                    <Switch
+                      id={switchId}
+                      checked={allowed[key] ?? true}
+                      onCheckedChange={(checked) => onChange(key, checked)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export function Message({ children }: { children: ReactNode }) {
   return (
     <p className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-muted/50 px-3 py-2.5 text-sm">
@@ -288,15 +354,27 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
   const { users } = useCurrentUser();
   const [preview, setPreview] = useState<string | undefined>();
   const [chosenAccount, setChosenAccount] = useState(item.account);
+  // A connect question with permissions has a second step: the account is
+  // chosen, then what it may do without asking.
+  const [step, setStep] = useState<'account' | 'permissions'>('account');
+  const [allowed, setAllowed] = useState<Record<string, boolean>>({});
 
   const params = (item.request.params ?? {}) as Record<string, unknown>;
   const isConnect = item.question === 'connect' || item.question === 'getPublicKey' || item.question === 'getRelays';
+  const permissions = isConnect && item.permissions?.length ? item.permissions : null;
+  const onPermissions = permissions !== null && step === 'permissions';
   const draft = item.question === 'signEvent' ? parseDraftEvent(params.event) : null;
   const eventJson = item.question === 'signEvent' ? formatEventJson(params.event) : null;
   // A bunker client's name is all there is of it; a page or app is named by
   // where it runs, not by what it claims.
   const identity = useSiteIdentity(item.request.origin);
-  const { title, detail } = headline(item, item.request.source === 'bunker' ? item.name : identity.name, isConnect);
+  const askerName = item.request.source === 'bunker' ? item.name : identity.name;
+  const { title, detail } = onPermissions
+    ? {
+        title: `Let “${askerName}” do these without asking?`,
+        detail: 'Turn off anything you’d rather be asked about each time. You can change this later in Settings, under Connected apps.',
+      }
+    : headline(item, askerName, isConnect);
 
   const answer = (choice: PromptAnswer['choice'], remember = false) =>
     onAnswer({
@@ -304,16 +382,30 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
       remember,
       preview: choice === 'allow' ? preview : undefined,
       account: isConnect && choice === 'allow' ? chosenAccount : undefined,
+      permissions:
+        permissions && choice === 'allow'
+          ? permissions.map((p) => ({ ...p, allow: allowed[permissionKey(p)] ?? true }))
+          : undefined,
     });
+  /** On to the permissions, their switches set from what the chosen account remembers: on, unless it said no before. */
+  const showPermissions = () => {
+    if (!permissions) return;
+    const next: Record<string, boolean> = {};
+    for (const p of permissions) next[permissionKey(p)] = item.rememberedFor?.(chosenAccount, p) !== 'deny';
+    setAllowed(next);
+    setStep('permissions');
+  };
   // A connect question offers a choice only when there is one to make.
-  const choices = isConnect && item.choices && (item.choices.length > 1 || item.another) ? item.choices : null;
+  const choices =
+    isConnect && !onPermissions && item.choices && (item.choices.length > 1 || item.another) ? item.choices : null;
 
   const isEncrypt = item.question === 'nip04.encrypt' || item.question === 'nip44.encrypt';
   const isDecrypt = item.question === 'nip04.decrypt' || item.question === 'nip44.decrypt';
   // A signed event names its author in its own card; otherwise the account is
   // worth a line only when there is more than one it could be.
   const showAccount = item.question !== 'signEvent' && users.length > 1 && !choices;
-  const hasBody = item.question === 'signEvent' || isEncrypt || isDecrypt || Boolean(item.psbt) || showAccount || Boolean(choices);
+  const hasBody =
+    item.question === 'signEvent' || isEncrypt || isDecrypt || Boolean(item.psbt) || showAccount || Boolean(choices) || onPermissions;
 
   return (
     <Dialog open onOpenChange={(open) => !open && answer('dismiss')}>
@@ -372,7 +464,15 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
 
             {item.psbt && <Transaction summary={item.psbt} />}
 
-            {showAccount && <Person label="As" pubkey={item.account} />}
+            {showAccount && <Person label="As" pubkey={isConnect ? chosenAccount : item.account} />}
+
+            {onPermissions && (
+              <PermissionList
+                permissions={permissions}
+                allowed={allowed}
+                onChange={(key, allow) => setAllowed((prev) => ({ ...prev, [key]: allow }))}
+              />
+            )}
 
             {choices && (
               <div role="radiogroup" aria-label="Account" className="-mx-2 space-y-0.5">
@@ -391,10 +491,20 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
         )}
 
         <DialogFooter className="flex-col gap-2 p-6 pt-6 sm:flex-col">
-          {isConnect ? (
+          {onPermissions ? (
             <>
-              <Button onClick={() => answer('allow')}>
-                {item.another ? 'Sign in' : 'Connect'}
+              <Button onClick={() => answer('allow')}>{item.another ? 'Sign in' : 'Connect'}</Button>
+              <Button variant="secondary" onClick={() => setStep('account')}>
+                Back
+              </Button>
+              <Button variant="ghost" onClick={() => answer('deny')}>
+                Not now
+              </Button>
+            </>
+          ) : isConnect ? (
+            <>
+              <Button onClick={() => (permissions ? showPermissions() : answer('allow'))}>
+                {permissions ? 'Continue' : item.another ? 'Sign in' : 'Connect'}
               </Button>
               <Button variant="secondary" onClick={() => answer('deny')}>
                 Not now

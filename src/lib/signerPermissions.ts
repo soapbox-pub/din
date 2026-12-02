@@ -124,6 +124,81 @@ export function withDecision<G extends Pick<SiteGrant, 'methods' | 'kinds'>>(
   return { ...grant, methods };
 }
 
+/**
+ * What a site may ask to be allowed ahead of time, when it connects
+ * (window.nostr.connect({ permissions })): signing, per kind, and
+ * encrypting or decrypting. Spending bitcoin is always asked, and seeing who
+ * the user is comes with connecting.
+ */
+export type PermissionMethod = Exclude<GuardedMethod, 'signPsbt'>;
+
+/** One permission a site asks for when it connects. `kind` is signEvent's, and only its. */
+export interface RequestedPermission {
+  method: PermissionMethod;
+  kind?: number;
+}
+
+/** connect() reads at most this many permissions; the rest are ignored. */
+export const MAX_REQUESTED_PERMISSIONS = 100;
+
+const PERMISSION_METHODS: readonly PermissionMethod[] = [
+  'signEvent',
+  'nip44.encrypt',
+  'nip44.decrypt',
+  'nip04.encrypt',
+  'nip04.decrypt',
+];
+
+/**
+ * The permissions a connect() call asks for, checked: what a page sent may be
+ * anything. Each is `{ method, kind? }`, naming the method as the page calls
+ * it (`signEvent`, `nip44.decrypt`). Entries Din doesn't grant ahead of time
+ * (signEvent without a kind, getPublicKey, signPsbt, anything unknown or
+ * malformed) are dropped, never an error, so a client written for more than
+ * Din grants still connects. Without duplicates, signing first, by kind.
+ * Throws a TypeError only for `permissions` that isn't an array.
+ */
+export function requestedPermissions(input: unknown): RequestedPermission[] {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) throw new TypeError('permissions must be an array');
+  const seen = new Set<string>();
+  const out: RequestedPermission[] = [];
+  for (const entry of input.slice(0, MAX_REQUESTED_PERMISSIONS)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { method, kind } = entry as { method?: unknown; kind?: unknown };
+    if (typeof method !== 'string' || !(PERMISSION_METHODS as readonly string[]).includes(method)) continue;
+    const permission: RequestedPermission = { method: method as PermissionMethod };
+    if (method === 'signEvent') {
+      if (typeof kind !== 'number' || !Number.isInteger(kind) || kind < 0 || kind > 65535) continue;
+      permission.kind = kind;
+    }
+    const key = permissionKey(permission);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(permission);
+  }
+  return out.sort(
+    (a, b) =>
+      PERMISSION_METHODS.indexOf(a.method) - PERMISSION_METHODS.indexOf(b.method) || (a.kind ?? 0) - (b.kind ?? 0),
+  );
+}
+
+/** A permission as one string (`signEvent:1`, `nip44.decrypt`), for keys and sets. */
+export function permissionKey(permission: RequestedPermission): string {
+  return permission.kind !== undefined ? `${permission.method}:${permission.kind}` : permission.method;
+}
+
+/** What a grant remembers about a permission, if anything. */
+export function rememberedDecision(
+  grant: Pick<SiteGrant, 'methods' | 'kinds'> | undefined,
+  permission: RequestedPermission,
+): Decision | undefined {
+  if (!grant) return undefined;
+  return permission.method === 'signEvent'
+    ? grant.kinds[String(permission.kind)]
+    : grant.methods[permission.method];
+}
+
 /** Every remembered decision in a grant, for listing. */
 export function grantRules(grant: Pick<SiteGrant, 'methods' | 'kinds'>): {
   method: GuardedMethod;

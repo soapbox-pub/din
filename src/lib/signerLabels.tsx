@@ -1,5 +1,5 @@
 import { getKindLabel } from '@/lib/kindLabels';
-import type { SignerMethod } from '@/lib/signerPermissions';
+import type { RequestedPermission, SignerMethod } from '@/lib/signerPermissions';
 import { middleEllipsis } from '@/lib/utils';
 
 /** What the user is being asked about: a method, or connecting at all. */
@@ -31,6 +31,22 @@ export function questionTitle(question: SignerQuestion, kind?: number): string {
 export function ruleLabel(method: SignerMethod, kind?: number): string {
   if (method === 'signEvent') return kind !== undefined ? getKindLabel(kind) : 'Any event';
   return questionTitle(method).replace(' a message', '');
+}
+
+/** A permission a site asks for when it connects, as a switch's label in the connect prompt. */
+export function permissionLabel(permission: RequestedPermission): string {
+  switch (permission.method) {
+    case 'signEvent':
+      return permission.kind !== undefined ? getKindLabel(permission.kind) : 'Any event';
+    case 'nip44.encrypt':
+      return 'Send encrypted messages';
+    case 'nip44.decrypt':
+      return 'Read encrypted messages';
+    case 'nip04.encrypt':
+      return 'Send encrypted messages (old format)';
+    case 'nip04.decrypt':
+      return 'Read encrypted messages (old format)';
+  }
 }
 
 /**
