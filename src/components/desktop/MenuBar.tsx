@@ -1,7 +1,7 @@
 import { Airplay, BellOff, Bluetooth, BluetoothConnected, BluetoothOff, CalendarDays, CircleUserRound, EthernetPort, Info, LayoutGrid, Lock, LogOut, Pin, PinOff, Power, RotateCcw, Search, Settings2, Trash2, UserMinus, UserPlus, WifiOff } from 'lucide-react';
 import { WifiXIcon } from '@/components/icons/WifiXIcon';
 import { APP_INFO_APP_ID, appInfoParams } from '@/lib/settingsWindows';
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { nip19 } from 'nostr-tools';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -100,7 +100,7 @@ import { isTaskbarVertical } from '@/lib/taskbarStyles';
 import { AddToDesktopItem } from '@/components/desktop/icons/AddToDesktopItem';
 import { APP_MIME } from '@/components/desktop/icons/wallpaper';
 import { portalContainer } from '@/lib/portalContainer';
-import { TASKBAR_ALIGNMENTS, type MenuBarItem } from '@/lib/taskbarItems';
+import { TASKBAR_ALIGNMENTS, type MenuBarItem, type MenuBarLayout } from '@/lib/taskbarItems';
 import { usePinnedApps, withAppPinned } from '@/hooks/usePinnedApps';
 
 /** How the bar's layers change: with the window that changes them (genie.ts's FLIP_DURATION_MS and its cubic ease-out). */
@@ -157,6 +157,7 @@ export function MenuBar() {
   const { config, updateConfig } = useAppContext();
   const { open } = useWindowActions();
   const layout = config.menuBarLayout;
+  const barRef = useMenuBarWidth(layout);
   // Windows under it - maximized, or snapped to a half or quarter along the
   // top, on the primary monitor - give it their look only once they cover
   // its whole width, and of several, the one on top's; one snapped half
@@ -214,6 +215,7 @@ export function MenuBar() {
       style={stripLook.accent && !stripLook.frameless ? { backgroundColor: stripLook.accent } : undefined}
     />
     <header
+      ref={barRef}
       aria-label="Menu bar"
       // Ctrl+F2 enters the menu bar, and the arrow keys move along it.
       data-focus-area="menu-bar"
@@ -257,10 +259,14 @@ export function MenuBar() {
           )}
         >
           {layout[alignment].map((item) => {
-            if (item === 'launcher') return <AppsMenu key={item} />;
+            if (item === 'launcher') return <div key={item} className="shrink-0"><AppsMenu /></div>;
             if (item === 'app-menus') {
               return (
-                <div key={item} className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:thin]">
+                <div
+                  key={item}
+                  data-menu-bar-app-menus
+                  className="pointer-events-auto flex max-w-(--menu-bar-app-menus-width) min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:thin]"
+                >
                   <FocusedAppName appId={focusedAppId} />
                   <div ref={setMenuBarSlot} className="flex shrink-0 items-center gap-0.5 empty:hidden" />
                 </div>
@@ -278,6 +284,40 @@ export function MenuBar() {
     </header>
     </>
   );
+}
+
+/** Give app menus the available room before scrolling the whole menu bar. */
+function useMenuBarWidth(layout: MenuBarLayout) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    const menus = bar?.querySelector<HTMLElement>('[data-menu-bar-app-menus]');
+    if (!bar || !menus) return;
+
+    const groups = [...bar.querySelectorAll<HTMLElement>('[data-menu-bar-zone]')];
+    const controls = groups.map((group) => [...group.children].filter((child) => child !== menus));
+    const horizontalPadding = (style: CSSStyleDeclaration) =>
+      parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const resize = () => {
+      const style = getComputedStyle(bar);
+      let available = bar.clientWidth - horizontalPadding(style) - parseFloat(style.columnGap) * (groups.length - 1);
+      groups.forEach((group, index) => {
+        const groupStyle = getComputedStyle(group);
+        const visible = controls[index].filter((item) => item.getClientRects().length);
+        const gaps = group.contains(menus) ? visible.length : Math.max(0, visible.length - 1);
+        available -= horizontalPadding(groupStyle) + parseFloat(groupStyle.columnGap) * gaps;
+        visible.forEach((item) => { available -= item.getBoundingClientRect().width; });
+      });
+      // If even an icon won't fit, use the outer scrollbar rather than leave an unusable sliver.
+      menus.style.setProperty('--menu-bar-app-menus-width', `${available >= 16 ? available : 48}px`);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(bar);
+    controls.flat().forEach((item) => observer.observe(item));
+    resize();
+    return () => observer.disconnect();
+  }, [layout]);
+  return ref;
 }
 
 /** A press on the bar that isn't on one of its controls. */
