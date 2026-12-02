@@ -330,14 +330,7 @@ function layoutCatalog(): Promise<LayoutEntry[]> {
       for (const file of ['evdev.lst', 'base.lst']) {
         try {
           const entries = parseRulesList(await fs.readFile(path.join(dir, file), 'utf8'));
-          if (entries.length > 0) {
-            if (onShell && process.env.DIN_JAPANESE_IME) {
-              for (const entry of entries) {
-                if (entry.layout === 'jp') entry.name += ' · Mozc';
-              }
-            }
-            return entries.sort((a, b) => a.name.localeCompare(b.name));
-          }
+          if (entries.length > 0) return entries.sort((a, b) => a.name.localeCompare(b.name));
         } catch {
           // try the next
         }
