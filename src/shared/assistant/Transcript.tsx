@@ -158,7 +158,7 @@ export function CurrentWork({
   if (!status) return fallback;
   return (
     <span className="min-w-0 truncate">
-      <span className={SHIMMER}>{status}</span>
+      <Shimmer active>{status}</Shimmer>
       {children}
     </span>
   );
@@ -504,7 +504,7 @@ function Turn({
   const summary = (
     <>
       {spinning && <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />}
-      <span className={cn('min-w-0 truncate', working && !quiet && SHIMMER)}>{label}</span>
+      <Shimmer active={working && !quiet} className="min-w-0 truncate">{label}</Shimmer>
     </>
   );
 
@@ -682,8 +682,39 @@ function TurnPreviews({ items }: { items: SessionMessage[] }) {
   );
 }
 
-const SHIMMER =
-  'bg-[linear-gradient(90deg,var(--color-muted-foreground)_40%,var(--color-foreground)_50%,var(--color-muted-foreground)_60%)] bg-[length:200%_100%] bg-clip-text text-transparent motion-safe:animate-shimmer';
+/**
+ * Text that's still in progress, a highlight sweeping across it while
+ * `active`: a band in the foreground color, showing a copy of the text, so
+ * the text itself is drawn once and only the band and copy move (the
+ * shimmer-band and shimmer-copy keyframes in src/index.css). It runs as long
+ * as an agent works, hours at a time, so it must cost the page no painting.
+ */
+function Shimmer({
+  active,
+  className,
+  role,
+  children,
+}: {
+  active: boolean;
+  className?: string;
+  role?: string;
+  children: ReactNode;
+}) {
+  if (!active) return <span className={className} role={role}>{children}</span>;
+  return (
+    <span className={cn('relative text-muted-foreground', className)} role={role}>
+      {children}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 left-0 hidden w-2/5 select-none overflow-hidden [mask-image:linear-gradient(90deg,transparent,#000_50%,transparent)] motion-safe:block motion-safe:animate-shimmer-band"
+      >
+        <span className={cn(className, 'absolute inset-y-0 left-0 w-[250%] whitespace-nowrap text-foreground motion-safe:animate-shimmer-copy')}>
+          {children}
+        </span>
+      </span>
+    </span>
+  );
+}
 
 const TRIGGER =
   'flex min-w-0 items-center gap-1.5 rounded-md text-left text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -699,10 +730,10 @@ function Steps({ steps, live }: { steps: Step[]; live: boolean }) {
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger className={cn(TRIGGER, 'max-w-full')}>
         {(live || leftRunning > 0) && <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />}
-        <span className={cn('min-w-0 truncate', live && SHIMMER)} role={live ? 'status' : undefined}>
+        <Shimmer active={live} className="min-w-0 truncate" role={live ? 'status' : undefined}>
           {live ? activeLabel(steps) : doneLabel(steps)}
           {leftRunning > 0 && ` · ${stillRunningLabel(leftRunning)}`}
-        </span>
+        </Shimmer>
         {failed > 0 && <span className="shrink-0 text-destructive">· {failed} failed</span>}
         <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
       </CollapsibleTrigger>
@@ -728,7 +759,7 @@ function Reasoning({ step, live }: { step: ReasoningPart; live: boolean }) {
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger className={TRIGGER}>
-        <span className={cn(live && SHIMMER)}>{thoughtLabel(step, live)}</span>
+        <Shimmer active={live}>{thoughtLabel(step, live)}</Shimmer>
         <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -1051,7 +1082,7 @@ function Compaction({ message }: { message: Extract<SessionMessage, { type: 'com
   return (
     <div className="group/turn flex min-w-0 flex-col gap-4">
       <Divider>
-        <span className={cn(running && SHIMMER)}>{running ? 'Summarizing the conversation…' : 'Conversation summarized'}</span>
+        <Shimmer active={running}>{running ? 'Summarizing the conversation…' : 'Conversation summarized'}</Shimmer>
       </Divider>
       {summary && <Markdown text={summary} />}
       {!running && summary && (
