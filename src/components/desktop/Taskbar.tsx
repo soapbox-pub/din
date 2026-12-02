@@ -56,7 +56,7 @@ import { appsDockedAs, windowTile, type AppDefinition } from '@/lib/apps';
 import { registerDockTile } from '@/lib/dockTiles';
 import { clickTile, cycleTile, type DockControls, type DockWindow } from '@/lib/dockTileActions';
 import { getFsBridge } from '@/lib/fs';
-import { taskbarItemPosition, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
+import { taskbarItemPosition, TASKBAR_ALIGNMENTS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
 import { isTaskbarVertical, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
 import { cn } from '@/lib/utils';
 import { USER_DIRS } from '@/shared/userDirs';
@@ -157,16 +157,16 @@ function TaskbarSurface() {
   const menuAbove = useMenuAbove();
   const barRef = useRef<HTMLElement>(null);
   const [unpinnedOrder, setUnpinnedOrder] = useState<string[]>([]);
-  const positions = config.taskbarItemPositions;
-  const items = Object.groupBy(TASKBAR_ITEM_IDS, (item) => taskbarItemPosition(positions, item));
-  const appsAlignment = taskbarItemPosition(positions, 'apps');
+  const layout = config.taskbarLayout;
+  const appsAlignment = taskbarItemPosition(layout, 'apps');
 
   useLayoutEffect(() => {
     const bar = barRef.current;
-    if (!bar || appsAlignment !== 'center') return;
+    if (!bar) return;
 
-    const zones = [...bar.querySelectorAll('[data-taskbar-zone]')];
+    const zones = [...bar.querySelectorAll<HTMLElement>('[data-taskbar-zone]')];
     const fixedItems = zones.map((zone) => [...zone.querySelectorAll<HTMLElement>('[data-taskbar-fixed]')]);
+    const apps = bar.querySelector<HTMLElement>('[data-focus-area="dock"]');
     const size = (item: HTMLElement) => vertical ? item.offsetHeight : item.offsetWidth;
     const measure = () => {
       const style = getComputedStyle(bar);
@@ -174,25 +174,31 @@ function TaskbarSurface() {
       const padding = parseFloat(vertical ? style.paddingTop : style.paddingLeft) +
         parseFloat(vertical ? style.paddingBottom : style.paddingRight);
       const available = (vertical ? bar.clientHeight : bar.clientWidth) - padding - gap * 2;
+      const appsStyle = apps && getComputedStyle(apps);
+      const appsMinimum = appsStyle ? parseFloat(vertical ? appsStyle.minHeight : appsStyle.minWidth) : 0;
       const [start, center, end] = fixedItems.map((items, index) => {
         const visible = items.map(size).filter(Boolean);
-        // The middle group also needs a gap alongside the app buttons.
-        const gaps = index === 1 ? visible.length : Math.max(0, visible.length - 1);
+        if (TASKBAR_ALIGNMENTS[index] === appsAlignment && appsMinimum > 0) {
+          // A center app strip is sized separately. Count only its gap here.
+          visible.push(index === 1 ? 0 : appsMinimum);
+        }
+        const gaps = Math.max(0, visible.length - 1);
         return visible.reduce((total, item) => total + item, gap * gaps);
       });
-      // Leave enough room on both sides to keep the middle group centered.
+      // Size the ends from fixed controls and room for one app button.
+      // The app strip can shrink and scroll without making the grid too wide.
+      bar.style.setProperty('--taskbar-start-min', `${start}px`);
+      bar.style.setProperty('--taskbar-end-min', `${end}px`);
       const limit = Math.max(0, available - 2 * Math.max(start, end) - center);
       bar.style.setProperty('--taskbar-center-apps-limit', `${limit}px`);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(bar);
+    if (apps) observer.observe(apps);
     fixedItems.flat().forEach((item) => observer.observe(item));
     measure();
-    return () => {
-      observer.disconnect();
-      bar.style.removeProperty('--taskbar-center-apps-limit');
-    };
-  }, [appsAlignment, positions, vertical]);
+    return () => observer.disconnect();
+  }, [appsAlignment, layout, vertical]);
 
   return (
     <footer
@@ -204,9 +210,9 @@ function TaskbarSurface() {
         'z-20 grid shrink-0 cursor-default select-none items-stretch gap-1 tracking-tight',
         // Give the apps the spare room. Balance the ends when the center has a visible button.
         appsAlignment === 'end'
-          ? '[--taskbar-tracks:auto_0px_minmax(min-content,1fr)]'
-          : '[--taskbar-tracks:minmax(min-content,1fr)_0px_auto]',
-        'has-[[data-taskbar-zone=center]_button]:[--taskbar-tracks:minmax(min-content,1fr)_auto_minmax(min-content,1fr)]',
+          ? '[--taskbar-tracks:auto_0px_minmax(var(--taskbar-end-min),1fr)]'
+          : '[--taskbar-tracks:minmax(var(--taskbar-start-min),1fr)_0px_auto]',
+        'has-[[data-taskbar-zone=center]_button]:[--taskbar-tracks:minmax(var(--taskbar-start-min),1fr)_auto_minmax(var(--taskbar-end-min),1fr)]',
         sizes.bar,
         sizes.glass,
         'bar-glass border-border/60 backdrop-blur-2xl backdrop-saturate-150',
@@ -225,19 +231,8 @@ function TaskbarSurface() {
         <ContextMenuTrigger aria-hidden className="absolute inset-0" {...menuAbove.trigger} />
         <TaskbarMenuContent above={menuAbove.content} />
       </ContextMenu>
-      {items.hidden?.includes('start') && <StartMenu sizes={sizes} hidden />}
-      {TASKBAR_ALIGNMENTS.map((alignment) => {
-        const zone = items[alignment] ?? [];
-        const appButtons = zone.includes('apps') && (
-          <TaskButtons
-            sizes={sizes}
-            alignment={alignment}
-            separate={config.taskbarButtons === 'separate'}
-            unpinnedOrder={unpinnedOrder}
-            setUnpinnedOrder={setUnpinnedOrder}
-          />
-        );
-        return (
+      {layout.hidden.includes('start') && <StartMenu sizes={sizes} hidden />}
+      {TASKBAR_ALIGNMENTS.map((alignment) => (
           <div
             key={alignment}
             data-taskbar-zone={alignment}
@@ -249,36 +244,70 @@ function TaskbarSurface() {
               alignment === 'end' && 'justify-end-safe',
             )}
           >
-            {zone.includes('start') && (
-              <div data-focus-area="menu-bar" className="contents">
-                <StartMenu sizes={sizes} />
-              </div>
-            )}
-            {alignment !== 'start' && appButtons}
-            <div
-              data-taskbar-fixed
-              data-taskbar-status
-              role="group"
-              aria-label="Status"
-              className={cn('flex shrink-0 items-center gap-1 empty:hidden', vertical ? 'flex-wrap justify-center px-1' : 'pl-1')}
-            >
-              {zone.map((item) => {
-                if (item === 'start' || item === 'apps' || item === 'clock') return null;
-                const Indicator = STATUS_ITEMS[item];
-                return <Indicator key={item} />;
-              })}
-            </div>
-            {zone.includes('clock') && (
-              <div data-taskbar-fixed data-taskbar-status className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
-                <ClockMenuItem />
-              </div>
-            )}
-            {alignment === 'start' && appButtons}
+            {groupStatusItems(layout[alignment]).map((item) => {
+              if (item === 'start') {
+                return (
+                  <div key={item} data-focus-area="menu-bar" className="contents">
+                    <StartMenu sizes={sizes} />
+                  </div>
+                );
+              }
+              if (item === 'apps') {
+                return (
+                  <TaskButtons
+                    key={item}
+                    sizes={sizes}
+                    alignment={alignment}
+                    separate={config.taskbarButtons === 'separate'}
+                    unpinnedOrder={unpinnedOrder}
+                    setUnpinnedOrder={setUnpinnedOrder}
+                  />
+                );
+              }
+              if (item === 'clock') {
+                return (
+                  <div key={item} data-taskbar-fixed data-taskbar-status className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
+                    <ClockMenuItem />
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={item[0]}
+                  data-taskbar-fixed
+                  data-taskbar-status
+                  role="group"
+                  aria-label="Status"
+                  className={cn('flex shrink-0 items-center gap-1 empty:hidden', vertical ? 'flex-wrap justify-center px-1' : 'pl-1')}
+                >
+                  {item.map((id) => {
+                    const Indicator = STATUS_ITEMS[id];
+                    return <Indicator key={id} />;
+                  })}
+                </div>
+              );
+            })}
           </div>
-        );
-      })}
+      ))}
     </footer>
   );
+}
+
+type StatusItem = keyof typeof STATUS_ITEMS;
+
+/** Adjacent indicators share a row so they can wrap across a side taskbar. */
+function groupStatusItems(items: readonly TaskbarItem[]) {
+  const groups: (Exclude<TaskbarItem, StatusItem> | StatusItem[])[] = [];
+  for (const item of items) {
+    if (item === 'start' || item === 'apps' || item === 'clock') {
+      groups.push(item);
+      continue;
+    }
+    const last = groups.at(-1);
+    if (Array.isArray(last)) last.push(item);
+    else groups.push([item]);
+  }
+  return groups;
 }
 
 /**
@@ -482,12 +511,10 @@ function TaskButtons({ sizes, separate, alignment, unpinnedOrder, setUnpinnedOrd
       data-focus-area="dock"
       onKeyDown={(e) => moveAmongItems(e, 'button', sizes.vertical ? 'vertical' : 'horizontal')}
       className={cn(
-        'flex flex-1 items-stretch gap-0.5 overflow-auto [scrollbar-width:none]',
+        'flex flex-[0_1_auto] items-stretch gap-0.5 overflow-auto [scrollbar-width:none] empty:hidden',
         sizes.vertical
           ? 'min-h-0 flex-col px-0.5 has-[button]:min-h-14'
           : 'min-w-0 py-0.5 has-[button]:min-w-16',
-        // The app strip can scroll. Its full contents must not push the center away.
-        alignment !== 'center' && '[contain:size]',
         alignment === 'center' && cn(
           'justify-center-safe',
           sizes.vertical ? 'max-h-(--taskbar-center-apps-limit)' : 'max-w-(--taskbar-center-apps-limit)',

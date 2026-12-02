@@ -18,6 +18,7 @@ import { AppConfig } from '@/contexts/AppContext';
 import { APP_RELAYS } from '@/lib/appRelays';
 import { instrumentQueryCache } from '@/lib/perfRuntime';
 import { loginStorage } from '@/lib/loginStorage';
+import { DEFAULT_TASKBAR_LAYOUT } from '@/lib/taskbarItems';
 import AppRouter from './AppRouter';
 
 const head = createHead({
@@ -101,7 +102,7 @@ const defaultConfig: AppConfig = {
   taskbarStyle: 'tall',
   taskbarPosition: 'bottom',
   taskbarButtons: 'combine',
-  taskbarItemPositions: {},
+  taskbarLayout: DEFAULT_TASKBAR_LAYOUT,
   desktopIcons: true,
   desktopIconSize: 'medium',
   nostrLinkChooser: true,

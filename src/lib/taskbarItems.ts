@@ -5,7 +5,7 @@ export type TaskbarAlignment = (typeof TASKBAR_ALIGNMENTS)[number];
 export const TASKBAR_ITEM_POSITIONS = [...TASKBAR_ALIGNMENTS, 'hidden'] as const;
 export type TaskbarItemPosition = (typeof TASKBAR_ITEM_POSITIONS)[number];
 
-// The display order of the status indicators also sets their order in Settings.
+// The catalog is in the original taskbar's display order.
 export const TASKBAR_ITEMS = {
   start: { label: 'Start menu', alignment: 'start' },
   apps: { label: 'App buttons', alignment: 'start' },
@@ -27,22 +27,46 @@ export const TASKBAR_ITEMS = {
 } as const satisfies Record<string, { label: string; alignment: TaskbarAlignment }>;
 
 export type TaskbarItem = keyof typeof TASKBAR_ITEMS;
-export type TaskbarItemPositions = Partial<Record<TaskbarItem, TaskbarItemPosition>>;
+export type TaskbarLayout = Record<TaskbarItemPosition, readonly TaskbarItem[]>;
 export const TASKBAR_ITEM_IDS = Object.keys(TASKBAR_ITEMS) as TaskbarItem[];
 
-export function taskbarItemPosition(positions: TaskbarItemPositions | undefined, item: TaskbarItem): TaskbarItemPosition {
-  return positions?.[item] ?? TASKBAR_ITEMS[item].alignment;
+export function legacyTaskbarLayout(positions: Partial<Record<TaskbarItem, TaskbarItemPosition>>): TaskbarLayout {
+  const grouped = Object.groupBy(TASKBAR_ITEM_IDS, (item) => positions[item] ?? TASKBAR_ITEMS[item].alignment);
+  const start = grouped.start ?? [];
+  // The old layout always put the app strip after the other items on the left.
+  return {
+    start: start.includes('apps') ? [...start.filter((item) => item !== 'apps'), 'apps'] : start,
+    center: grouped.center ?? [],
+    end: grouped.end ?? [],
+    hidden: grouped.hidden ?? [],
+  };
 }
 
-export function setTaskbarItemPosition(positions: TaskbarItemPositions | undefined, item: TaskbarItem, position: TaskbarItemPosition) {
-  const next = { ...positions };
-  if (position === TASKBAR_ITEMS[item].alignment) delete next[item];
-  else next[item] = position;
-  return next;
+export const DEFAULT_TASKBAR_LAYOUT = legacyTaskbarLayout({});
+
+export function taskbarItemPosition(layout: TaskbarLayout, item: TaskbarItem): TaskbarItemPosition {
+  return TASKBAR_ITEM_POSITIONS.find((position) => layout[position].includes(item)) ?? TASKBAR_ITEMS[item].alignment;
 }
 
-export function resetTaskbarItems(config: Partial<AppConfig>): Partial<AppConfig> {
+export function moveTaskbarItem(layout: TaskbarLayout, item: TaskbarItem, to: TaskbarItemPosition, before?: TaskbarItem): TaskbarLayout {
+  const from = taskbarItemPosition(layout, item);
+  if (before === item) return layout;
+  const destination = layout[to].filter((id) => id !== item);
+  const index = before ? destination.indexOf(before) : destination.length;
+  if (index < 0 || (from === to && layout[to][index] === item)) return layout;
+  destination.splice(index, 0, item);
+  return { ...layout, [from]: layout[from].filter((id) => id !== item), [to]: destination };
+}
+
+export function resetTaskbarItem(layout: TaskbarLayout, item: TaskbarItem): TaskbarLayout {
+  const position = TASKBAR_ITEMS[item].alignment;
+  const defaults = DEFAULT_TASKBAR_LAYOUT[position];
+  const before = defaults.slice(defaults.indexOf(item) + 1).find((id) => layout[position].includes(id));
+  return moveTaskbarItem(layout, item, position, before);
+}
+
+export function resetTaskbarLayout(config: Partial<AppConfig>): Partial<AppConfig> {
   const next = { ...config };
-  delete next.taskbarItemPositions;
+  delete next.taskbarLayout;
   return next;
 }

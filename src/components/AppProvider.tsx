@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { AppContext, type AppConfig, type AppContextType, type Theme } from '@/contexts/AppContext';
-import { AppConfigSchema } from '@/lib/appConfigSchema';
+import { parseStoredAppConfig } from '@/lib/appConfigSchema';
 import { getZoomBridge } from '@/lib/zoom';
 import { getSystemCursorBridge } from '@/lib/systemCursor';
 import { autoZoomForOutputs } from '@/lib/autoZoom';
@@ -35,8 +35,7 @@ export function AppProvider(props: AppProviderProps) {
     {
       serialize: JSON.stringify,
       deserialize: (value: string) => {
-        const parsed = JSON.parse(value);
-        return AppConfigSchema.partial().parse(parsed);
+        return parseStoredAppConfig(JSON.parse(value));
       }
     }
   );

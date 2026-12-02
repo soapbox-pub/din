@@ -5,6 +5,7 @@ import { NostrLoginProvider } from '@nostrify/react/login';
 import NostrProvider from '@/components/NostrProvider';
 import { AppProvider } from '@/components/AppProvider';
 import { AppConfig } from '@/contexts/AppContext';
+import { DEFAULT_TASKBAR_LAYOUT } from '@/lib/taskbarItems';
 
 interface TestAppProps {
   children: React.ReactNode;
@@ -83,7 +84,7 @@ export function TestApp({ children }: TestAppProps) {
     taskbarStyle: 'tall',
     taskbarPosition: 'bottom',
     taskbarButtons: 'combine',
-    taskbarItemPositions: {},
+    taskbarLayout: DEFAULT_TASKBAR_LAYOUT,
     desktopIcons: true,
     desktopIconSize: 'medium',
     nostrLinkChooser: true,

@@ -309,7 +309,7 @@ import { ThemeSettings } from '@/components/desktop/apps/ThemeSettings';
 import { DockPreview } from '@/components/desktop/Dock';
 import { DOCK_STYLES } from '@/lib/dockStyles';
 import { isTaskbarVertical, TASKBAR_BUTTONS, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
-import { resetTaskbarItems, setTaskbarItemPosition, taskbarItemPosition, TASKBAR_ITEMS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS } from '@/lib/taskbarItems';
+import { TaskbarLayoutEditor } from '@/components/desktop/apps/TaskbarLayoutEditor';
 import { WindowShortcuts } from '@/components/desktop/apps/WindowShortcuts';
 import { SECTIONS, matchingSections } from '@/lib/settingsSections';
 import type { SectionId } from '@/lib/settingsSections';
@@ -4617,12 +4617,10 @@ function TaskbarButtonsPreview({ buttons }: { buttons: TaskbarButtons }) {
 /** The taskbar's position, its size, and whether it combines an app's windows into one button. */
 function TaskbarOptions() {
   const { config, updateConfig } = useAppContext();
-  const itemPositions = isTaskbarVertical(config.taskbarPosition)
-    ? { start: 'Top', center: 'Center', end: 'Bottom', hidden: 'Hide' }
-    : { start: 'Left', center: 'Center', end: 'Right', hidden: 'Hide' };
 
   return (
     <>
+      <TaskbarLayoutEditor />
       <SubHeading>Taskbar position</SubHeading>
       <PicturedChoices
         label="Taskbar position"
@@ -4656,45 +4654,6 @@ function TaskbarOptions() {
       <p className="text-xs text-muted-foreground">
         Combined, each app has one button for all its windows, as on Windows 7. Separate, each window has its own button with its title, as on Windows XP and Vista, and pinned apps keep their icons until they open. You can also right-click the taskbar between its buttons to change these, and its position.
       </p>
-      <div className="flex items-center justify-between gap-4">
-        <SubHeading>Taskbar items</SubHeading>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={Object.keys(config.taskbarItemPositions).length === 0}
-          onClick={() => updateConfig(resetTaskbarItems)}
-        >
-          Restore default positions
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">Choose where each item appears, or hide it from the taskbar.</p>
-      <div className="grid gap-x-6 gap-y-2 @2xl:grid-cols-2">
-        {TASKBAR_ITEM_IDS.map((item) => {
-          const id = `taskbar-item-${item}`;
-          return (
-            <div key={item} className="flex items-center justify-between gap-4">
-              <Label htmlFor={id} className="text-sm">{TASKBAR_ITEMS[item].label}</Label>
-              <NativeSelect
-                id={id}
-                size="sm"
-                className="w-28 shrink-0"
-                value={taskbarItemPosition(config.taskbarItemPositions, item)}
-                onChange={(event) => {
-                  const position = TASKBAR_ITEM_POSITIONS.find((value) => value === event.target.value);
-                  if (position) updateConfig((current) => ({
-                    ...current,
-                    taskbarItemPositions: setTaskbarItemPosition(current.taskbarItemPositions, item, position),
-                  }));
-                }}
-              >
-                {TASKBAR_ITEM_POSITIONS.map((position) => (
-                  <option key={position} value={position}>{itemPositions[position]}</option>
-                ))}
-              </NativeSelect>
-            </div>
-          );
-        })}
-      </div>
     </>
   );
 }

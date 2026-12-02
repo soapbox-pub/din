@@ -2,7 +2,7 @@ import { createContext } from "react";
 import type { DesktopTheme, ProfileThemeMetadata } from "@/lib/profileTheme";
 import type { DesktopIconSize } from "@/lib/desktopIcons";
 import type { ColorFilter } from "@/lib/accessibility";
-import type { TaskbarItemPositions } from "@/lib/taskbarItems";
+import type { TaskbarLayout } from "@/lib/taskbarItems";
 
 export type Theme = "dark" | "light" | "system";
 
@@ -254,7 +254,7 @@ export interface AppConfig {
   taskbarPosition: TaskbarPosition;
   /** Whether the taskbar has a button per app, its windows combined, or one per window. */
   taskbarButtons: TaskbarButtons;
-  taskbarItemPositions: TaskbarItemPositions;
+  taskbarLayout: TaskbarLayout;
   /** Whether what's in ~/Desktop shows as icons on the wallpaper (docs/desktop-icons.md). */
   desktopIcons: boolean;
   /**

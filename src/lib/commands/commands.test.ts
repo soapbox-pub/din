@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { AppConfigSchema } from '@/lib/appConfigSchema';
+import { AppConfigSchema, parseStoredAppConfig } from '@/lib/appConfigSchema';
 import type { AppConfig } from '@/contexts/AppContext';
 import { AREAS, SECTION_AREAS, runCommandLine, runStructured } from './index';
 import { CONFIG_FIELDS_ELSEWHERE, SETTING_FIELDS } from './settings';
@@ -75,19 +75,24 @@ describe('runCommandLine', () => {
   });
 
   it('moves, hides, and resets taskbar items independently', async () => {
-    const ctx = context({ taskbarItemPositions: {} });
+    const ctx = context(parseStoredAppConfig({ taskbarItemPositions: { workspaces: 'start', wifi: 'hidden' } }));
+    expect(ctx.config.taskbarLayout.start).toEqual(['start', 'workspaces', 'apps']);
+    expect(ctx.config.taskbarLayout.hidden).toEqual(['wifi']);
     expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
     expect(await runCommandLine(['settings', 'set', 'taskbar.items.clock', 'center'], ctx)).toMatchObject({ ok: true });
-    expect(await runCommandLine(['settings', 'set', 'taskbar.items.workspaces', 'start'], ctx)).toMatchObject({ ok: true });
-    expect(AppConfigSchema.partial().parse(ctx.config).taskbarItemPositions).toEqual({ clock: 'center', workspaces: 'start' });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'apps', 'center', '--before', 'clock'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'clock', 'center', '--before', 'apps'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items'], ctx)).toMatchObject({ ok: true, data: { center: ['clock', 'apps'] } });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'clock', 'center', '--before', 'workspaces'], ctx)).toMatchObject({ ok: false, usage: true });
     expect(await runCommandLine(['settings', 'set', 'taskbar.items.clock', 'hidden'], ctx)).toMatchObject({ ok: true });
-    expect(AppConfigSchema.partial().parse(ctx.config).taskbarItemPositions).toEqual({ clock: 'hidden', workspaces: 'start' });
+    const persisted = parseStoredAppConfig(JSON.parse(JSON.stringify(ctx.config)));
+    expect(persisted.taskbarLayout).toMatchObject({ start: ['start', 'workspaces'], center: ['apps'], hidden: ['wifi', 'clock'] });
     expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'hidden' });
     expect(await runCommandLine(['settings', 'reset', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true });
-    expect(ctx.config.taskbarItemPositions).toEqual({ workspaces: 'start' });
+    expect(ctx.config.taskbarLayout.hidden).toEqual(['wifi']);
     expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
     expect(await runCommandLine(['settings', 'reset', 'taskbar.items'], ctx)).toMatchObject({ ok: true });
-    expect(ctx.config.taskbarItemPositions).toBeUndefined();
+    expect(ctx.config.taskbarLayout).toBeUndefined();
     expect(await runCommandLine(['settings', 'get', 'taskbar.items.workspaces'], ctx)).toMatchObject({ ok: true, data: 'end' });
   });
 

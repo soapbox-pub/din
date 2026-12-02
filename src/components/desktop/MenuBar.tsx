@@ -365,15 +365,23 @@ export function AppLauncherPopover({ trigger, sidebar }: {
   const [centered, setCentered] = useState(false);
   const openRef = useRef(open);
   const searchRef = useRef<HTMLInputElement>(null);
+  const shortcutFocus = useRef<HTMLElement | null>(null);
+  const dismissedWithEscape = useRef(false);
+  const hasTrigger = !!trigger;
 
   useEffect(() => {
     openRef.current = open;
   }, [open]);
 
   useEffect(() => onToggleAppsMenu(() => {
-    if (!openRef.current) setCentered(true);
+    if (!openRef.current) {
+      setCentered(true);
+      if (!hasTrigger && document.activeElement instanceof HTMLElement) {
+        shortcutFocus.current = document.activeElement;
+      }
+    }
     setOpen((open) => !open);
-  }), []);
+  }), [hasTrigger]);
 
   return (
     <Popover
@@ -411,6 +419,18 @@ export function AppLauncherPopover({ trigger, sidebar }: {
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           searchRef.current?.focus();
+        }}
+        onEscapeKeyDown={() => {
+          dismissedWithEscape.current = true;
+        }}
+        onCloseAutoFocus={(e) => {
+          const previous = shortcutFocus.current;
+          if (!hasTrigger && dismissedWithEscape.current && previous?.isConnected) {
+            e.preventDefault();
+            previous.focus({ preventScroll: true });
+          }
+          dismissedWithEscape.current = false;
+          shortcutFocus.current = null;
         }}
       >
         <div className="min-w-0 flex-1">

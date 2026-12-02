@@ -2,7 +2,16 @@ import { z } from 'zod';
 import type { AppConfig, BlossomServerMetadata, RelayMetadata } from '@/contexts/AppContext';
 import { DesktopThemeSchema, ProfileThemeMetadataSchema } from '@/lib/profileTheme';
 import { COLOR_FILTERS } from '@/lib/accessibility';
-import { TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS } from '@/lib/taskbarItems';
+import { DEFAULT_TASKBAR_LAYOUT, legacyTaskbarLayout, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS } from '@/lib/taskbarItems';
+
+const taskbarItem = z.enum(TASKBAR_ITEM_IDS);
+const legacyTaskbarPositions = z.partialRecord(taskbarItem, z.enum(TASKBAR_ITEM_POSITIONS));
+const taskbarLayout = z.record(z.enum(TASKBAR_ITEM_POSITIONS), z.array(taskbarItem).readonly())
+  .refine((layout) => {
+    const items = Object.values(layout).flat();
+    return items.length === TASKBAR_ITEM_IDS.length && new Set(items).size === items.length;
+  })
+  .catch(DEFAULT_TASKBAR_LAYOUT);
 
 // Zod schema for RelayMetadata validation
 const RelayMetadataSchema = z.object({
@@ -73,7 +82,7 @@ export const AppConfigSchema = z.object({
   taskbarStyle: z.enum(['tall', 'slim']),
   taskbarPosition: z.enum(['bottom', 'top', 'left', 'right']),
   taskbarButtons: z.enum(['combine', 'separate']),
-  taskbarItemPositions: z.partialRecord(z.enum(TASKBAR_ITEM_IDS), z.enum(TASKBAR_ITEM_POSITIONS)).catch({}),
+  taskbarLayout,
   desktopIcons: z.boolean(),
   nostrLinkChooser: z.boolean(),
   desktopIconSize: z.enum(['small', 'medium', 'large']),
@@ -100,3 +109,14 @@ export const AppConfigSchema = z.object({
   assistantSpeakReplies: z.enum(['never', 'dictated', 'always']),
   speechVoice: z.string(),
 }) satisfies z.ZodType<AppConfig>;
+
+const StoredAppConfigSchema = AppConfigSchema.partial().extend({ taskbarItemPositions: z.unknown().optional() });
+
+export function parseStoredAppConfig(value: unknown): Partial<AppConfig> {
+  const { taskbarItemPositions, ...config } = StoredAppConfigSchema.parse(value);
+  if (!config.taskbarLayout && taskbarItemPositions !== undefined) {
+    const legacy = legacyTaskbarPositions.safeParse(taskbarItemPositions);
+    if (legacy.success && Object.keys(legacy.data).length > 0) config.taskbarLayout = legacyTaskbarLayout(legacy.data);
+  }
+  return config;
+}
