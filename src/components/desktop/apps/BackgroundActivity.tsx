@@ -64,7 +64,7 @@ function stateLabel(site: BackgroundSite, enabled: boolean): string | null {
 
 /**
  * What apps, installed nsites and installed web apps do while they're
- * closed: the tasks Din apps are running now (their ongoing notifications),
+ * closed: the tasks apps and installed nsites are running now (their ongoing notifications),
  * each with Stop, and each one's periodic sync tags (registration.periodicSync, kept by
  * electron/periodic-sync.mts), how often they run and how the last run went,
  * with a switch for all of them, and each one paused, run now, or removed.

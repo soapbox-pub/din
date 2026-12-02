@@ -10,6 +10,16 @@
 //     window (opening it at `data.url` if it isn't open) and raises
 //     `notificationclick` in the worker; dismissing one
 //     raises `notificationclose`.
+//   - `ongoing: true` on showNotification, Din's addition (and `progress`,
+//     0-1, for a bar): a running task, as Din apps have it
+//     (din-app-workers.mts). While one shows, the site's worker is held
+//     running, past Chromium's limits. Granted to a site allowed to notify,
+//     within a minute of the user pressing a key or clicking in its window
+//     or tab or clicking one of its notifications, or to replace its own
+//     running one; otherwise it's an ordinary notification, and its
+//     `ongoing` reads false. It can't be dismissed: Din adds Stop, which
+//     closes it, raises `notificationclose`, and lets the worker go
+//     STOP_GRACE_MS later. Showing one with its tag updates it in place.
 //   - napp.fetch / self.napp.fetch: a request without CORS (napp-fetch.mts).
 //   - registration.periodicSync: the worker woken on a schedule, at most every
 //     15 minutes, after the user allows "Refresh in the background". The
@@ -38,7 +48,7 @@
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
-import { app, ipcMain, net, powerMonitor } from 'electron';
+import { app, ipcMain, net, powerMonitor, webContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import v8 from 'node:v8';
@@ -53,7 +63,7 @@ import {
   type SitePush,
 } from './napp-push.mts';
 import { isInstalledSite, nsiteStoreReady, parseCanonicalHost } from './nsite-store.mts';
-import { badgeFromSite, closeSiteNotification, setAppBadge, setSiteNotificationHandlers, showSiteNotification } from './notifications.mts';
+import { APP_STOP_ACTION, badgeFromSite, closeSiteNotification, setAppBadge, setSiteNotificationHandlers, showSiteNotification } from './notifications.mts';
 import { adoptTags, forgetSite, PeriodicSyncError, registerSyncRunner, registerTag, tagsOf, unregisterTag } from './periodic-sync.mts';
 import { prepareSession } from './adblock.mts';
 import { WorkerEvents, type DispatchResult } from './worker-events.mts';
@@ -84,6 +94,12 @@ const POOL_WAKE_MS = 60_000;
 const MAX_ENV_VARS = 100;
 const MAX_ENV_VALUE = 4096;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** How soon after the user acts (a key or click in the site, a click on its notification) a task may start. */
+const TASK_START_WINDOW_MS = 60_000;
+/** How long a stopped task's worker is still held, to finish up. */
+const STOP_GRACE_MS = 10_000;
+/** What counts as the user acting in a site's window or tab. */
+const GESTURES = new Set(['rawKeyDown', 'keyDown', 'mouseDown', 'contextMenu', 'gestureTap', 'touchStart']);
 
 let options: NappOptions;
 
@@ -293,6 +309,7 @@ function attach(worker: Electron.ServiceWorkerMain): void {
 
 function watchWorkers(s: Electron.Session): void {
   s.serviceWorkers.on('running-status-changed', ({ versionId, runningStatus }) => {
+    if (runningStatus === 'stopped') workerStopped(versionId);
     if (runningStatus !== 'starting' && runningStatus !== 'running') return;
     const worker = s.serviceWorkers.getWorkerFromVersionID(versionId);
     if (worker) attach(worker);
@@ -384,7 +401,140 @@ function snapshot(n: LiveNotification): Record<string, unknown> {
   return { id: n.id, title: n.title, ...n.options };
 }
 
-async function showNotification(host: string, params: unknown): Promise<void> {
+function isOngoing(n: LiveNotification): boolean {
+  return n.options.ongoing === true;
+}
+
+/** A progress bar's value, 0-1, or null for none. */
+function progressOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : null;
+}
+
+/** When each site window or tab last had a key pressed or a click, by webContents id. */
+const lastInput = new Map<number, number>();
+
+function watchInput(contents: Electron.WebContents): void {
+  const id = contents.id;
+  contents.on('input-event', (_event, input) => {
+    if (GESTURES.has(input.type) && options.isSiteGuest(contents)) lastInput.set(id, Date.now());
+  });
+  contents.once('destroyed', () => lastInput.delete(id));
+}
+
+/** How long ago the user last pressed a key or clicked in a window or tab of a site, or Infinity. */
+function sinceSiteInput(host: string): number {
+  let latest = -Infinity;
+  for (const [id, at] of lastInput) {
+    if (at <= latest) continue;
+    const contents = webContents.fromId(id);
+    if (contents && !contents.isDestroyed() && hostOf(contents.getURL()) === host) latest = at;
+  }
+  return Date.now() - latest;
+}
+
+/** Whether a notification may be a running task: see the top of the file. */
+function mayRunTask(host: string, tag: string): boolean {
+  if (tag && [...live.values()].some((n) => n.host === host && isOngoing(n) && n.options.tag === tag)) return true;
+  const sinceClick = Date.now() - (lastInteraction.get(host) ?? 0);
+  return Math.min(sinceClick, sinceSiteInput(host)) <= TASK_START_WINDOW_MS;
+}
+
+// ---------------------------------------------------------------------------
+// Running tasks: the worker held while a site's ongoing notification shows
+// ---------------------------------------------------------------------------
+
+interface Lease {
+  versionId: number;
+  task: { end: () => void };
+}
+
+const leases = new Map<string, Lease>();
+/** Leases being taken (the worker starting), so one isn't taken twice. */
+const leasing = new Map<string, Promise<void>>();
+/** Sites whose stopped task is finishing up, held until the timer fires. */
+const graces = new Map<string, NodeJS.Timeout>();
+
+function wantsLease(host: string): boolean {
+  return graces.has(host) || [...live.values()].some((n) => n.host === host && isOngoing(n));
+}
+
+/** Hold the site's worker while it has a running task (or one finishing up), and let it go after. */
+function syncLease(host: string): void {
+  if (wantsLease(host)) {
+    if (leases.has(host) || leasing.has(host)) return;
+    const taking = (async () => {
+      try {
+        const s = options.session();
+        await prepareSession(s);
+        const worker = await s.serviceWorkers.startWorkerForScope(`${originOf(host)}/`);
+        if (!wantsLease(host) || leases.has(host)) return;
+        leases.set(host, { versionId: worker.versionId, task: worker.startTask() });
+        log(`${host}: holding its worker for a running task`);
+      } catch (error) {
+        log(`${host}: couldn't hold its worker: ${error instanceof Error ? error.message : error}`);
+        endTasks(host);
+      } finally {
+        leasing.delete(host);
+      }
+    })();
+    leasing.set(host, taking);
+    return;
+  }
+  const lease = leases.get(host);
+  if (!lease) return;
+  leases.delete(host);
+  try {
+    lease.task.end();
+  } catch {
+    // The worker is already gone.
+  }
+  log(`${host}: let its worker go`);
+}
+
+/** A held worker stopped (it crashed, or was replaced by an update): its tasks are over. */
+function workerStopped(versionId: number): void {
+  for (const [host, lease] of leases) {
+    if (lease.versionId !== versionId) continue;
+    leases.delete(host);
+    log(`${host}: its worker stopped while running a task`);
+    endTasks(host);
+  }
+}
+
+/** Take down a site's running tasks without telling its worker (it's gone). */
+function endTasks(host: string): void {
+  for (const n of [...live.values()]) {
+    if (n.host !== host || !isOngoing(n)) continue;
+    live.delete(n.id);
+    closeSiteNotification(n.id);
+  }
+  clearTimeout(graces.get(host));
+  graces.delete(host);
+  syncLease(host);
+}
+
+/**
+ * The user stopped a task (its Stop, the notification center, `din
+ * background stop`): it goes, its worker hears `notificationclose`, and is
+ * held STOP_GRACE_MS more to finish up.
+ */
+function stopTask(n: LiveNotification): void {
+  live.delete(n.id);
+  closeSiteNotification(n.id);
+  clearTimeout(graces.get(n.host));
+  graces.set(
+    n.host,
+    setTimeout(() => {
+      graces.delete(n.host);
+      syncLease(n.host);
+    }, STOP_GRACE_MS),
+  );
+  syncLease(n.host);
+  log(`${n.host}: task ${n.options.tag || n.id} stopped by the user`);
+  enqueue(n.host, () => dispatch(n.host, 'notificationclose', { notification: snapshot(n) }));
+}
+
+async function showNotification(host: string, params: unknown): Promise<{ ongoing: boolean }> {
   if (options.permission(originOf(host), 'notifications') !== 'granted') {
     log(`${host}: notification refused, no permission`);
     throw new NappError('No notification permission has been granted for this origin.', 'TypeError');
@@ -414,8 +564,14 @@ async function showNotification(host: string, params: unknown): Promise<void> {
       url = null;
     }
   }
+  const ongoing = opts.ongoing === true && mayRunTask(host, tag);
+  const renotify = opts.renotify === true;
+  const mine = [...live.values()].filter((n) => n.host === host);
+  // A running task, or one in a running task's place, keeps its namesake's
+  // id: the same notification, changed in place (a task's "done" pops up as news).
+  const sameTag = tag && !renotify ? mine.find((n) => n.options.tag === tag && (ongoing || isOngoing(n))) : undefined;
   const notification: LiveNotification = {
-    id: nextNotificationId++,
+    id: sameTag?.id ?? nextNotificationId++,
     host,
     title: title.slice(0, 256),
     options: {
@@ -427,25 +583,32 @@ async function showNotification(host: string, params: unknown): Promise<void> {
       data,
       actions,
       silent: opts.silent === true,
-      renotify: opts.renotify === true,
+      renotify,
       requireInteraction: opts.requireInteraction === true,
       timestamp: typeof opts.timestamp === 'number' ? opts.timestamp : Date.now(),
       dir: text(opts.dir, 8) || 'auto',
       lang: text(opts.lang, 64),
+      ongoing,
+      progress: progressOf(opts.progress),
     },
   };
-  // A tag replaces its namesake; past the cap, the oldest goes.
-  const mine = [...live.values()].filter((n) => n.host === host);
+  // A tag replaces its namesake; past the cap, the oldest goes (never a running task).
   for (const old of mine) {
-    if (tag && old.options.tag === tag) live.delete(old.id);
+    if (old === sameTag || !tag || old.options.tag !== tag) continue;
+    live.delete(old.id);
+    // The shell replaces an ordinary one by its tag; a running task it's told to take down.
+    if (isOngoing(old)) closeSiteNotification(old.id);
   }
-  const remaining = mine.filter((n) => live.has(n.id));
+  const remaining = mine.filter((n) => n !== sameTag && live.has(n.id) && !isOngoing(n));
   for (const old of remaining.slice(0, Math.max(0, remaining.length - MAX_NOTIFICATIONS_PER_SITE + 1))) {
     live.delete(old.id);
     closeSiteNotification(old.id);
   }
   live.set(notification.id, notification);
-  log(`${host}: notification ${notification.id}${tag ? ` tag=${tag}` : ''}${notification.options.silent ? ' (silent)' : ''}`);
+  syncLease(host);
+  log(
+    `${host}: notification ${notification.id}${tag ? ` tag=${tag}` : ''}${notification.options.silent ? ' (silent)' : ''}${ongoing ? ' (running task)' : ''}`,
+  );
   await showSiteNotification(options.session(), {
     id: notification.id,
     host,
@@ -457,7 +620,11 @@ async function showNotification(host: string, params: unknown): Promise<void> {
     requireInteraction: notification.options.requireInteraction as boolean,
     silent: notification.options.silent as boolean,
     url,
+    ongoing,
+    progress: notification.options.progress as number | null,
+    update: !!sameTag && (ongoing || !isOngoing(sameTag)),
   });
+  return { ongoing };
 }
 
 function listNotifications(host: string, params: unknown): Record<string, unknown>[] {
@@ -472,6 +639,7 @@ function closeNotification(host: string, id: unknown): void {
   if (!notification || notification.host !== host) return;
   live.delete(notification.id);
   closeSiteNotification(notification.id);
+  syncLease(host);
 }
 
 function closeAllNotifications(host: string): void {
@@ -565,7 +733,11 @@ async function call(caller: { host: string; worker: boolean }, method: unknown, 
         result = true;
         break;
       case 'notification.show':
-        await showNotification(host, params);
+        result = await showNotification(host, params);
+        break;
+      case 'tasks.supported':
+        // Asked by a worker as it starts: only an installed site's call gets here.
+        result = true;
         break;
       case 'notification.list':
         result = listNotifications(host, params);
@@ -651,6 +823,7 @@ export function forgetNappSite(host: string): void {
   fetchAbortAll(host);
   events.forget(host);
   lastInteraction.delete(host);
+  endTasks(host);
 }
 
 /**
@@ -709,14 +882,20 @@ export function registerNappHandlers(nappOptions: NappOptions): void {
   });
 
   watchWorkers(options.session());
+  app.on('web-contents-created', (_event, contents) => watchInput(contents));
 
   setSiteNotificationHandlers({
     activate: (id, action) => {
       const notification = live.get(id);
       if (!notification) return;
+      if (isOngoing(notification) && action === APP_STOP_ACTION) {
+        stopTask(notification);
+        return;
+      }
       // A click takes it off the screen, but it's the site's to close: a
-      // click isn't a dismissal, so no notificationclose follows.
-      live.delete(id);
+      // click isn't a dismissal, so no notificationclose follows. A running
+      // task stays up when it's clicked; the site closes it if it wants.
+      if (!isOngoing(notification)) live.delete(id);
       lastInteraction.set(notification.host, Date.now());
       enqueue(notification.host, () =>
         dispatch(notification.host, 'notificationclick', {
@@ -729,6 +908,12 @@ export function registerNappHandlers(nappOptions: NappOptions): void {
     closed: (id, reason) => {
       const notification = live.get(id);
       if (!notification) return;
+      // A running task the desktop took down (the site's notifications are
+      // turned off, or were when it came): stopped, as with its Stop.
+      if (isOngoing(notification)) {
+        stopTask(notification);
+        return;
+      }
       live.delete(id);
       if (reason !== 'dismissed') return;
       enqueue(notification.host, () =>

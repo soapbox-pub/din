@@ -89,7 +89,8 @@ export interface SystemNotification {
    */
   launch?: Record<string, string>;
   /**
-   * A Din app's running task (din-app-workers.mts): it can't be dismissed,
+   * A running task, a Din app's (din-app-workers.mts) or an installed
+   * nsite's (napp.mts): it can't be dismissed,
    * only stopped with its `din:stop` action, and acting on it doesn't remove it.
    */
   ongoing?: boolean;
@@ -462,9 +463,15 @@ export async function showSiteNotification(
     requireInteraction: boolean;
     silent: boolean;
     url: string | null;
+    /** A running task's: Stop is added to its actions. */
+    ongoing: boolean;
+    progress: number | null;
+    /** It replaces the one shown with this id, in place. */
+    update: boolean;
   },
 ): Promise<void> {
   const image = notification.icon ? await fetchIcon(s, notification.icon, 'omit') : null;
+  const actions = notification.actions.slice(0, notification.ongoing ? 2 : 3).map((a) => ({ id: a.action, label: a.title }));
   const shown: SystemNotification = {
     id: `napp:${notification.id}`,
     appName: notification.host,
@@ -473,10 +480,13 @@ export async function showSiteNotification(
     image,
     title: notification.title.slice(0, MAX_WEB_TITLE),
     body: notification.body.slice(0, MAX_WEB_BODY),
-    actions: notification.actions.slice(0, 3).map((a) => ({ id: a.action, label: a.title })),
+    actions: [...actions, ...(notification.ongoing ? [{ id: APP_STOP_ACTION, label: 'Stop' }] : [])],
     urgency: notification.silent ? 'low' : 'normal',
     timeout: notification.requireInteraction ? 0 : -1,
-    resident: false,
+    resident: notification.ongoing,
+    ongoing: notification.ongoing || undefined,
+    progress: notification.progress ?? undefined,
+    update: notification.update || undefined,
     transient: false,
     guest: null,
     tag: notification.tag,
@@ -555,7 +565,7 @@ export function closeWorkerNotification(id: number): void {
 
 let appHandlers: SiteNotificationHandlers | null = null;
 
-/** The action Din adds to a Din app's running task: the user stopping it. */
+/** The action Din adds to a running task (a Din app's or an installed nsite's): the user stopping it. */
 export const APP_STOP_ACTION = 'din:stop';
 
 export function setAppNotificationHandlers(handlers: SiteNotificationHandlers): void {

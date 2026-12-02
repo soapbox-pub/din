@@ -9,7 +9,9 @@
 // In the page (top document), when the site is installed:
 //   - window.napp.push.set/get and window.napp.fetch
 //   - registration.showNotification / getNotifications, into Din's
-//     notification center (Chromium's would go to libnotify)
+//     notification center (Chromium's would go to libnotify), with Din's
+//     `ongoing` and `progress` options (a running task, which holds the
+//     worker running) and those as Notification attributes
 //   - registration.periodicSync, and its permission in navigator.permissions
 //   - navigator.setAppBadge / clearAppBadge, for the app's Dock tile
 // In every frame of the site's own origin: window.ENV, when the user has set
@@ -195,10 +197,41 @@ function installNapp(bridge) {
   /** @param {unknown} error */
   const notInstalled = (error) => error instanceof DOMException && error.name === 'NotInstalledError';
 
+  /**
+   * Events napp.mts is raising now, which a running task lets go of: see the worker's bridge.listen.
+   * @type {Set<() => void>}
+   */
+  const raising = new Set();
+  /**
+   * Chromium's own events' (a page's `message`, `fetch`) waitUntil()s still
+   * waiting, each settled early by a running task: see the worker's waitUntil.
+   * @type {Set<() => void>}
+   */
+  const nativeWaits = new Set();
+
   const Registration = scope.ServiceWorkerRegistration;
   if (typeof Registration === 'function' && bridge.installed && (inWorker || bridge.top)) {
     const proto = Registration.prototype;
     const native = { showNotification: proto.showNotification, getNotifications: proto.getNotifications };
+
+    // Din's running tasks, as attributes a notification has, so a site can
+    // tell they're here: `'ongoing' in Notification.prototype`. A
+    // notification's own say whether it got them. A worker can't know before
+    // its script runs whether its site is installed: it asks, and takes them
+    // away again if it isn't.
+    const NotificationCtor = scope.Notification;
+    const notificationProto = /** @type {Record<string, unknown> | null} */ (typeof NotificationCtor === 'function' ? NotificationCtor.prototype : null);
+    if (notificationProto) {
+      getter(notificationProto, 'ongoing', () => false);
+      getter(notificationProto, 'progress', () => null);
+      if (inWorker) {
+        call('tasks.supported').catch((error) => {
+          if (!notInstalled(error)) return;
+          delete notificationProto.ongoing;
+          delete notificationProto.progress;
+        });
+      }
+    }
 
     /**
      * @this {ServiceWorkerRegistration}
@@ -217,10 +250,10 @@ function installNapp(bridge) {
 
     /**
      * @param {string} title
-     * @param {NotificationOptions & { actions?: { action: string, title: string, icon?: string }[], image?: string, renotify?: boolean, timestamp?: number }} options
+     * @param {NotificationOptions & { actions?: { action: string, title: string, icon?: string }[], image?: string, renotify?: boolean, timestamp?: number, ongoing?: boolean, progress?: number }} options
      */
     async function sendNotification(title, options) {
-      await call('notification.show', {
+      const shown = /** @type {{ ongoing?: boolean } | null} */ (await call('notification.show', {
         title: String(title),
         options: {
           body: options.body,
@@ -236,8 +269,15 @@ function installNapp(bridge) {
           timestamp: options.timestamp,
           dir: options.dir,
           lang: options.lang,
+          ongoing: options.ongoing === true,
+          progress: typeof options.progress === 'number' ? options.progress : undefined,
         },
-      });
+      }));
+      // A running task holds the worker itself: the events it started from are
+      // done as far as Din is concerned, so the next ones (its Stop) aren't
+      // queued behind its work, and as far as Chromium is concerned, which
+      // otherwise stops a worker whose event waits past five minutes.
+      if (shown?.ongoing) for (const release of [...raising, ...nativeWaits]) release();
     }
 
     /**
@@ -550,6 +590,35 @@ function installNapp(bridge) {
     return typeof ctor === 'function' ? ctor.prototype : null;
   };
 
+  // What a native event hands waitUntil() is what Chromium waits on, and it
+  // stops the worker if that takes more than five minutes, held or not. So
+  // Chromium is given the promise raced with a release that a running task
+  // (an `ongoing` notification granted, or updated) settles: the work goes
+  // on, and the task's hold keeps the worker running. napp.mts's own events
+  // (raise() below) have a waitUntil of their own.
+  const ExtendableEventProto = /** @type {any} */ (protoOf('ExtendableEvent'));
+  if (ExtendableEventProto) {
+    const nativeWaitUntil = ExtendableEventProto.waitUntil;
+    define(ExtendableEventProto, 'waitUntil', /** @this {Event} */ function (/** @type {unknown} */ promise) {
+      /** @type {() => void} */
+      let release = () => {};
+      const released = new Promise((resolve) => {
+        release = () => resolve(undefined);
+      });
+      const work = Promise.resolve(promise);
+      nativeWaits.add(release);
+      const settle = () => nativeWaits.delete(release);
+      work.then(settle, settle);
+      // Throws as the native one does (an event that's over): nothing is left waiting then.
+      try {
+        return nativeWaitUntil.call(this, Promise.race([work, released]));
+      } catch (error) {
+        settle();
+        throw error;
+      }
+    });
+  }
+
   /**
    * Raise one event napp.mts sent, and wait for what it asked to be waited on.
    * @param {string} type
@@ -599,9 +668,19 @@ function installNapp(bridge) {
   };
 
   bridge.listen((id, type, init) => {
+    let reported = false;
+    /** @param {boolean} ok */
+    const report = (ok) => {
+      if (reported) return;
+      reported = true;
+      raising.delete(release);
+      bridge.done(id, ok);
+    };
+    const release = () => report(true);
+    raising.add(release);
     raise(type, init).then(
-      () => bridge.done(id, true),
-      () => bridge.done(id, false),
+      () => report(true),
+      () => report(false),
     );
   });
   return true;

@@ -92,7 +92,8 @@ lib="webworker" />` file of its own. An app from a folder ships its
 
 ## Running a task
 
-> **Status: in place** for apps on `din://` and `din+file://`.
+> **Status: in place** for apps on `din://` and `din+file://`, and
+> installed nsites (`electron/napp.mts`). Not yet for installed web apps.
 
 A schedule is for short runs. Work the user starts and waits on (a sync, an
 upload, an export) runs in the worker for as long as it takes, with its
@@ -137,11 +138,14 @@ self.addEventListener('notificationclose', (event) => {
   a worker whose event's `waitUntil()` passes five minutes, so once a task is
   granted (and each time it's updated), what an event handed `waitUntil()`
   counts as done to Chromium, and the work goes on: hand it over as usual.
-- **Who may:** an app with `background` and `notifications`, within a
-  minute of the user pressing a key or clicking in one of its windows or
-  clicking one of its notifications (`notificationclick` may start one), or
-  to update its own running one (the same tag). Otherwise it's shown as an
-  ordinary notification.
+- **Who may:** a Din app with `background` and `notifications`, or an
+  installed nsite the user lets notify, within a minute of the user
+  pressing a key or clicking in one of its windows (an nsite's browser tabs
+  count too) or clicking one of its notifications (`notificationclick` may
+  start one), or to update its own running one (the same tag). Otherwise
+  it's shown as an ordinary notification. An nsite's worker that isn't
+  installed loses `ongoing` from `Notification.prototype` moments after it
+  starts, once Din has said so.
 - **Telling:** `'ongoing' in Notification.prototype` says Din's options are
   here; a notification's `ongoing` (`getNotifications({ tag })`) says
   whether it got it. Elsewhere the same code runs, under the usual limits.

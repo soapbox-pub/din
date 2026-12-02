@@ -72,7 +72,7 @@ export interface DesktopNotification {
   /** Only the user, clicking it on screen, can act on it: the din command can't (approving sudo). */
   onScreenOnly?: boolean;
   /**
-   * A running task (a Din app's ongoing notification): it's listed under
+   * A running task (a Din app's or an installed nsite's ongoing notification): it's listed under
    * Running, can't be dismissed or cleared, and ends with its `stopAction`
    * or when its sender closes it.
    */
