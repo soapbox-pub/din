@@ -16,7 +16,7 @@ use smithay::{
     backend::session::Session,
     desktop::WindowSurfaceType,
     input::{
-        keyboard::{FilterResult, Keysym, keysyms},
+        keyboard::{FilterResult, KeyboardTarget, Keysym, keysyms},
         pointer::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
             GesturePinchEndEvent, GesturePinchUpdateEvent as PinchUpdate, GestureSwipeBeginEvent,
@@ -246,7 +246,13 @@ impl State {
                         suppressed.push(code);
                         return FilterResult::Intercept(None);
                     }
-                    shell.release_input_method_for_switch();
+                    if shell.release_input_method_for_switch() {
+                        // The Ctrl or Alt press might still have been queued
+                        // in the IME when it disconnected.
+                        if let Some(focus) = keyboard.current_focus() {
+                            focus.modifiers(&shell.seat.clone(), shell, *modifiers, serial);
+                        }
+                    }
                 }
                 if let Some(vt) = vt_for(keysym) {
                     suppressed.push(code);

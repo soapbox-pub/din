@@ -83,10 +83,12 @@ impl State {
     }
 
     /// Let Electron see the switch chord if its hotkey socket is unavailable.
-    pub fn release_input_method_for_switch(&mut self) {
+    pub fn release_input_method_for_switch(&mut self) -> bool {
         if self.stop_input_method() {
             self.retry_input_method();
+            return true;
         }
+        false
     }
 
     fn start_input_method(&mut self, program: std::ffi::OsString) -> std::io::Result<Engine> {
