@@ -84,7 +84,7 @@ restarting it is how it changes:
 
 ```sh
 din servers add ~/Projects/my-relay/compose.yaml
-din servers add ~/Projects/my-relay       # the same: a folder means its compose.yaml or docker-compose.yml
+din servers add ~/Projects/my-relay       # the same: a folder means its compose.yaml (or compose.yml, docker-compose.yml)
 din servers restart my-relay              # after changing its files
 ```
 

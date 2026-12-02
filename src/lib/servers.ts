@@ -283,7 +283,7 @@ export interface InstallRequest {
   autostart?: boolean;
 }
 
-/** A compose file of the user's own to run as a server, where it is (its folder is where its relative paths are), or a folder, for its compose.yaml or docker-compose.yml. */
+/** A compose file of the user's own to run as a server, where it is (its folder is where its relative paths are), or a folder, for its compose.yaml (or compose.yml, docker-compose.yml). */
 export interface AddFileRequest {
   path: string;
   name?: string;

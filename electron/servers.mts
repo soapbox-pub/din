@@ -195,7 +195,9 @@ const NETWORK_IP = '10.21.0.0';
 const TOR_PROXY_IP = '10.21.21.11';
 const TOR_PROXY_PORT = '9050';
 
-const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yaml', 'compose.yml'];
+// The Compose spec's names, in the order compose looks for them: compose.yaml
+// first, and Docker's older docker-compose.yml last.
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 const MANIFEST = 'umbrel-app.yml';
 const ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const QUICK_MS = 30_000;
@@ -1322,7 +1324,9 @@ function stateDir(id: string): string {
   return path.join(STATE_DIR, id);
 }
 
-const composePath = (id: string) => path.join(stateDir(id), 'docker-compose.yml');
+const COMPOSE_COPY = 'compose.yaml';
+/** Where Din writes its compose file as it's run. It was docker-compose.yml before Din named files as the Compose spec does (migrateStateNames). */
+const composePath = (id: string) => path.join(stateDir(id), COMPOSE_COPY);
 const envPath = (id: string) => path.join(stateDir(id), 'env');
 
 /** A port of a service's, published on 127.0.0.1 whatever it said. */
@@ -1408,7 +1412,7 @@ async function imageUser(image: string): Promise<string | null> {
 async function writeCompose(id: string, manifest: Manifest, env: Record<string, string>): Promise<Proxied | null> {
   const dir = serverDir(id);
   const file = composeFileIn(dir);
-  if (!file) throw new Error('It has no docker-compose.yml.');
+  if (!file) throw new Error('It has no compose file.');
   let text = await fsp.readFile(file, 'utf8');
   const app = manifest.id;
   if (app !== id) {
@@ -1417,7 +1421,7 @@ async function writeCompose(id: string, manifest: Manifest, env: Record<string, 
   }
   const YAML = await yaml();
   const doc = YAML.parse(text) as Json;
-  if (!doc || typeof doc !== 'object' || !doc.services || typeof doc.services !== 'object') throw new Error('Its docker-compose.yml has no services.');
+  if (!doc || typeof doc !== 'object' || !doc.services || typeof doc.services !== 'object') throw new Error('Its compose file has no services.');
   const services = doc.services as Record<string, Json>;
   delete doc.version;
 
@@ -1497,7 +1501,7 @@ async function resolve(id: string, env: Record<string, string>): Promise<{ proje
       const { stdout } = await run(compose, [...composeArgs(id), 'config', '--format', 'json'], { cwd: serverDir(id), env: composeEnv(env) });
       result = { project: JSON.parse(stdout) as Json, error: null };
     } catch (error) {
-      result = { project: null, error: `docker-compose.yml: ${error instanceof Error ? error.message : String(error)}` };
+      result = { project: null, error: `Its compose file: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
   resolved.set(id, { key, ...result });
@@ -2618,7 +2622,7 @@ function fileName(file: string): string {
 /**
  * Run a compose file of the user's as a server, where it is: its folder is
  * where its relative paths are, as compose has it. A folder means its
- * standard compose file (compose.yaml, docker-compose.yml…). It's run as
+ * standard compose file (compose.yaml, compose.yml, docker-compose.yml…). It's run as
  * plain compose whatever is beside it: an umbrel-app.yml, its exports.sh
  * and hooks are never read.
  */
@@ -2630,7 +2634,7 @@ async function addFile(raw: unknown): Promise<ServerInfo> {
   const stat = fs.statSync(picked, { throwIfNoEntry: false });
   if (!stat) throw new Error('There’s nothing there.');
   const file = stat.isDirectory() ? composeFileIn(picked) : stat.isFile() ? picked : null;
-  if (!file) throw new Error(stat.isDirectory() ? 'That folder has no compose file (compose.yaml or docker-compose.yml).' : 'That isn’t a file.');
+  if (!file) throw new Error(stat.isDirectory() ? 'That folder has no compose file (compose.yaml, compose.yml or docker-compose.yml).' : 'That isn’t a file.');
   if (!/\.ya?ml$/i.test(file)) throw new Error('A compose file is YAML (.yaml or .yml).');
   const folder = path.dirname(file);
   if (within(ROOT, folder)) throw new Error('That file is one of Din’s own.');
@@ -3018,6 +3022,31 @@ async function migrateFolders(): Promise<void> {
   }
 }
 
+/**
+ * Din's copy of each server's compose file, as it's run, was
+ * docker-compose.yml in its state folder; it's compose.yaml, the Compose
+ * spec's name. The copy is renamed and its unit pointed at it, so one that
+ * starts with the computer, or is stopped before Din writes its unit again,
+ * finds it.
+ */
+async function migrateStateNames(): Promise<void> {
+  const OLD = 'docker-compose.yml';
+  let reload = false;
+  for (const id of await serverIds()) {
+    const old = path.join(stateDir(id), OLD);
+    if (!fs.existsSync(old)) continue;
+    if (fs.existsSync(composePath(id))) await fsp.rm(old, { force: true });
+    else await fsp.rename(old, composePath(id));
+    const unitFile = path.join(UNIT_DIR, unitName(id));
+    const text = await fsp.readFile(unitFile, 'utf8').catch(() => null);
+    if (text?.includes(old)) {
+      await writeFileAtomic(unitFile, text.split(old).join(composePath(id)));
+      reload = true;
+    }
+  }
+  if (reload) await systemctl('daemon-reload');
+}
+
 // ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
@@ -3029,7 +3058,7 @@ export function registerServersHandlers(options: {
   const { assertShellSender } = options;
   sendToShell = options.sendToShell;
 
-  const moved = migrate().then(migrateFolders).catch((error: unknown) => console.warn('[servers] moving servers to folders of their own failed:', error instanceof Error ? error.message : error));
+  const moved = migrate().then(migrateFolders).then(migrateStateNames).catch((error: unknown) => console.warn('[servers] moving servers to folders of their own failed:', error instanceof Error ? error.message : error));
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(`servers:${channel}`, async (event, ...args: unknown[]) => {
       assertShellSender(event);

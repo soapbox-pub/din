@@ -262,7 +262,7 @@ export const serversArea: Area = {
       return { data: withoutSecrets(s), text: started(s, 'Installed') };
     }),
     command('servers', 'add', 'Run a compose file of your own as a server, where it is: its folder is where its relative paths are, as compose has it', [
-      { name: 'file', type: 'path', positional: true, help: 'The compose file, or a folder for its compose.yaml or docker-compose.yml' },
+      { name: 'file', type: 'path', positional: true, help: 'The compose file, or a folder for its compose.yaml (or compose.yml, docker-compose.yml)' },
       { name: 'name', type: 'string', optional: true, help: 'A name of its own, rather than its x-metadata’s' },
       { name: 'autostart', type: 'boolean', optional: true, help: 'Start it with the computer (the default; --no-autostart)' },
     ], async (args, ctx) => {

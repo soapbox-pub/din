@@ -845,7 +845,7 @@ async function main(args: string[]): Promise<number> {
   const env = parseEnvFile(await fsp.readFile(path.join(state, id, 'env'), 'utf8'));
   const dir = env.APP_DATA_DIR;
   if (!dir || !fs.existsSync(path.join(dir, 'hooks', hook))) return 0;
-  const compose = path.join(state, id, 'docker-compose.yml');
+  const compose = path.join(state, id, 'compose.yaml');
   try {
     await runHookSandboxed(config, { id, dir, hook: hook as Hook, env, compose: fs.existsSync(compose) ? compose : null, inherit: true, log: (m) => console.error(m) });
     return 0;
