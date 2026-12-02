@@ -186,6 +186,12 @@ export function SystemNotificationsHost() {
             open(n.appId, n.launch);
             return;
           }
+          // DinOS's own with a page to open (a network's sign-in page): a browser tab.
+          if (action === 'default' && n.url && n.id.startsWith('din:')) {
+            if (!hasTabConsumer()) open('web-browser');
+            publishTabCommand({ type: 'open', url: n.url });
+            return;
+          }
           if (action !== 'default' || takesClick) bridge.activate(n.id, action);
           // Apps that don't take a click still get their window raised. A Din
           // app's worker's raises or opens one itself, if it wants to.

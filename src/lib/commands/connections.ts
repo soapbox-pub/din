@@ -1,4 +1,5 @@
-import { getWifiBridge, signalLabel, bandLabel } from '@/lib/wifi';
+import { hasTabConsumer, publishTabCommand } from '@/lib/browserTabBus';
+import { getWifiBridge, signalLabel, bandLabel, portalSignInUrl, type ConnectivityState } from '@/lib/wifi';
 import { getBluetoothBridge, describeDevice, deviceKind, sortDevices, type BluetoothDevice } from '@/lib/bluetooth';
 import { getVpnBridge } from '@/lib/vpn';
 import { getTorBridge, torState } from '@/lib/tor';
@@ -16,6 +17,17 @@ async function savedNetwork(query: string) {
   return pick(saved, query, (n) => [n.uuid, n.ssid, n.name], 'saved network');
 }
 
+/** What `din wifi status` says of how far the network reaches. */
+function internetLabel(state: ConnectivityState): string {
+  switch (state.connectivity) {
+    case 'full': return 'reachable';
+    case 'portal': return `sign-in required${state.portalNetwork ? ` by ${state.portalNetwork}` : ''} (din wifi sign-in)`;
+    case 'limited': return 'not reachable from this network';
+    case 'none': return 'no network';
+    default: return 'not checked yet';
+  }
+}
+
 export const wifiArea: Area = {
   name: 'wifi',
   summary: 'Wi-Fi networks: scan, join, forget, turn the radio on or off',
@@ -30,8 +42,17 @@ export const wifiArea: Area = {
               `radio: ${status.radioEnabled ? 'on' : 'off'}`,
               `wifi: ${status.device ? `${status.device.iface}, ${status.device.connection ?? status.device.state}` : 'no adapter'}`,
               status.ethernet ? `ethernet: ${status.ethernet.iface}, ${status.ethernet.connection ?? status.ethernet.state}` : '',
+              `internet: ${internetLabel(status)}`,
             ].filter(Boolean).join('\n'),
       };
+    }),
+    command('wifi', 'sign-in', 'Open the network’s sign-in page (a hotel’s or café’s), when it wants one before it reaches the internet', [], async (_args, ctx) => {
+      const state = await call(wifi().checkConnectivity());
+      const url = portalSignInUrl(state);
+      if (!url) throw new CommandError(`This network doesn’t need a sign-in (internet: ${internetLabel(state)})`);
+      if (!hasTabConsumer()) ctx.actions.open('web-browser');
+      publishTabCommand({ type: 'open', url });
+      return { data: state, text: `Opened ${url}` };
     }),
     command('wifi', 'list', 'Networks in range', [
       { name: 'rescan', type: 'boolean', optional: true, help: 'Scan afresh first' },

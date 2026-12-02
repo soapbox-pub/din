@@ -88,6 +88,8 @@ export interface SystemNotification {
    * params a click opens the app with, open or not.
    */
   launch?: Record<string, string>;
+  /** For DinOS's own (captive-portal.mts): a page a click opens in the Web Browser. */
+  url?: string;
   /**
    * A running task, a Din app's (din-app-workers.mts) or an installed
    * nsite's (napp.mts): it can't be dismissed,

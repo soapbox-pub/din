@@ -80,7 +80,7 @@ export const AssistantBrowserMenuItem = memo(function AssistantBrowserMenuItem()
             handed.length > 0 || pages.some((p) => p.loading) ? 'text-ink-accent' : 'text-foreground/90',
           )}
         >
-          <Globe className={cn('size-4.5', pages.some((p) => p.loading) && 'motion-safe:animate-pulse')} />
+          <Globe className={cn('size-4.5', pages.some((p) => p.loading) && 'motion-safe:animate-status-pulse')} />
           {handed.length > 0 && (
             <span aria-hidden className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
           )}

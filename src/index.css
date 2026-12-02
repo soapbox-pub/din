@@ -106,15 +106,44 @@
   --animate-veil-marks-out: veil-out 0.15s ease-in 0.25s both;
   --animate-veil-out: veil-out 0.7s ease-out 0.4s both;
   --animate-dock-bounce: dock-bounce 0.8s infinite;
-  --animate-shimmer: shimmer 2s linear infinite;
+  /* What the menu bar shows working, for as long as it works (the
+     Assistant's agents, its browser loading): animate-pulse's breathing in
+     steps, six a second rather than every frame. The bar is glass, so each
+     frame the icon changes is the blur behind the whole bar recomputed and
+     the screen composited again; smoothly, an agent at work kept the GPU
+     busy at 60 frames a second, hours at a time, on a desktop otherwise
+     still. */
+  --animate-status-pulse: status-pulse 2s steps(6, jump-none) infinite;
+  @keyframes status-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
 
-  /* A highlight sweeping across text that's still in progress. */
-  @keyframes shimmer {
+  --animate-shimmer-band: shimmer-band 2s linear infinite;
+  --animate-shimmer-copy: shimmer-copy 2s linear infinite;
+
+  /* A highlight sweeping across text that's still in progress (Shimmer in
+     src/shared/assistant/Transcript.tsx): a band 40% of the text's width
+     crosses it left to right, its center from the start to twice the
+     width, and the copy of the text it shows moves back as far, so its
+     letters stay over the text's own. Only transforms, which the compositor
+     runs by itself: animating a text-clipped background's position, as this
+     did, repainted the text every frame the whole time an agent worked. */
+  @keyframes shimmer-band {
     from {
-      background-position: 100% 0;
+      transform: translateX(-50%);
     }
     to {
-      background-position: -100% 0;
+      transform: translateX(450%);
+    }
+  }
+  @keyframes shimmer-copy {
+    from {
+      transform: translateX(20%);
+    }
+    to {
+      transform: translateX(-180%);
     }
   }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, EthernetPort, Loader2, Lock, Plus, RotateCw, Settings2, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { ArrowLeft, ChevronRight, EthernetPort, Globe, Loader2, Lock, Plus, RotateCw, Settings2, Trash2, Wifi, WifiOff } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { TorControls } from '@/components/desktop/TorControls';
 import { VpnControls } from '@/components/desktop/VpnControls';
@@ -19,7 +19,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
-import { useSavedNetworks, useWifiMutations, useWifiNetworks, useWifiStatus } from '@/hooks/useWifi';
+import { useConnectivityCheck, useOpenSignInPage, useSavedNetworks, useWifiMutations, useWifiNetworks, useWifiStatus } from '@/hooks/useWifi';
 import { cn } from '@/lib/utils';
 import { WIFI_ADD_NETWORK_APP_ID, wifiAddNetworkParams } from '@/lib/wifiWindows';
 import {
@@ -28,6 +28,7 @@ import {
   isEnterprise,
   isEthernetConnected,
   isSecured,
+  portalSignInUrl,
   savedFor,
   scannedSecurity,
   SECURITY_LABELS,
@@ -129,6 +130,9 @@ function NetworkListView({
   const networks = useWifiNetworks(radioEnabled && hasAdapter, { scan: true });
   const { connect, disconnect, forget, setRadio, rescan } = useWifiMutations();
   const canReset = status.data?.canReset ?? false;
+  const signInUrl = portalSignInUrl(status.data);
+  const openSignInPage = useOpenSignInPage();
+  useConnectivityCheck(status.data?.available === true);
   const resetting = canReset && setRadio.isPending && setRadio.variables === true;
 
   // SSID whose inline password form is open, if any.
@@ -235,6 +239,22 @@ function NetworkListView({
             Wi-Fi
           </Label>
           <Switch id="wifi-power" checked disabled={setRadio.isPending} onCheckedChange={power} />
+        </div>
+      )}
+      {signInUrl !== null && (
+        <div role="status" className={cn(settingsCard, 'flex items-center gap-3 px-4 py-3')}>
+          <SettingsToken icon={Globe} active />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-foreground">
+              Sign in to {status.data?.portalNetwork ?? 'this network'}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              This network needs you to sign in before it reaches the internet.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => openSignInPage(signInUrl)}>
+            Sign In
+          </Button>
         </div>
       )}
       {(ethernet || connected.length > 0) && (
