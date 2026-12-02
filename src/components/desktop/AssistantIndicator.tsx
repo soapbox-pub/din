@@ -89,7 +89,7 @@ export const AssistantMenuItem = memo(function AssistantMenuItem() {
             working || waiting > 0 ? 'text-ink-accent' : missing ? 'text-muted-foreground' : 'text-foreground/90',
           )}
         >
-          <Bot className={cn('size-4.5', working && waiting === 0 && 'motion-safe:animate-pulse')} />
+          <Bot className={cn('size-4.5', working && waiting === 0 && 'motion-safe:animate-status-pulse')} />
           {waiting > 0 && (
             <span aria-hidden className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
           )}
