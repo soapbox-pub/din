@@ -8,7 +8,8 @@
 // passkey from Passwords, and turn what comes back into the
 // PublicKeyCredential the page expects. Anything else (passwords, federated
 // sign-in, a conditional request) and anything main hands back - a
-// security key, a frame from another site - goes to Chromium's own.
+// security key, a frame from another site - goes to Chromium's own, with
+// main told while it waits on a security key, for the desktop to say so.
 //
 // Only options cross to main, as base64url: never the page's word for
 // where it is, which main takes from the frame.
@@ -31,6 +32,9 @@ const { contextBridge, ipcRenderer } = require('electron');
  *   create: (token: string, options: unknown) => Promise<PageResult>,
  *   get: (token: string, options: unknown) => Promise<PageResult>,
  *   cancel: (token: string) => void,
+ *   keyStart: (token: string, kind: 'create' | 'get') => void,
+ *   keyEnd: (token: string) => void,
+ *   onKeyCancel: (callback: (token: string) => void) => void,
  * }} bridge
  */
 function installPasskeys(bridge) {
@@ -187,6 +191,37 @@ function installPasskeys(bridge) {
   const abortReason = (signal) => signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
 
   /**
+   * Chromium's own WebAuthn, for a security key: Electron shows nothing while
+   * the key waits to be touched, so the desktop says so over the page until
+   * it's done, and its Cancel aborts the request as the page's signal would.
+   * @param {'create' | 'get'} kind
+   * @param {any} options
+   * @param {(options: any) => Promise<Credential | null>} call
+   */
+  const viaSecurityKey = async (kind, options, call) => {
+    /** @type {AbortSignal | undefined} */
+    const signal = options.signal;
+    if (signal?.aborted) throw abortReason(signal);
+    const token = crypto.randomUUID();
+    const own = new AbortController();
+    cancels.set(token, () => own.abort(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')));
+    bridge.keyStart(token, kind);
+    try {
+      return await call({ ...options, signal: signal ? AbortSignal.any([signal, own.signal]) : own.signal });
+    } finally {
+      cancels.delete(token);
+      bridge.keyEnd(token);
+    }
+  };
+
+  /**
+   * The desktop's Cancel, by token, for requests waiting on a security key.
+   * @type {Map<string, () => void>}
+   */
+  const cancels = new Map();
+  bridge.onKeyCancel((token) => cancels.get(token)?.());
+
+  /**
    * @param {'create' | 'get'} kind
    * @param {any} options
    * @param {unknown} serialized
@@ -222,7 +257,7 @@ function installPasskeys(bridge) {
         const pk = /** @type {any} */ (options)?.publicKey;
         if (!pk) return nativeCreate.call(this, options);
         try {
-          return run('create', options, creationOptions(pk), () => nativeCreate.call(this, options));
+          return run('create', options, creationOptions(pk), () => viaSecurityKey('create', options, (o) => nativeCreate.call(this, o)));
         } catch (error) {
           return Promise.reject(error);
         }
@@ -237,7 +272,7 @@ function installPasskeys(bridge) {
         // Passkeys in the autofill aren't offered yet (isConditionalMediationAvailable says so).
         if (!pk || options?.mediation === 'conditional') return nativeGet.call(this, options);
         try {
-          return run('get', options, requestOptions(pk), () => nativeGet.call(this, options));
+          return run('get', options, requestOptions(pk), () => viaSecurityKey('get', options, (o) => nativeGet.call(this, o)));
         } catch (error) {
           return Promise.reject(error);
         }
@@ -293,6 +328,14 @@ if (/^https?:$/.test(location.protocol)) {
         get: (token, options) => ipcRenderer.invoke('passkeys:get', token, options),
         /** @param {string} token */
         cancel: (token) => ipcRenderer.send('passkeys:cancel', token),
+        /** @param {string} token @param {'create' | 'get'} kind */
+        keyStart: (token, kind) => ipcRenderer.send('passkeys:key-start', token, kind),
+        /** @param {string} token */
+        keyEnd: (token) => ipcRenderer.send('passkeys:key-end', token),
+        /** @param {(token: string) => void} callback */
+        onKeyCancel: (callback) => {
+          ipcRenderer.on('passkeys:key-cancel', (_event, token) => callback(String(token)));
+        },
       },
     ],
   });

@@ -10,7 +10,10 @@ export interface PasskeyRequest {
   requestId: number;
   /** The page's webContents. */
   wcId: number;
-  kind: 'create' | 'get';
+  /** "security-key": the page's request went to a security key, which is waiting to be touched. */
+  kind: 'create' | 'get' | 'security-key';
+  /** For "security-key": whether it's adding the key to the site or signing in with it. */
+  keyFor?: 'create' | 'get';
   /** The site (relying party) the passkey is for. */
   site: string;
   /** What the site calls itself, when making one. */

@@ -15,7 +15,11 @@
 // domain above it, as the WebAuthn spec and Chromium require. A frame from
 // another site than its page gets Chromium's own WebAuthn, as does a request
 // for a security key; the prompt's "Use a Security Key" hands a request back
-// to it too.
+// to it too. Electron shows nothing while Chromium waits on a key, so the
+// preload says when it does, and the desktop asks the user to touch it, with
+// a Cancel that aborts the request, until the key answers (or a PIN would be
+// needed, which Electron can't ask for: Chromium then signs in without one
+// where the site allows it).
 //
 // The user's click in the prompt is the user's presence; Din reports the
 // user as verified as well, the vault being one they unlocked with their
@@ -298,7 +302,10 @@ function clientData(type: 'webauthn.create' | 'webauthn.get', challenge: Buffer,
 export interface PasskeyRequestView {
   requestId: number;
   wcId: number;
-  kind: 'create' | 'get';
+  /** "security-key": Chromium's own WebAuthn is waiting for the user to touch their key. */
+  kind: 'create' | 'get' | 'security-key';
+  /** For "security-key": whether it's adding the key to the site or signing in with it. */
+  keyFor?: 'create' | 'get';
   /** The relying party: the site the passkey is for. */
   site: string;
   /** What the site calls itself, when making one. */
@@ -345,6 +352,20 @@ interface Options {
 
 let options: Options | null = null;
 const pending = new Map<number, Pending>();
+
+/** A request Chromium has, waiting on a security key; one per tab. */
+interface KeyWait {
+  token: string;
+  contents: WebContents;
+  frame: WebFrameMain;
+  view: PasskeyRequestView;
+}
+const keyWaits = new Map<number, KeyWait>();
+
+function endKeyWait(id: number): void {
+  if (!keyWaits.delete(id)) return;
+  options?.sendToShell('passkeys:gone', { requestId: id });
+}
 let nextId = 1;
 const watched = new WeakSet<WebContents>();
 
@@ -365,6 +386,7 @@ function watch(contents: WebContents): void {
   watched.add(contents);
   const drop = () => {
     for (const p of [...pending.values()]) if (p.contents === contents) finish(p, notAllowed());
+    for (const [id, w] of [...keyWaits]) if (w.contents === contents) endKeyWait(id);
   };
   contents.on('did-start-navigation', (event) => {
     if (event.isMainFrame && !event.isSameDocument) drop();
@@ -464,6 +486,12 @@ async function signIn(p: Pending, r: GetOptions, id: string): Promise<PageResult
 }
 
 async function answer(requestId: unknown, raw: unknown): Promise<void> {
+  const wait = typeof requestId === 'number' ? keyWaits.get(requestId) : undefined;
+  if (wait) {
+    // Its only answer is Cancel: the page's request is aborted, and it hears no.
+    if (record(raw).type === 'cancel' && !wait.frame.detached) wait.frame.send('passkeys:key-cancel', wait.token);
+    return endKeyWait(requestId as number);
+  }
   const p = typeof requestId === 'number' ? pending.get(requestId) : undefined;
   if (!p || p.busy) return;
   const choice = record(raw) as PasskeyAnswer;
@@ -552,6 +580,43 @@ export function registerPasskeyHandlers(opts: Options): void {
   // From passkeys-preload.cjs, in web pages' frames.
   ipcMain.handle('passkeys:create', (event, token: unknown, raw: unknown) => request(event, 'create', token, raw));
   ipcMain.handle('passkeys:get', (event, token: unknown, raw: unknown) => request(event, 'get', token, raw));
+  // Chromium's own WebAuthn is waiting on a security key, or done.
+  ipcMain.on('passkeys:key-start', (event, token: unknown, kind: unknown) => {
+    const contents = event.sender;
+    const frame = event.senderFrame;
+    if (!frame || contents.isDestroyed() || !opts.isPasskeyGuest(contents)) return;
+    if (typeof token !== 'string' || token.length > 64 || (kind !== 'create' && kind !== 'get')) return;
+    let site: string;
+    try {
+      site = new URL(frame.origin).hostname;
+    } catch {
+      return;
+    }
+    for (const [id, w] of [...keyWaits]) if (w.contents === contents) endKeyWait(id);
+    watch(contents);
+    const id = nextId++;
+    const view: PasskeyRequestView = {
+      requestId: id,
+      wcId: contents.id,
+      kind: 'security-key',
+      keyFor: kind,
+      site,
+      rpName: '',
+      username: '',
+      vault: 'missing',
+      accounts: [],
+      excluded: false,
+      replaces: false,
+    };
+    keyWaits.set(id, { token, contents, frame, view });
+    opts.sendToShell('passkeys:request', view);
+  });
+  ipcMain.on('passkeys:key-end', (event, token: unknown) => {
+    const frame = event.senderFrame;
+    if (!frame) return;
+    for (const [id, w] of [...keyWaits]) if (w.token === token && sameFrame(w.frame, frame)) endKeyWait(id);
+  });
+
   // The page gave up on it (its AbortSignal).
   ipcMain.on('passkeys:cancel', (event, token: unknown) => {
     const frame = event.senderFrame;
@@ -569,7 +634,7 @@ export function registerPasskeyHandlers(opts: Options): void {
   // The desktop (re)loaded: what's still waiting.
   ipcMain.handle('passkeys:pending', (event) => {
     assertDesktop(event);
-    return [...pending.values()].flatMap((p) => (p.view ? [p.view] : []));
+    return [...pending.values()].flatMap((p) => (p.view ? [p.view] : [])).concat([...keyWaits.values()].map((w) => w.view));
   });
 
   // Unlocking the vault (or a passkey arriving from another app) changes what's offered.

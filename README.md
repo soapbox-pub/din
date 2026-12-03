@@ -740,7 +740,10 @@ each passkey in the vault the way KeePassXC does (`KPEX_PASSKEY_*` fields),
 with the account's password when the vault has one, so KeePassXC, Strongbox
 and KeePassDX use the same passkeys. A request for a security key, a frame
 from another site, and the prompt's "Use a Security Key" go to Chromium's own
-WebAuthn.
+WebAuthn, which Electron gives no UI: while it waits on the key, the preload
+tells main and the desktop asks the user to touch it, with a Cancel that
+aborts the request. Electron can't ask for a key's PIN, so a site that
+requires one can't be signed in to with a security key.
 
 Import (the + menu, or Settings) adds another KeePass file's items, KDBX 3 or
 4 with its password or key file, in a folder named after it; or another app's

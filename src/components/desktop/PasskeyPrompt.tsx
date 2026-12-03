@@ -14,7 +14,8 @@ const MARGIN = 8;
 /**
  * The Web Browser's passkeys, asked about over the page that wants one
  * (electron/passkeys.mts): save a new passkey in Passwords, or pick the
- * account to sign in with. One per tab, at the top of its page, going along
+ * account to sign in with; or, once a request has gone to a security key,
+ * to touch it, as Electron says nothing while the key waits. One per tab, at the top of its page, going along
  * with its window; the page waits on the answer, and closing this tells it
  * no. Not a dialog: Passwords may need unlocking in its own window first,
  * and the rest of the desktop stays usable meanwhile.
@@ -97,7 +98,16 @@ function Prompt({ request, onAnswer }: { request: PasskeyRequest; onAnswer: (ans
   let body: React.ReactNode = null;
   let actions: React.ReactNode;
 
-  if (request.vault !== 'open') {
+  if (request.kind === 'security-key') {
+    // Chromium has the request now, and the page keeps the keyboard: the key may need it focused.
+    title = 'Touch your security key';
+    subtitle = request.keyFor === 'create'
+      ? `Plug it in if it isn't, then touch it when it blinks to add it to ${site}.`
+      : `Plug it in if it isn't, then touch it when it blinks to sign in to ${site}.`;
+    actions = (
+      <Button type="button" variant="ghost" size="sm" onClick={cancel}>Cancel</Button>
+    );
+  } else if (request.vault !== 'open') {
     const missing = request.vault === 'missing';
     title = request.kind === 'create' ? `Save a passkey for ${site}?` : `Sign in to ${site} with a passkey`;
     subtitle = missing ? 'Passkeys are kept in Passwords. Set it up first.' : 'Your passkeys are in Passwords. Unlock it first.';
@@ -191,7 +201,13 @@ function Prompt({ request, onAnswer }: { request: PasskeyRequest; onAnswer: (ans
       className="fixed z-[10000] glass-surface space-y-3 rounded-xl p-4 text-popover-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-2"
     >
       <div className="flex items-start gap-3">
-        <img src="/icons/apps/passwords.png" alt="" className="size-9 shrink-0" />
+        {request.kind === 'security-key' ? (
+          <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-pigment text-primary-foreground clay-pigment motion-safe:animate-pulse">
+            <KeyRound className="size-4.5" strokeWidth={1.75} />
+          </span>
+        ) : (
+          <img src="/icons/apps/passwords.png" alt="" className="size-9 shrink-0" />
+        )}
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold break-words">{title}</p>
           <p id={`passkey-${request.requestId}`} className="text-xs text-muted-foreground break-words">{subtitle}</p>
