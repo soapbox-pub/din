@@ -118,7 +118,8 @@ async function setUp(): Promise<DriveStatus> {
   // logins after get the same one (electron/nostrd-approval.mts).
   const done = expectDriveSetup();
   try {
-    await runCommand('din-drive', ['init'], { timeout: 60_000 });
+    // Longer than nostrd waits on a login it asks the user about (120 s).
+    await runCommand('din-drive', ['init'], { timeout: 150_000 });
     await runCommand('systemctl', ['--user', 'restart', 'din-drive.service'], { timeout: 15_000 });
   } catch (error) {
     throw new Error(commandMessage(error), { cause: error });

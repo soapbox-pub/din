@@ -464,11 +464,11 @@ function drivePermissions(requested: Permission[]): Permission[] {
   );
 }
 
-/** Whether an account has a drive on this computer: din-drive keeps one's state under its pubkey. */
+/** Whether an account has a drive on this computer: din-drive keeps its drive.db under the account's pubkey. */
 function hasDriveState(account: string): boolean {
   const data = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share');
   try {
-    return fs.statSync(path.join(data, 'din-drive', account)).isDirectory();
+    return fs.statSync(path.join(data, 'din-drive', account, 'drive.db')).isFile();
   } catch {
     return false;
   }
@@ -711,7 +711,8 @@ function ask(client: Client, request: NostrdApprovalRequest): void {
   const requestId = nextId++;
   const shown: ProgramSignerRequest = {
     requestId,
-    program: client.name,
+    // Din Drive asking (a login Din couldn't answer for it): by its name in Din.
+    program: isDrive(client) ? 'Din Drive' : client.name,
     path: client.exe,
     via: client.via,
     command: client.argv.map(quote).join(' '),
