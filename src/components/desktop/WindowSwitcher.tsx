@@ -306,7 +306,9 @@ export function WindowSwitcher() {
             );
           })}
         </ul>
-        <p className="mt-2 truncate text-center text-sm font-medium text-white">
+        {/* w-0 min-w-full: the tiles alone size the panel; a long title
+            fills that width and truncates instead of widening it. */}
+        <p className="mt-2 w-0 min-w-full truncate text-center text-sm font-medium text-white">
           {selectedLabel}
         </p>
       </div>
