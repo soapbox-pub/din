@@ -1921,7 +1921,7 @@ in
   '';
   # Its skills for every session on the computer, from OpenCode's system
   # directory: making apps and widgets, editing Studio's recordings,
-  # publishing a site as an nsite with ngit, changing DinOS, and making and
+  # publishing a site as an nsite with `din nsite`, changing DinOS, and making and
   # driving virtual machines. They point at
   # Din's docs and API types, which come along in /etc/din.
   environment.etc."opencode/skills".source = ./opencode/skills;

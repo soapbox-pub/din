@@ -2308,6 +2308,21 @@ expose('servers', {
   onCatalogChanged: (callback) => listen('servers:catalog', callback),
 });
 
+// Publishing a folder as an nsite (window.dinos.nsitePublish), backed by
+// electron/nsite-publish.mts, for the `din nsite` commands: main walks,
+// hashes and uploads the files, and the desktop signs. Types in
+// src/lib/nsitePublishBridge.ts.
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const nsitePublish = {};
+for (const method of ['scan', 'missing', 'upload', 'release', 'accept']) {
+  nsitePublish[method] = (...args) => ipcRenderer.invoke(`nsite-publish:${method}`, ...args);
+}
+expose('nsitePublish', {
+  ...nsitePublish,
+  /** @param {(progress: unknown) => void} callback */
+  onProgress: (callback) => listen('nsite-publish:progress', callback),
+});
+
 // The Assistant's own browser (window.dinos.agentBrowser), backed by
 // electron/agent-browser.mts: hidden pages the `din web` commands drive, and
 // the window that shows one live. Types in src/lib/agentBrowser.ts.

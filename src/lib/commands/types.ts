@@ -26,6 +26,8 @@ export interface Param {
   optional?: boolean;
   /** Takes every positional argument left (a string list). */
   rest?: boolean;
+  /** A flag that may be given more than once (`--server a --server b`), its values a list. */
+  repeat?: boolean;
   choices?: readonly string[];
   min?: number;
   max?: number;
@@ -146,6 +148,10 @@ export interface CommandContext {
   upload(file: File): Promise<string[][]>;
   /** Ask the user's read relays (and the App Store's) for events. */
   query(filters: NostrFilter[]): Promise<NostrEvent[]>;
+  /** Ask these relays, and only these, for events. */
+  queryRelays?(relays: string[], filters: NostrFilter[]): Promise<NostrEvent[]>;
+  /** Send a signed event to these relays, saying what each one answered. */
+  broadcast?(event: NostrEvent, relays: string[]): Promise<{ url: string; ok: boolean; error?: string }[]>;
   /** Open a link as the desktop routes clicked ones (an installed app, the Web Browser, Mail…). */
   openUrl(url: string): void;
   /** Ask the user on screen; resolves with their answer. For what gives trust away or can't be undone. */

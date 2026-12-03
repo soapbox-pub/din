@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useNostr } from '@nostrify/react';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWorkAreas } from '@/contexts/MonitorsContext';
 import { useWidgets } from '@/contexts/WidgetsContext';
@@ -44,10 +45,11 @@ export function CommandHost() {
   const extensionKeys = useExtensionKeys();
   const nostrLinks = useNostrLinks();
   const schemeLinks = useSchemeLinks();
+  const { nostr } = useNostr();
 
-  const live = useRef({ config, updateConfig, windows, active, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks });
+  const live = useRef({ config, updateConfig, windows, active, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr });
   useLayoutEffect(() => {
-    live.current = { config, updateConfig, windows, active, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks };
+    live.current = { config, updateConfig, windows, active, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr };
   });
 
   useEffect(() => {
@@ -75,6 +77,15 @@ export function CommandHost() {
         publish: (template) => live.current.publish(template),
         upload: (file) => live.current.upload(file),
         query: (filters) => live.current.relays.query(filters, { signal: AbortSignal.timeout(8000) }),
+        queryRelays: (urls, filters) => live.current.nostr.group(urls).query(filters, { signal: AbortSignal.timeout(10_000) }),
+        broadcast: (event, urls) => Promise.all(urls.map(async (url) => {
+          try {
+            await live.current.nostr.relay(url).event(event, { signal: AbortSignal.timeout(15_000) });
+            return { url, ok: true };
+          } catch (error) {
+            return { url, ok: false, error: error instanceof Error ? error.message || 'refused it' : String(error) };
+          }
+        })),
         openUrl: (url) => live.current.openUrl(url),
         confirm: (question) => new Promise<boolean>((resolve) => {
           const id = addCommandQuestion({ ...question, command: commandName(request), fromAssistant: 'session' in request && !!request.session }, resolve);

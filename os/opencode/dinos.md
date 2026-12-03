@@ -49,6 +49,14 @@ library, a relay, a website): compose files published on Nostr or the
 user's own, and Umbrel apps from app stores, by rootless Podman. When the user wants
 something hosted or self-hosted, load the `servers` skill.
 
+## Websites
+
+A static website (a built web app, docs, a blog) needs no server: `din nsite
+publish` puts it on Nostr as an nsite (NIP-5A), its files on the user's
+Blossom servers, signed as them, served by gateways and opened in Din by its
+`nsite://` address. When the user wants a site published, deployed or hosted,
+load the `nsite` skill. Don't install nsyte or use `ngit nsite` for it.
+
 ## The web
 
 You have a browser of your own: `din web` opens pages out of sight, in the

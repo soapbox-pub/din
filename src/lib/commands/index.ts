@@ -27,6 +27,7 @@ import { gamesArea } from './games';
 import { flasherArea } from './flasher';
 import { torrentsArea } from './torrents';
 import { serversArea } from './servers';
+import { nsiteArea } from './nsite';
 import { speakArea } from './speech';
 import { grammarArea } from './grammar';
 import { walletArea } from './wallet';
@@ -89,6 +90,7 @@ export const AREAS: readonly Area[] = [
   assistantArea,
   speakArea,
   nostrArea,
+  nsiteArea,
   featuresArea,
   updateArea,
   installerArea,

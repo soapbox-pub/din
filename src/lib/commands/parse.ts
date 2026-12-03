@@ -54,6 +54,8 @@ export function checkArgs(command: Command, input: Record<string, unknown>, cwd:
     if (param.rest) {
       if (!Array.isArray(value)) throw new CommandError(`${param.name} takes a list`, 'usage');
       values[param.name] = value.map((v) => coerce(param, String(v), cwd));
+    } else if (param.repeat) {
+      values[param.name] = (Array.isArray(value) ? value : [value]).map((v) => coerce(param, String(v), cwd));
     } else {
       values[param.name] = coerce(param, String(value), cwd);
     }
@@ -66,7 +68,7 @@ export function checkArgs(command: Command, input: Record<string, unknown>, cwd:
 
 function required(command: Command, values: Record<string, unknown>): Args {
   for (const param of command.params) {
-    if (!param.optional && !param.rest && values[param.name] === undefined) {
+    if (!param.optional && !param.rest && !param.repeat && values[param.name] === undefined) {
       throw new CommandError(`Missing ${param.positional ? `<${param.name}>` : `--${param.name}`}\nUsage: ${usage(command)}`, 'usage');
     }
   }
@@ -106,7 +108,8 @@ export function parseArgv(command: Command, argv: readonly string[], cwd: string
       }
       const raw = inline ?? argv[++i];
       if (raw === undefined) throw new CommandError(`--${param.name} needs a value`, 'usage');
-      values[param.name] = coerce(param, raw, cwd);
+      const value = coerce(param, raw, cwd);
+      values[param.name] = param.repeat ? [...((values[param.name] as unknown[] | undefined) ?? []), value] : value;
       continue;
     }
     if (flags && /^-[A-Za-z]/.test(token)) throw new CommandError(`Unknown option: ${token}\nUsage: ${usage(command)}`, 'usage');
@@ -142,7 +145,7 @@ export function usage(command: Command): string {
       parts.push(param.optional || param.rest ? `[${shown}]` : shown);
     } else {
       const shown = param.type === 'boolean' ? `--${param.name}` : `--${param.name} <${placeholder(param)}>`;
-      parts.push(param.optional ? `[${shown}]` : shown);
+      parts.push(param.optional || param.repeat ? `[${shown}]${param.repeat ? '…' : ''}` : shown);
     }
   }
   return parts.join(' ');

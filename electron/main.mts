@@ -83,7 +83,7 @@ import {
   clearNsiteManifestCache,
   clearNsiteBlobCache,
 } from './nsite.mts';
-import { parseCanonicalHost } from './nsite-store.mts';
+import { acceptSite, canonicalHostFor, parseCanonicalHost, storedSite, type NsiteEvents } from './nsite-store.mts';
 import { BLOSSOM_SCHEME, registerBlossomProtocol } from './blossom.mts';
 import { isProgram, registerNativeAppHandlers, rescanNativeApps, runProgram, terminalAppCommand, terminalEnvironment } from './native-apps.mts';
 import { registerNostrFlatpakHandlers } from './nostr-flatpaks.mts';
@@ -7037,6 +7037,47 @@ app.whenReady().then(async () => {
   registerUsbFlasherHandlers({ assertShellSender, sendToShell });
   registerTorrentsHandlers({ assertShellSender, sendToShell });
   registerServersHandlers({ assertShellSender, sendToShell });
+  // `din nsite publish` (src/lib/commands/nsite.ts): the folder's files are
+  // walked, hashed and uploaded here, loaded the first time it's used; the
+  // desktop signs. A job id the desktop picks names each step's progress.
+  const nsitePublish = () => import('./nsite-publish.mts');
+  ipcMain.handle('nsite-publish:scan', async (event, dir: unknown, options: unknown) => {
+    assertShellSender(event);
+    const o = (typeof options === 'object' && options !== null ? options : {}) as { cwd?: unknown; config?: unknown };
+    return (await nsitePublish()).scan(String(dir), {
+      cwd: typeof o.cwd === 'string' ? o.cwd : undefined,
+      config: o.config === null ? null : typeof o.config === 'string' ? o.config : undefined,
+    });
+  });
+  const progressOf = (event: Electron.IpcMainInvokeEvent, job: unknown) => (done: number, total: number) => {
+    if (typeof job === 'string' && !event.sender.isDestroyed()) event.sender.send('nsite-publish:progress', { job, done, total });
+  };
+  ipcMain.handle('nsite-publish:missing', async (event, servers: unknown, hashes: unknown, concurrency: unknown, job: unknown) => {
+    assertShellSender(event);
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    return (await nsitePublish()).missing(list(servers), list(hashes), typeof concurrency === 'number' ? concurrency : undefined, progressOf(event, job));
+  });
+  ipcMain.handle('nsite-publish:upload', async (event, scanId: unknown, tasks: unknown, concurrency: unknown, job: unknown) => {
+    assertShellSender(event);
+    const valid = (Array.isArray(tasks) ? tasks : []).filter((t): t is { server: string; sha256: string; authorization: string } =>
+      typeof t === 'object' && t !== null && typeof t.server === 'string' && typeof t.sha256 === 'string' && typeof t.authorization === 'string');
+    return (await nsitePublish()).upload(String(scanId), valid, typeof concurrency === 'number' ? concurrency : undefined, progressOf(event, job));
+  });
+  ipcMain.handle('nsite-publish:release', async (event, scanId: unknown) => {
+    assertShellSender(event);
+    (await nsitePublish()).release(String(scanId));
+  });
+  // A manifest just published, so nsite:// shows the new version here at
+  // once: kept in the nsite store if Din keeps the site, else for a while.
+  ipcMain.handle('nsite-publish:accept', (event, manifest: unknown, servers: unknown) => {
+    assertShellSender(event);
+    const m = manifest as { kind?: unknown; pubkey?: unknown; tags?: unknown } | null;
+    const dtag = m?.kind === 35128 && Array.isArray(m.tags) ? (m.tags.find((t: unknown) => Array.isArray(t) && t[0] === 'd') as string[] | undefined)?.[1] ?? null : null;
+    const host = typeof m?.pubkey === 'string' ? canonicalHostFor(m.pubkey, m.kind === 35128 ? dtag : null) : null;
+    if (!host) return false;
+    const result = acceptSite({ manifest: manifest as NsiteEvents['manifest'], serverList: null, servers: Array.isArray(servers) ? servers.filter((s): s is string => typeof s === 'string') : [] }, storedSite(host, true) !== null);
+    return 'site' in result;
+  });
   registerAgentBrowserHandlers({ assertShellSender, sendToShell, browserSession, torSession: torBrowserSession });
   registerDriveHandlers({ assertShellSender });
   registerGrammarHandlers({ assertShellSender });
