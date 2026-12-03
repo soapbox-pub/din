@@ -12,21 +12,18 @@ import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
 import { formatEventJson, parseDraftEvent } from '@/lib/draftEvent';
 import { getKindLabel } from '@/lib/kindLabels';
-import { NOSTRD_LOGIN } from '@/lib/nostrd';
 import {
   getProgramSignerBridge,
   PROGRAM_LOGIN,
-  signerMethodOf,
   type ProgramLoginAnswer,
-  type ProgramPermission,
   type ProgramSignerDecision,
   type ProgramSignerRequest,
 } from '@/lib/programSigner';
-import { permissionKey, type PermissionMethod, type RequestedPermission } from '@/lib/signerPermissions';
-import { connectScopes } from '@/lib/signerScopes';
+import { permissionKey } from '@/lib/signerPermissions';
 import { getProgramSignerRequest } from '@/lib/programSignerWindows';
 import { PanelWindow } from '@/shared/panelWindow';
 import type { PsbtSummary } from '@/shared/bitcoin';
+import { listedPermissions, nostrdAccounts } from '../programSignerLogin';
 import { headline } from '../programSignerText';
 import { AccountChoice, Message, PermissionList, Person, Transaction } from '../SignerPrompt';
 
@@ -86,18 +83,6 @@ function Details({ request, where, extra }: { request: ProgramSignerRequest; whe
   );
 }
 
-/** A login's permission as the site signer's connect prompt lists them (SignerPrompt's PermissionList). */
-function asRequested(permission: ProgramPermission): RequestedPermission | null {
-  const method = signerMethodOf(permission.type);
-  if (!method || method === 'signPsbt') return null;
-  if (method !== 'signEvent') return { method: method as PermissionMethod };
-  if (permission.kind === undefined) return null;
-  // A program can't narrow a kind whose tags decide its reach (an API, a
-  // file server, an app's data) to one place, so the whole kind starts off.
-  const broad = connectScopes(permission.kind, {})?.wholeKind?.broad ?? true;
-  return { method, kind: permission.kind, ...(broad && { broad }) };
-}
-
 /**
  * A program logging in (get_public_key): which of the user's accounts to
  * give it, Din's own first, and which of the permissions it asked for to
@@ -107,18 +92,10 @@ function asRequested(permission: ProgramPermission): RequestedPermission | null 
  */
 function LoginPrompt({ request, onAnswer }: { request: ProgramSignerRequest; onAnswer: (decision: ProgramSignerDecision, login?: ProgramLoginAnswer) => void }) {
   const { logins } = useNostrLogin();
-  // Accounts kept in nostrd, the only ones it can give a program; Din's own first.
-  const accounts = useMemo(() => [...new Set(logins.filter((l) => l.type === NOSTRD_LOGIN).map((l) => l.pubkey))], [logins]);
+  const accounts = useMemo(() => nostrdAccounts(logins), [logins]);
   const [chosen, setChosen] = useState<string | null>(null);
   const account = chosen && accounts.includes(chosen) ? chosen : (accounts[0] ?? null);
-  const listed = useMemo(
-    () =>
-      request.permissions.flatMap((permission) => {
-        const shown = asRequested(permission);
-        return shown ? [{ permission, shown }] : [];
-      }),
-    [request.permissions],
-  );
+  const listed = useMemo(() => listedPermissions(request), [request]);
   const [allowed, setAllowed] = useState<Record<string, boolean>>({});
   const { title, detail } = headline(request, null);
   const where = [request.via && `From ${request.via}`, request.path].filter(Boolean).join(' · ');
