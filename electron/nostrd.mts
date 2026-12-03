@@ -28,6 +28,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { ipcMain } from 'electron';
+import { restartDriveAfterUnansweredLogin } from './drive.mts';
 import {
   onApprovalCancelled,
   onApprovalRequest,
@@ -119,7 +120,10 @@ function connect(): Promise<net.Socket> {
           continue;
         }
         if (message.id === REGISTER_ID) {
-          if (message.result === true) onApproverRegistered();
+          if (message.result === true) {
+            onApproverRegistered();
+            void restartDriveAfterUnansweredLogin();
+          }
           continue;
         }
         const id = typeof message.id === 'string' ? message.id : null;

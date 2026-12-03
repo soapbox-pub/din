@@ -112,6 +112,26 @@ function commandMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Start the drive again if it gave up on a login nobody could answer. At boot
+ * it can log in before Din is nostrd's approver, which nostrd declines at
+ * once, and its exit status for that (3) keeps systemd from restarting it.
+ */
+export async function restartDriveAfterUnansweredLogin(): Promise<void> {
+  if (!onPath('din-drive')) return;
+  try {
+    const { stdout } = await runCommand(
+      'systemctl',
+      ['--user', 'show', 'din-drive.service', '-p', 'ActiveState', '-p', 'ExecMainStatus'],
+      { timeout: 5_000 },
+    );
+    if (!/^ActiveState=failed$/m.test(stdout) || !/^ExecMainStatus=3$/m.test(stdout)) return;
+    await runCommand('systemctl', ['--user', 'restart', 'din-drive.service'], { timeout: 15_000 });
+  } catch {
+    // Settings → Drive still shows it stopped, and can set it up again.
+  }
+}
+
 /** Find or create the account's drive, then mount it; resolves once it answers. */
 async function setUp(): Promise<DriveStatus> {
   // Its login gets the account Din is signed in to, unasked, and the mount's
