@@ -49,7 +49,12 @@ interface BunkerGrants {
   methods: Record<string, Decision>;
   /** signEvent, per kind. */
   kinds: Record<string, Decision>;
+  /** signEvent for kinds whose tags decide their reach, per scope (src/lib/signerScopes.ts). */
+  scopes?: Record<string, Decision>;
 }
+
+/** A scope as src/lib/signerScopes.ts writes one: its kind, then its parts. */
+const SCOPE = /^\d{1,5}\|[^\n]{1,400}$/;
 
 interface StoredConnection {
   /** The connection's own public key (hex): what the client talks to. */
@@ -182,7 +187,11 @@ function load(): void {
         image: typeof c.image === 'string' ? c.image : undefined,
         createdAt: typeof c.createdAt === 'number' ? c.createdAt : 0,
         lastUsed: typeof c.lastUsed === 'number' ? c.lastUsed : null,
-        grants: { methods: decisions(grants.methods), kinds: decisions(grants.kinds) },
+        grants: {
+          methods: decisions(grants.methods),
+          kinds: decisions(grants.kinds),
+          scopes: Object.fromEntries(Object.entries(decisions(grants.scopes)).filter(([scope]) => SCOPE.test(scope))),
+        },
       });
     }
   } catch {
@@ -313,10 +322,16 @@ function toBridgeCall(method: string, params: unknown[]): { method: string; para
 
 /** Store a decision the user asked Din to remember for this client. */
 function remember(c: StoredConnection, value: unknown): void {
+  // One per scope the answer covered (a Blossom token for two servers).
+  if (Array.isArray(value)) {
+    for (const one of value.slice(0, 20)) remember(c, one);
+    return;
+  }
   if (!value || typeof value !== 'object') return;
-  const { method, kind, decision } = value as { method?: unknown; kind?: unknown; decision?: unknown };
+  const { method, kind, scope, decision } = value as { method?: unknown; kind?: unknown; scope?: unknown; decision?: unknown };
   if (!isDecision(decision) || typeof method !== 'string') return;
-  if (method === 'signEvent' && typeof kind === 'number') c.grants.kinds[String(kind)] = decision;
+  if (method === 'signEvent' && typeof scope === 'string' && SCOPE.test(scope)) c.grants.scopes = { ...c.grants.scopes, [scope]: decision };
+  else if (method === 'signEvent' && typeof kind === 'number') c.grants.kinds[String(kind)] = decision;
   else if (/^nip(04|44)\.(en|de)crypt$/.test(method)) c.grants.methods[method] = decision;
 }
 
@@ -569,11 +584,13 @@ export function registerBunkerHandlers(d: Deps): void {
   });
 
   // Settings can take a permission away (decision null) but grant none.
-  ipcMain.handle('bunker:revoke', (event, payload: { id?: unknown; method?: unknown; kind?: unknown }) => {
+  ipcMain.handle('bunker:revoke', (event, payload: { id?: unknown; method?: unknown; kind?: unknown; scope?: unknown }) => {
     deps.assertShellSender(event);
     const c = connections.find((x) => x.id === payload?.id);
     if (!c) return;
-    if (payload.method === 'signEvent' && typeof payload.kind === 'number') delete c.grants.kinds[String(payload.kind)];
+    if (payload.method === 'signEvent' && typeof payload.scope === 'string') {
+      if (c.grants.scopes) delete c.grants.scopes[payload.scope];
+    } else if (payload.method === 'signEvent' && typeof payload.kind === 'number') delete c.grants.kinds[String(payload.kind)];
     else if (typeof payload.method === 'string') delete c.grants.methods[payload.method];
     save();
   });

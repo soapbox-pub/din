@@ -1,5 +1,6 @@
 import { getKindLabel } from '@/lib/kindLabels';
 import type { RequestedPermission, SignerMethod } from '@/lib/signerPermissions';
+import { scopeLabel, wholeKindLabel } from '@/lib/signerScopes';
 import { middleEllipsis } from '@/lib/utils';
 
 /** What the user is being asked about: a method, or connecting at all. */
@@ -27,9 +28,14 @@ export function questionTitle(question: SignerQuestion, kind?: number): string {
   }
 }
 
-/** A short label for a remembered rule ("Short text note", "Decrypt (NIP-44)"). */
-export function ruleLabel(method: SignerMethod, kind?: number): string {
-  if (method === 'signEvent') return kind !== undefined ? getKindLabel(kind) : 'Any event';
+/**
+ * A short label for a remembered rule ("Short text note", "Decrypt
+ * (NIP-44)", "API requests to api.example.com"). A kind whose reach its tags
+ * decide says what allowing all of it means ("API requests to any website").
+ */
+export function ruleLabel(method: SignerMethod, kind?: number, scope?: string): string {
+  if (scope) return scopeLabel(scope) ?? scope;
+  if (method === 'signEvent') return kind !== undefined ? (wholeKindLabel(kind) ?? getKindLabel(kind)) : 'Any event';
   return questionTitle(method).replace(' a message', '');
 }
 
@@ -37,7 +43,7 @@ export function ruleLabel(method: SignerMethod, kind?: number): string {
 export function permissionLabel(permission: RequestedPermission): string {
   switch (permission.method) {
     case 'signEvent':
-      return permission.kind !== undefined ? getKindLabel(permission.kind) : 'Any event';
+      return ruleLabel('signEvent', permission.kind, permission.scope);
     case 'nip44.encrypt':
       return 'Send encrypted messages';
     case 'nip44.decrypt':

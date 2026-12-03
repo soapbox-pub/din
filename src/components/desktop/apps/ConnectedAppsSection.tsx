@@ -64,6 +64,8 @@ function ago(ms: number): string {
 interface Rule {
   method: GuardedMethod;
   kind?: number;
+  /** A scope of a kind whose tags decide its reach (signerScopes.ts). */
+  scope?: string;
   decision: Decision;
   /** Said instead of the method's own label (a program allowed everything). */
   label?: string;
@@ -81,7 +83,7 @@ function RuleList({ rules, onRevoke }: { rules: Rule[]; onRevoke: (rule: Rule) =
   return (
     <ul className="space-y-1">
       {rules.map((rule) => (
-        <ContextMenu key={`${rule.method}:${rule.kind ?? ''}`}>
+        <ContextMenu key={`${rule.method}:${rule.kind ?? ''}:${rule.scope ?? ''}`}>
           <ContextMenuTrigger asChild>
             <li className="flex items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-foreground/5">
               <span
@@ -94,10 +96,10 @@ function RuleList({ rules, onRevoke }: { rules: Rule[]; onRevoke: (rule: Rule) =
               >
                 {rule.decision === 'allow' ? 'Allow' : 'Deny'}
               </span>
-              <span className="min-w-0 flex-1 truncate">{rule.label ?? ruleLabel(rule.method, rule.kind)}</span>
+              <span className="min-w-0 flex-1 truncate">{rule.label ?? ruleLabel(rule.method, rule.kind, rule.scope)}</span>
               <button
                 type="button"
-                aria-label={`Forget: ${rule.label ?? ruleLabel(rule.method, rule.kind)}`}
+                aria-label={`Forget: ${rule.label ?? ruleLabel(rule.method, rule.kind, rule.scope)}`}
                 onClick={() => onRevoke(rule)}
                 className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
               >
@@ -178,7 +180,7 @@ function SiteRow({
   origin: string;
   grant: SiteGrant;
   onDisconnect: (origin: string) => void;
-  onRevoke: (origin: string, method: GuardedMethod, kind?: number) => void;
+  onRevoke: (origin: string, method: GuardedMethod, kind?: number, scope?: string) => void;
 }) {
   const identity = useSiteIdentity(origin);
   const rules = grantRules(grant);
@@ -204,7 +206,7 @@ function SiteRow({
       }
     >
       <p className="break-all text-xs text-muted-foreground">{origin}</p>
-      {!blocked && <RuleList rules={rules} onRevoke={(r) => onRevoke(origin, r.method, r.kind)} />}
+      {!blocked && <RuleList rules={rules} onRevoke={(r) => onRevoke(origin, r.method, r.kind, r.scope)} />}
       <Button variant="outline" size="sm" onClick={() => onDisconnect(origin)}>
         {blocked ? 'Unblock' : 'Disconnect'}
       </Button>
@@ -437,7 +439,7 @@ function ConnectApp({ windowId, initialLink }: { windowId: string; initialLink: 
               </div>
               <p className="text-xs text-muted-foreground">
                 {perms.length > 0
-                  ? `Connecting allows it, without asking: ${perms.map((p) => ruleLabel(p.method, p.kind)).join(', ')}.`
+                  ? `Connecting allows it, without asking: ${perms.map((p) => ruleLabel(p.method, p.kind, p.scope)).join(', ')}.`
                   : 'It will ask before signing or decrypting anything.'}
               </p>
             </div>
@@ -575,7 +577,7 @@ export function ConnectedAppsSection() {
                         {c.url && <p className="break-all text-xs text-muted-foreground">{c.url}</p>}
                         <p className="break-all text-xs text-muted-foreground">Relays: {c.relays.join(', ')}</p>
                         {waiting && <BunkerLinkView connection={c} />}
-                        <RuleList rules={rules} onRevoke={(r) => bridge.revoke({ id: c.id, method: r.method, kind: r.kind })} />
+                        <RuleList rules={rules} onRevoke={(r) => bridge.revoke({ id: c.id, method: r.method, kind: r.kind, scope: r.scope })} />
                         <Button variant="outline" size="sm" onClick={() => bridge.remove(c.id)}>
                           {waiting ? 'Delete link' : 'Disconnect'}
                         </Button>

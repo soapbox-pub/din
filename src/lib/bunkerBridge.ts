@@ -10,6 +10,8 @@
 export interface BunkerGrants {
   methods: Record<string, 'allow' | 'deny'>;
   kinds: Record<string, 'allow' | 'deny'>;
+  /** signEvent for kinds whose tags decide their reach, by scope (src/lib/signerScopes.ts). */
+  scopes?: Record<string, 'allow' | 'deny'>;
 }
 
 export interface BunkerConnection {
@@ -49,7 +51,7 @@ export interface BunkerBridge {
   parse(uri: string): Promise<NostrConnectLink>;
   accept(options: { account: string; uri: string }): Promise<BunkerConnection>;
   remove(id: string): Promise<void>;
-  revoke(options: { id: string; method: string; kind?: number }): Promise<void>;
+  revoke(options: { id: string; method: string; kind?: number; scope?: string }): Promise<void>;
   onChange(callback: (connections: BunkerConnection[]) => void): () => void;
   onLink(callback: (uri: string) => void): () => void;
 }

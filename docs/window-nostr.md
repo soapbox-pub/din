@@ -32,6 +32,10 @@ interface NostrSigner {
 
 /** What a site may ask to do without asking, when it connects. */
 type Permission =
+  | { method: 'signEvent'; kind: 27235; origin?: string }   // NIP-98 HTTP auth, at one origin
+  | { method: 'signEvent'; kind: 24242; server?: string; action?: 'get' | 'upload' | 'list' | 'delete' | 'media' } // Blossom
+  | { method: 'signEvent'; kind: 22242; relay?: string }    // NIP-42 relay AUTH, at one relay
+  | { method: 'signEvent'; kind: 30078; d?: string }        // NIP-78 app data, under one d
   | { method: 'signEvent'; kind: number }
   | { method: 'nip04.encrypt' | 'nip04.decrypt' | 'nip44.encrypt' | 'nip44.decrypt' }
 
@@ -123,8 +127,33 @@ client will call it:
 | Permission | Allows, without asking |
 |---|---|
 | `{ method: 'signEvent', kind: 1 }` | `signEvent` for events of that kind (one entry per kind) |
+| `{ method: 'signEvent', kind: 27235, origin: 'https://api.example.com' }` | NIP-98 HTTP auth for requests to that origin |
+| `{ method: 'signEvent', kind: 24242, server: 'cdn.example.com', action: 'upload' }` | Blossom tokens for that action on that server |
+| `{ method: 'signEvent', kind: 22242, relay: 'wss://relay.example.com' }` | NIP-42 AUTH at that relay |
+| `{ method: 'signEvent', kind: 30078, d: 'myapp' }` | NIP-78 app data under that `d` |
 | `{ method: 'nip44.encrypt' }`, `{ method: 'nip44.decrypt' }` | NIP-44 encryption or decryption |
 | `{ method: 'nip04.encrypt' }`, `{ method: 'nip04.decrypt' }` | NIP-04 encryption or decryption |
+
+The fields after `kind` narrow a kind whose reach depends on its tags
+([below](#kinds-scoped-by-their-tags)). Each is optional; leaving it out asks
+for every value of it:
+
+- **27235** without `origin`: HTTP auth to any website. A site never needs
+  this for its own API (below), so Din starts it off, under More.
+- **24242** without `server`: any server. Without `action`: `upload`, `get`,
+  `list` and `media`; deleting is only asked for by name
+  (`action: 'delete'`), and deleting on any server starts off, under More.
+- **22242** without `relay`: any relay.
+- **30078** without `d`: any app's data, including other apps' settings, so
+  it starts off, under More.
+
+A field that's there but malformed (an `origin` that isn't an http(s)
+origin, a `server` that isn't a domain name, an unknown `action`) drops its
+entry. Fields Din doesn't know are ignored, never an error, so a client can
+send what a later version reads. In TypeScript, the union above gives
+completion and documents the fields; because `{ kind: number }` is part of
+it, a mistyped field (`origin: 5`) isn't a compile error, and Din drops it
+at run time.
 
 - Permissions are a request, not a grant. The provider SHOULD show them to
   the user after the account is chosen, and MUST let the user turn any of
@@ -145,14 +174,106 @@ client will call it:
 
 In Din the permissions are the connect prompt's second step: the account is
 chosen first (Continue), then the request appears as a list in the style of
-Android's and iOS's permission screens, grouped into signing (per kind) and
-encrypted messages, each with a switch that starts on. A switch starts off
-if this account already said no to that permission for this site. Connect
+Android's and iOS's permission screens, grouped into signing (per kind),
+signing in to services (APIs, file servers, relays: "API requests to
+api.example.com", "Upload files to cdn.example.com") and encrypted messages,
+each with a switch that starts on. What reaches far beyond the site (the
+broad requests above) is under a More disclosure after them, its switches
+starting off. A switch starts off if this account already said no to that
+permission for this site, and a broad one starts on only if it already said
+yes. Connect
 saves the rules into the account's grant for the site
 (`src/lib/signerPermissions.ts`'s `requestedPermissions`). A switch left on
 saves "allow". A switch turned off removes an earlier "allow" and keeps an
 earlier "don't allow". Settings → Connected apps lists the rules afterward,
 and each can be taken back there.
+
+## Kinds scoped by their tags
+
+Some events are worth only as much as their tags say. A NIP-98 HTTP auth
+event proves "this is me" to the server in its `u` tag; allowing kind 27235
+outright would let a site prove it to any server. Din reads what these
+events reach (`src/lib/signerScopes.ts`), asks in those terms, and remembers
+answers per scope:
+
+| Kind | Scoped by | Asked as |
+|---|---|---|
+| 27235, NIP-98 HTTP auth | the origin of `u` | Allow “site” to make API requests to api.example.com? |
+| 24242, Blossom (BUD-11) | the `t` verb, and each `server` tag (none: any server) | Allow “site” to upload files to cdn.example.com? |
+| 22242, NIP-42 AUTH | `relay` | Allow “site” to sign in to the relay relay.example.com? |
+| 30078, NIP-78 app data | `d` | Allow “site” to save app data under “myapp”? |
+
+The prompt's buttons are **Allow** (this once), **Always allow for
+api.example.com** (that scope), **Don't allow**, and under **More options**,
+**Always allow for any website** (the whole kind), for the rare app that
+needs it. A scope's rule comes before its kind's, so a site can be allowed
+one API and refused every other. A Blossom token naming several servers
+needs each of them allowed, and one naming none is valid on every server
+(BUD-11), so it needs the any-server rule or the whole kind.
+
+- **A site's own API is allowed unasked.** NIP-98 for the page's own origin
+  is signed without asking once the site is connected (it can already read
+  the public key): it only proves to the site's server what the site
+  already knows. A "don't allow" remembered for it still holds.
+- **What could never work is refused unasked**, so nobody is asked about a
+  token that's useless:
+  - NIP-98 without an absolute http(s) `u`, or made more than a minute from
+    now (servers reject those, and a token signed ahead of time could be
+    replayed);
+  - a Blossom token without a known `t` verb, without an `expiration` tag,
+    or already expired;
+  - AUTH without a `relay` or `challenge`;
+  - from a web page served over https (or an nsite), NIP-98 to an `http://`
+    URL or AUTH to a `ws://` relay, which the browser blocks as mixed content
+    anyway (`localhost` and loopback addresses excepted). NIP-46 clients
+    aren't browsers, so this one doesn't apply to them.
+
+  Malformed requests reject with `TypeError`, the rest with
+  `NotAllowedError`.
+- **A long-lived Blossom token is asked about every time.** One good for
+  more than a day says until when, offers no "always", and isn't covered by
+  what was remembered.
+
+NIP-46 clients' answers are remembered per scope too, with their connection.
+
+## Replacing a profile or a list
+
+A replaceable event replaces the whole of what was there. A client that
+loads a follow list only partly (or not at all) and then follows someone
+publishes a list with one follow, and the rest are gone. When a site, app or
+NIP-46 client asks to sign one of these, Din compares it with the latest
+version it can find, and if the new one would wipe out most of it, asks,
+**even if the site may sign that kind without asking**:
+
+> “site” wants to replace your follow list. This would remove 812 of your
+> 815 follows.
+
+Its buttons are **Don't replace** (the default) and **Replace anyway**, and
+nothing about it is remembered.
+
+- **Which kinds**: the profile (0), follows (3), mutes (10000), pins (10001),
+  relays (10002), bookmarks (10003), communities (10004), public chats
+  (10005), blocked and search relays (10006, 10007), interests (10015),
+  emojis (10030), DM relays (10050), Blossom servers (10063), and the NIP-60
+  Cashu wallet (17375), whose loss loses the wallet's key.
+- **What counts** (`src/lib/replaceableGuard.ts`, from chad's
+  [Geiger](https://geiger.dreamith.to/)): a list's entries are its tags
+  (less ones like `alt` and `client`), a profile's are its non-empty fields,
+  and encrypted entries (NIP-51 private items) are estimated from the
+  ciphertext's length. A version is a **nuke**, and asked about, if it
+  empties a list of two or more entries, keeps a third or less while losing
+  at least five, or loses half of a list while losing a hundred or more. A
+  smaller loss of a quarter and at least three entries is a **drop**: not
+  asked about for it, but said in the prompt if it's asked about anyway.
+- **What it's compared with** (`src/lib/replaceableHistory.ts`): the newest
+  of what the relays return within 2.5 seconds and what this computer last
+  saw or signed for that account and kind (kept in IndexedDB). An event
+  older than the latest replaces nothing and isn't judged.
+- **It never stands in the way**: relays that don't answer in time, nothing
+  to compare with, a store that fails, and the request is decided as it
+  would have been. Programs signing through nostrd (`ngit`, `nak`) aren't
+  checked yet: a shared store in nostrd, of what it last signed, is the
+  plan for those.
 
 ## Service workers
 

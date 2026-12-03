@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { connectScopes, scopeKind } from '@/lib/signerScopes';
 
 /**
  * What sites and apps may do with the user's Nostr account through Din's
@@ -14,7 +15,9 @@ import { z } from 'zod';
  *   That covers getPublicKey and getRelays; everything else is still asked.
  * - **Blocked** answers every request from the site with a no.
  * - signEvent is decided per kind, the others per method. A remembered "no"
- *   is honored like a remembered "yes".
+ *   is honored like a remembered "yes". Kinds whose reach their tags decide
+ *   (NIP-98, Blossom, relay AUTH, app data) are decided per scope first: the
+ *   server, relay or `d` a request reaches (src/lib/signerScopes.ts).
  * - Nothing expires, as in Tenna: a permission that lapses is asked about
  *   again at a moment the user has no context for.
  * - signPsbt (spending the account's bitcoin) is asked every time: each one
@@ -66,12 +69,33 @@ const SiteGrantSchema = z.object({
   methods: z.record(z.string(), DecisionSchema).default({}),
   /** signEvent, keyed by kind. */
   kinds: z.record(z.string(), DecisionSchema).default({}),
+  /**
+   * signEvent for kinds whose reach depends on their tags, keyed by scope
+   * (src/lib/signerScopes.ts): `27235|origin=https://api.example.com`. A
+   * scope's rule comes before its kind's.
+   */
+  scopes: z.record(z.string(), DecisionSchema).optional(),
   /** Unix ms. */
   createdAt: z.number(),
   /** Unix ms. */
   lastUsed: z.number(),
-});
+  // Kept as they are, so a field a later Din adds isn't dropped when this
+  // one writes the grant back.
+}).loose();
 export type SiteGrant = z.infer<typeof SiteGrantSchema>;
+
+/** The rules a grant remembers about signing and encryption. */
+export type GrantRules = Pick<SiteGrant, 'methods' | 'kinds' | 'scopes'>;
+
+/**
+ * One scope a signEvent request falls under (src/lib/signerScopes.ts), and
+ * the broader one that covers it when it has no rule of its own (a Blossom
+ * server's upload: any server's upload).
+ */
+export interface EventScope {
+  key: string;
+  broader?: string;
+}
 
 export const SignerGrantsSchema = z.record(z.string(), SiteGrantSchema);
 export type SignerGrants = z.infer<typeof SignerGrantsSchema>;
@@ -83,12 +107,16 @@ export const SIGNER_GRANTS_KEY = 'signer-permissions';
 
 /**
  * What the grant says about a request: allowed, refused, or a question for
- * the user. `kind` is the event kind, for signEvent.
+ * the user. `kind` is the event kind, for signEvent, and `scopes` what its
+ * tags say it reaches, for the kinds that have them: each scope is decided by
+ * its own rule, else its broader scope's, else its kind's. Any no is a no;
+ * every scope has to be allowed for a yes.
  */
 export function decide(
-  grant: Pick<SiteGrant, 'methods' | 'kinds'> & { status?: SiteGrant['status'] } | undefined,
+  grant: (Pick<SiteGrant, 'methods' | 'kinds'> & Partial<Pick<SiteGrant, 'scopes' | 'status'>>) | undefined,
   method: SignerMethod,
   kind?: number,
+  scopes?: readonly EventScope[],
 ): Decision | 'ask' {
   if (grant?.status === 'blocked') return 'deny';
   if (method === 'getPublicKey' || method === 'getRelays') {
@@ -96,11 +124,32 @@ export function decide(
   }
   if (!grant) return 'ask';
   if (method === 'signEvent') {
-    return kind === undefined ? 'ask' : (grant.kinds[String(kind)] ?? 'ask');
+    if (kind === undefined) return 'ask';
+    const whole = grant.kinds[String(kind)];
+    if (!scopes?.length) return whole ?? 'ask';
+    let allowed = true;
+    for (const scope of scopes) {
+      const decision = grant.scopes?.[scope.key] ?? (scope.broader ? grant.scopes?.[scope.broader] : undefined) ?? whole;
+      if (decision === 'deny') return 'deny';
+      if (decision !== 'allow') allowed = false;
+    }
+    return allowed ? 'allow' : 'ask';
   }
   const remembered = grant.methods[method];
   if (remembered === 'allow' && alwaysAsks(method)) return 'ask';
   return remembered ?? 'ask';
+}
+
+/** A copy of `grant` with one scope's decision written into it (or taken out, for null). */
+export function withScopeDecision<G extends Partial<Pick<SiteGrant, 'scopes'>>>(
+  grant: G,
+  scope: string,
+  decision: Decision | null,
+): G {
+  const scopes = { ...grant.scopes };
+  if (decision) scopes[scope] = decision;
+  else delete scopes[scope];
+  return { ...grant, scopes };
 }
 
 /** A copy of `grant` with one decision written into it. */
@@ -136,6 +185,10 @@ export type PermissionMethod = Exclude<GuardedMethod, 'signPsbt'>;
 export interface RequestedPermission {
   method: PermissionMethod;
   kind?: number;
+  /** For a kind whose tags decide its reach: the scope asked for (signerScopes.ts); without it, the whole kind. */
+  scope?: string;
+  /** Reaches far more than an app usually needs: the connect prompt starts it off, under More. */
+  broad?: boolean;
 }
 
 /** connect() reads at most this many permissions; the rest are ignored. */
@@ -152,69 +205,104 @@ const PERMISSION_METHODS: readonly PermissionMethod[] = [
 /**
  * The permissions a connect() call asks for, checked: what a page sent may be
  * anything. Each is `{ method, kind? }`, naming the method as the page calls
- * it (`signEvent`, `nip44.decrypt`). Entries Din doesn't grant ahead of time
- * (signEvent without a kind, getPublicKey, signPsbt, anything unknown or
- * malformed) are dropped, never an error, so a client written for more than
- * Din grants still connects. Without duplicates, signing first, by kind.
- * Throws a TypeError only for `permissions` that isn't an array.
+ * it (`signEvent`, `nip44.decrypt`), and for a kind whose tags decide its
+ * reach, the fields that narrow it (`origin` for NIP-98, `server` and
+ * `action` for Blossom, `relay` for AUTH, `d` for app data: signerScopes.ts's
+ * connectScopes). Entries Din doesn't grant ahead of time (signEvent without
+ * a kind, getPublicKey, signPsbt, anything unknown or malformed) are dropped,
+ * never an error, so a client written for more than Din grants still
+ * connects; fields Din doesn't know are ignored. Without duplicates, signing
+ * first, by kind. Throws a TypeError only for `permissions` that isn't an
+ * array.
  */
 export function requestedPermissions(input: unknown): RequestedPermission[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) throw new TypeError('permissions must be an array');
   const seen = new Set<string>();
   const out: RequestedPermission[] = [];
+  const add = (permission: RequestedPermission) => {
+    const key = permissionKey(permission);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(permission);
+  };
   for (const entry of input.slice(0, MAX_REQUESTED_PERMISSIONS)) {
     if (!entry || typeof entry !== 'object') continue;
     const { method, kind } = entry as { method?: unknown; kind?: unknown };
     if (typeof method !== 'string' || !(PERMISSION_METHODS as readonly string[]).includes(method)) continue;
-    const permission: RequestedPermission = { method: method as PermissionMethod };
-    if (method === 'signEvent') {
-      if (typeof kind !== 'number' || !Number.isInteger(kind) || kind < 0 || kind > 65535) continue;
-      permission.kind = kind;
+    if (method !== 'signEvent') {
+      add({ method: method as PermissionMethod });
+      continue;
     }
-    const key = permissionKey(permission);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(permission);
+    if (typeof kind !== 'number' || !Number.isInteger(kind) || kind < 0 || kind > 65535) continue;
+    const reach = connectScopes(kind, entry as Record<string, unknown>);
+    if (!reach) continue;
+    for (const { scope, broad } of reach.scopes) add({ method: 'signEvent', kind, scope, ...(broad && { broad }) });
+    if (reach.wholeKind) add({ method: 'signEvent', kind, ...(reach.wholeKind.broad && { broad: true }) });
   }
   return out.sort(
     (a, b) =>
-      PERMISSION_METHODS.indexOf(a.method) - PERMISSION_METHODS.indexOf(b.method) || (a.kind ?? 0) - (b.kind ?? 0),
+      PERMISSION_METHODS.indexOf(a.method) - PERMISSION_METHODS.indexOf(b.method) ||
+      (a.kind ?? 0) - (b.kind ?? 0) ||
+      (a.scope ?? '').localeCompare(b.scope ?? ''),
   );
 }
 
-/** A permission as one string (`signEvent:1`, `nip44.decrypt`), for keys and sets. */
+/** A permission as one string (`signEvent:1`, `nip44.decrypt`, or its scope), for keys and sets. */
 export function permissionKey(permission: RequestedPermission): string {
+  if (permission.scope) return permission.scope;
   return permission.kind !== undefined ? `${permission.method}:${permission.kind}` : permission.method;
 }
 
 /** What a grant remembers about a permission, if anything. */
 export function rememberedDecision(
-  grant: Pick<SiteGrant, 'methods' | 'kinds'> | undefined,
+  grant: GrantRules | undefined,
   permission: RequestedPermission,
 ): Decision | undefined {
   if (!grant) return undefined;
+  if (permission.scope) return grant.scopes?.[permission.scope];
   return permission.method === 'signEvent'
     ? grant.kinds[String(permission.kind)]
     : grant.methods[permission.method];
 }
 
-/** Every remembered decision in a grant, for listing. */
-export function grantRules(grant: Pick<SiteGrant, 'methods' | 'kinds'>): {
+/** A copy of `grant` with a permission's decision written into it (or taken out, for null). */
+export function withPermissionDecision<G extends GrantRules>(
+  grant: G,
+  permission: Pick<RequestedPermission, 'method' | 'kind' | 'scope'>,
+  decision: Decision | null,
+): G {
+  return permission.scope
+    ? withScopeDecision(grant, permission.scope, decision)
+    : withDecision(grant, permission.method, permission.kind, decision);
+}
+
+/** One remembered decision, for listing: a method's, a kind's, or a scope's (`scope`, with its kind). */
+export interface GrantRule {
   method: GuardedMethod;
   kind?: number;
+  scope?: string;
   decision: Decision;
-}[] {
-  const rules: { method: GuardedMethod; kind?: number; decision: Decision }[] = [];
+}
+
+/** Every remembered decision in a grant, for listing. */
+export function grantRules(grant: Pick<SiteGrant, 'methods' | 'kinds'> & Partial<Pick<SiteGrant, 'scopes'>>): GrantRule[] {
+  const rules: GrantRule[] = [];
   for (const [kind, decision] of Object.entries(grant.kinds)) {
     rules.push({ method: 'signEvent', kind: Number(kind), decision });
+  }
+  for (const [scope, decision] of Object.entries(grant.scopes ?? {})) {
+    const kind = scopeKind(scope);
+    if (kind !== null) rules.push({ method: 'signEvent', kind, scope, decision });
   }
   for (const [method, decision] of Object.entries(grant.methods)) {
     if (isSignerMethod(method) && method !== 'getPublicKey' && method !== 'getRelays' && method !== 'signEvent') {
       rules.push({ method, decision });
     }
   }
-  return rules.sort((a, b) => a.method.localeCompare(b.method) || (a.kind ?? 0) - (b.kind ?? 0));
+  return rules.sort(
+    (a, b) => a.method.localeCompare(b.method) || (a.kind ?? 0) - (b.kind ?? 0) || (a.scope ?? '').localeCompare(b.scope ?? ''),
+  );
 }
 
 /** Whether an origin is an nsite (NIP-5A), whose host is a key, not a name. */

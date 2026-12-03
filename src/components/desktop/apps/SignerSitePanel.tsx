@@ -27,7 +27,7 @@ export function SignerSitePanel({ signer, onDone }: { signer: SignerSite; onDone
           <ul className="-mx-2 space-y-0.5">
             {rules.map((rule) => (
               <li
-                key={`${rule.method}:${rule.kind ?? ''}`}
+                key={`${rule.method}:${rule.kind ?? ''}:${rule.scope ?? ''}`}
                 className="flex items-center gap-2 rounded-lg px-2 py-1 text-sm hover:bg-foreground/5"
               >
                 <span
@@ -38,11 +38,11 @@ export function SignerSitePanel({ signer, onDone }: { signer: SignerSite; onDone
                 >
                   {rule.decision === 'allow' ? 'Allow' : 'Deny'}
                 </span>
-                <span className="min-w-0 flex-1 truncate">{ruleLabel(rule.method, rule.kind)}</span>
+                <span className="min-w-0 flex-1 truncate">{ruleLabel(rule.method, rule.kind, rule.scope)}</span>
                 <button
                   type="button"
-                  aria-label={`Forget: ${ruleLabel(rule.method, rule.kind)}`}
-                  onClick={() => signer.revoke(rule.method, rule.kind)}
+                  aria-label={`Forget: ${ruleLabel(rule.method, rule.kind, rule.scope)}`}
+                  onClick={() => signer.revoke(rule.method, rule.kind, rule.scope)}
                   className="grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground outline-none hover:bg-foreground/[0.07] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
                 >
                   <X className="size-3.5" aria-hidden />

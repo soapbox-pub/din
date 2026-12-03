@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { NostrSigner } from '@nostrify/nostrify';
-import { AppWindow, Check, ChevronRight, Globe, Loader2, Smartphone } from 'lucide-react';
+import { AppWindow, Check, ChevronRight, Globe, Loader2, Smartphone, TriangleAlert } from 'lucide-react';
 import { nip19 } from 'nostr-tools';
 import { AppIcon } from '@/shared/AppIcon';
 import { EmbeddedEvent, UnreadableEvent } from '@/components/EmbeddedEvent';
@@ -22,6 +22,8 @@ import { getKindLabel } from '@/lib/kindLabels';
 import { formatEventJson, parseDraftEvent } from '@/lib/draftEvent';
 import type { NostrBridgeRequest } from '@/lib/nostrBridge';
 import { permissionLabel, type SignerQuestion } from '@/lib/signerLabels';
+import { BLOSSOM_AUTH_KIND, HTTP_AUTH_KIND, RELAY_AUTH_KIND, type ScopeReading } from '@/lib/signerScopes';
+import type { ReplacementJudgement } from '@/lib/replaceableGuard';
 import { alwaysAsks, permissionKey, type Decision, type RequestedPermission } from '@/lib/signerPermissions';
 import { Switch } from '@/components/ui/switch';
 import { cn, middleEllipsis } from '@/lib/utils';
@@ -38,6 +40,14 @@ export interface SignerPromptItem {
   kind?: number;
   /** What the transaction does, for signPsbt. */
   psbt?: PsbtSummary;
+  /** signEvent for a kind whose tags decide its reach: what this one reaches (signerScopes.ts). */
+  scope?: Extract<ScopeReading, { type: 'scoped' }>;
+  /**
+   * signEvent for a guarded replaceable event: how much of the latest version
+   * it would wipe out (replaceableGuard.ts). A nuke is asked about whatever
+   * was remembered, and can't be remembered.
+   */
+  replacement?: ReplacementJudgement;
   /** What to call the asker in a notice; the prompt names a page or app itself (useSiteIdentity). */
   name: string;
   /** The account that would sign (for a connect question, the one chosen at first). */
@@ -79,6 +89,8 @@ export interface PromptAnswer {
   account?: string;
   /** Connect questions: each permission the site asked for, and whether its switch was left on. */
   permissions?: (RequestedPermission & { allow: boolean })[];
+  /** A scoped signing question's "always": for what it reaches (the default), or the whole kind. */
+  rememberAs?: 'scope' | 'kind';
 }
 
 function shortNpub(pubkey: string): string {
@@ -120,6 +132,40 @@ function Artwork({ request, identity }: { request: NostrBridgeRequest; identity:
   }
 }
 
+/** "follow", "follows". */
+function plural(count: number, unit: string): string {
+  return count === 1 ? unit : `${unit}s`;
+}
+
+/**
+ * What an event that would wipe out most of what it replaces does to it, in
+ * numbers, and a lighter note for one that drops a good part of it.
+ */
+function ReplacementWarning({ judgement }: { judgement: ReplacementJudgement }) {
+  const { kind, before, after, approximate, severity } = judgement;
+  const about = approximate ? '≈' : '';
+  return (
+    <div
+      role="note"
+      className={cn(
+        'flex gap-2 rounded-xl px-3 py-2.5 text-sm',
+        severity === 'nuke' ? 'bg-destructive/10 text-foreground' : 'bg-muted/50 text-muted-foreground',
+      )}
+    >
+      <TriangleAlert
+        className={cn('mt-0.5 size-4.5 shrink-0', severity === 'nuke' ? 'text-destructive' : 'text-muted-foreground')}
+        strokeWidth={1.75}
+        aria-hidden
+      />
+      <p>
+        {severity === 'nuke'
+          ? `Your ${kind.label} has ${about}${before.toLocaleString()} ${plural(before, kind.unit)}; this version has ${about}${after.toLocaleString()}. Apps that load your ${kind.label} only partly sometimes do this by mistake.`
+          : `This version of your ${kind.label} has ${about}${after.toLocaleString()} ${plural(after, kind.unit)}, down from ${about}${before.toLocaleString()}.`}
+      </p>
+    </div>
+  );
+}
+
 /** The question as one sentence, plus a quiet line under it only when there is something to add. */
 function headline(item: SignerPromptItem, name: string, isConnect: boolean): { title: string; detail?: string } {
   const who = `“${name}”`;
@@ -133,6 +179,24 @@ function headline(item: SignerPromptItem, name: string, isConnect: boolean): { t
   }
   switch (item.question) {
     case 'signEvent':
+      if (item.replacement?.severity === 'nuke') {
+        const { kind, before, after, approximate } = item.replacement;
+        const about = approximate ? 'about ' : '';
+        return {
+          title: `${who} wants to replace your ${kind.label}`,
+          detail: `This would remove ${about}${(before - after).toLocaleString()} of your ${about}${before.toLocaleString()} ${plural(before, kind.unit)}.`,
+        };
+      }
+      if (item.scope) {
+        const until = item.scope.longLivedUntil;
+        return {
+          title: `Allow ${who} to ${item.scope.describe.action}?`,
+          detail:
+            until !== undefined
+              ? `Good until ${new Date(until * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
+              : item.scope.describe.detail,
+        };
+      }
       return { title: `${who} wants to sign as you`, detail: item.kind !== undefined ? getKindLabel(item.kind) : undefined };
     case 'nip04.encrypt':
     case 'nip44.encrypt':
@@ -196,6 +260,9 @@ function AccountChoice({ pubkey, held, chosen, onChoose }: { pubkey: string; hel
   );
 }
 
+/** Kinds that sign the user in somewhere (an API, a file server, a relay), listed apart. */
+const SERVICE_KINDS: readonly number[] = [HTTP_AUTH_KIND, BLOSSOM_AUTH_KIND, RELAY_AUTH_KIND];
+
 /**
  * What a connecting site asks to be allowed without asking, as Android's and
  * iOS's permission screens list them: grouped, each with a switch.
@@ -210,10 +277,37 @@ function PermissionList({
   onChange: (key: string, allow: boolean) => void;
 }) {
   const id = useId();
+  const services = (p: RequestedPermission) => p.kind !== undefined && SERVICE_KINDS.includes(p.kind);
+  const usual = permissions.filter((p) => !p.broad);
+  const broad = permissions.filter((p) => p.broad);
   const groups = [
-    { heading: 'Sign', items: permissions.filter((p) => p.method === 'signEvent') },
-    { heading: 'Encrypted messages', items: permissions.filter((p) => p.method !== 'signEvent') },
+    { heading: 'Sign', items: usual.filter((p) => p.method === 'signEvent' && !services(p)) },
+    { heading: 'Sign in to services', items: usual.filter(services) },
+    { heading: 'Encrypted messages', items: usual.filter((p) => p.method !== 'signEvent') },
   ].filter((group) => group.items.length > 0);
+  const rows = (items: RequestedPermission[], g: number | string) =>
+    items.map((permission, i) => {
+      const key = permissionKey(permission);
+      const switchId = `${id}-${g}-${i}`;
+      const label = permissionLabel(permission);
+      return (
+        <div key={key} className="px-3">
+          <div className={cn('flex min-h-12 items-center gap-3 py-2', i > 0 && 'border-t border-border/60')}>
+            <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer text-sm">
+              <span className="block truncate">{label}</span>
+              {permission.kind !== undefined && !permission.scope && !services(permission) && label !== `Kind ${permission.kind}` && (
+                <span className="block text-xs text-muted-foreground">Kind {permission.kind}</span>
+              )}
+            </label>
+            <Switch
+              id={switchId}
+              checked={allowed[key] ?? !permission.broad}
+              onCheckedChange={(checked) => onChange(key, checked)}
+            />
+          </div>
+        </div>
+      );
+    });
   return (
     <div className="space-y-4">
       {groups.map((group, g) => (
@@ -221,32 +315,24 @@ function PermissionList({
           <h3 id={`${id}-${g}`} className="px-1 pb-1.5 text-xs font-semibold text-muted-foreground">
             {group.heading}
           </h3>
-          <div className="rounded-xl bg-muted/50">
-            {group.items.map((permission, i) => {
-              const key = permissionKey(permission);
-              const switchId = `${id}-${g}-${i}`;
-              const label = permissionLabel(permission);
-              return (
-                <div key={key} className="px-3">
-                  <div className={cn('flex min-h-12 items-center gap-3 py-2', i > 0 && 'border-t border-border/60')}>
-                    <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer text-sm">
-                      <span className="block truncate">{label}</span>
-                      {permission.kind !== undefined && label !== `Kind ${permission.kind}` && (
-                        <span className="block text-xs text-muted-foreground">Kind {permission.kind}</span>
-                      )}
-                    </label>
-                    <Switch
-                      id={switchId}
-                      checked={allowed[key] ?? true}
-                      onCheckedChange={(checked) => onChange(key, checked)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <div className="rounded-xl bg-muted/50">{rows(group.items, g)}</div>
         </section>
       ))}
+      {broad.length > 0 && (
+        // What reaches far beyond what an app usually needs (any website's
+        // API, any app's data): off, and out of the way unless looked for,
+        // or unless it's all there is.
+        <Collapsible defaultOpen={groups.length === 0}>
+          <CollapsibleTrigger className="group inline-flex items-center gap-1 rounded px-1 text-xs font-semibold text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            <ChevronRight className="size-3 transition-transform group-data-[state=open]:rotate-90" aria-hidden />
+            More
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <p className="px-1 pt-1.5 pb-1.5 text-xs text-muted-foreground">Rarely needed: these reach well beyond this site.</p>
+            <div className="rounded-xl bg-muted/50">{rows(broad, 'more')}</div>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
     </div>
   );
 }
@@ -376,22 +462,26 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
       }
     : headline(item, askerName, isConnect);
 
-  const answer = (choice: PromptAnswer['choice'], remember = false) =>
+  const answer = (choice: PromptAnswer['choice'], remember = false, rememberAs?: PromptAnswer['rememberAs']) =>
     onAnswer({
       choice,
       remember,
+      rememberAs,
       preview: choice === 'allow' ? preview : undefined,
       account: isConnect && choice === 'allow' ? chosenAccount : undefined,
       permissions:
         permissions && choice === 'allow'
-          ? permissions.map((p) => ({ ...p, allow: allowed[permissionKey(p)] ?? true }))
+          ? permissions.map((p) => ({ ...p, allow: allowed[permissionKey(p)] ?? !p.broad }))
           : undefined,
     });
   /** On to the permissions, their switches set from what the chosen account remembers: on, unless it said no before. */
   const showPermissions = () => {
     if (!permissions) return;
     const next: Record<string, boolean> = {};
-    for (const p of permissions) next[permissionKey(p)] = item.rememberedFor?.(chosenAccount, p) !== 'deny';
+    for (const p of permissions) {
+      const remembered = item.rememberedFor?.(chosenAccount, p);
+      next[permissionKey(p)] = p.broad ? remembered === 'allow' : remembered !== 'deny';
+    }
     setAllowed(next);
     setStep('permissions');
   };
@@ -433,6 +523,8 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pt-4">
             {item.question === 'signEvent' &&
               (draft ? <EmbeddedEvent event={draft} pubkey={item.account} /> : <UnreadableEvent kind={item.kind ?? null} />)}
+
+            {item.replacement && <ReplacementWarning judgement={item.replacement} />}
 
             {eventJson && (
               <Collapsible>
@@ -513,6 +605,42 @@ export function SignerPrompt({ item, onAnswer }: { item: SignerPromptItem; onAns
                 <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={() => answer('block')}>
                   Block this site
                 </Button>
+              )}
+            </>
+          ) : item.replacement?.severity === 'nuke' ? (
+            // Keeping what's there is the easy answer, and nothing about this
+            // is remembered: the next one is asked about too.
+            <>
+              <Button onClick={() => answer('deny')}>Don’t replace</Button>
+              <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={() => answer('allow')}>
+                Replace anyway
+              </Button>
+            </>
+          ) : item.scope ? (
+            <>
+              <Button onClick={() => answer('allow')}>Allow</Button>
+              {item.scope.longLivedUntil === undefined && (
+                <Button variant="secondary" onClick={() => answer('allow', true, 'scope')}>
+                  {`Always allow for ${item.scope.describe.target}`}
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => answer('deny')}>
+                Don’t allow
+              </Button>
+              {item.scope.longLivedUntil === undefined && (
+                // Allowing the whole kind is for the rare app that really
+                // needs it, so it's there only for whoever looks.
+                <Collapsible className="text-center">
+                  <CollapsibleTrigger className="group inline-flex items-center gap-1 rounded text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                    <ChevronRight className="size-3 transition-transform group-data-[state=open]:rotate-90" aria-hidden />
+                    More options
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="pt-2">
+                    <Button variant="outline" className="w-full" onClick={() => answer('allow', true, 'kind')}>
+                      {`Always allow for ${item.scope.describe.everywhere}`}
+                    </Button>
+                  </CollapsibleContent>
+                </Collapsible>
               )}
             </>
           ) : (

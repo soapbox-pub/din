@@ -143,11 +143,19 @@ function installNostr(bridge) {
     const permissions = /** @type {{ permissions?: unknown }} */ (options).permissions;
     if (permissions === undefined || permissions === null) return undefined;
     if (!Array.isArray(permissions)) throw new TypeError('permissions must be an array');
+    // Each entry's own string and number fields, a few short ones: `method`
+    // and `kind`, and what narrows a kind (`origin`, `server`, `action`,
+    // `relay`, `d`) or anything a later Din reads. The rest is left behind.
     return {
       permissions: permissions.slice(0, 100).map((entry) => {
         if (!entry || typeof entry !== 'object') return null;
-        const { method, kind } = /** @type {{ method?: unknown, kind?: unknown }} */ (entry);
-        return { method: typeof method === 'string' ? method : null, kind: typeof kind === 'number' ? kind : null };
+        /** @type {Record<string, string | number>} */
+        const copy = {};
+        for (const name of Object.keys(entry).slice(0, 12)) {
+          const value = /** @type {Record<string, unknown>} */ (entry)[name];
+          if ((typeof value === 'string' && value.length <= 2000) || typeof value === 'number') copy[name] = value;
+        }
+        return copy;
       }),
     };
   };
@@ -155,7 +163,7 @@ function installNostr(bridge) {
   const nostr = Object.freeze({
     getPublicKey: () => call('getPublicKey'),
     ...signerMethods(),
-    /** @param {{ permissions?: { method: string, kind?: number }[] }} [options] */
+    /** @param {{ permissions?: ({ method: string, kind?: number } & Record<string, unknown>)[] }} [options] */
     connect: async (options) => pinned(await call('connect', connectParams(options))),
     /** @param {string} pubkey */
     getSigner: async (pubkey) => pinned(await call('getSigner', { account: key(pubkey) })),

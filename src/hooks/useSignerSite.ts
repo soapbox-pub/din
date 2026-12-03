@@ -19,7 +19,7 @@ export function useSignerSite(url: string) {
     rules: grantRules(grant),
     account: metadata?.display_name?.trim() || metadata?.name?.trim() || 'your account',
     disconnect: () => disconnect(origin),
-    revoke: (method: GuardedMethod, kind?: number) => revoke(origin, method, kind),
+    revoke: (method: GuardedMethod, kind?: number, scope?: string) => revoke(origin, method, kind, scope),
   };
 }
 

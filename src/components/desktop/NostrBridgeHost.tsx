@@ -3,6 +3,7 @@ import type { NostrEvent, NostrSigner } from '@nostrify/nostrify';
 import type { NUser } from '@nostrify/react/login';
 import { KeyRound } from 'lucide-react';
 import { verifyEvent } from 'nostr-tools';
+import { useNostr } from '@nostrify/react';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
@@ -23,7 +24,10 @@ import {
   rememberedDecision,
   requestedPermissions,
   withDecision,
+  withPermissionDecision,
+  withScopeDecision,
   type Decision,
+  type GrantRules,
   type GuardedMethod,
   type RequestedPermission,
   type SignerMethod,
@@ -37,6 +41,12 @@ import { canSignBitcoin } from '@/lib/bitcoinSigners';
 import type { PsbtSummary } from '@/shared/bitcoin';
 import { SignerPrompt, type PromptAnswer, type SignerPromptItem } from '@/components/desktop/SignerPrompt';
 import { CONNECT_APP_APP_ID, connectAppParams } from '@/lib/settingsWindows';
+import { readEventScope, type ScopeReading } from '@/lib/signerScopes';
+import type { ReplacementJudgement } from '@/lib/replaceableGuard';
+import { checkReplacement, rememberReplaceable } from '@/lib/replaceableHistory';
+
+/** What a signing request's tags reach, once read (and not refused). */
+type ScopedReading = Extract<ScopeReading, { type: 'scoped' }>;
 
 /** At most this many questions per site in RATE_WINDOW_MS; more are refused unasked. */
 const RATE_LIMIT = 5;
@@ -158,8 +168,15 @@ async function readPsbt(params: Record<string, unknown>, account: string): Promi
  *   without taking the screen.
  * - Signing (per kind) and encrypting or decrypting (per method) are asked
  *   about, unless the user remembered an answer for that site and that
- *   account. NIP-42 relay AUTH is signed without asking once a site is
- *   connected.
+ *   account. Kinds whose reach their tags decide (NIP-98 HTTP auth, Blossom
+ *   tokens, relay AUTH, app data: src/lib/signerScopes.ts) are asked about
+ *   and remembered per server, relay or `d`, and refused unasked when the
+ *   server or the browser would refuse them anyway; a connected site's
+ *   NIP-98 for its own origin is signed unasked.
+ * - An event that would wipe out most of the replaceable event it replaces
+ *   (a follow list, a profile: src/lib/replaceableGuard.ts) is always asked
+ *   about, whatever was remembered, when the relays (or what this computer
+ *   last saw) say what it replaces in time.
  * - Signing a Bitcoin transaction (signPsbt) is asked about every time, with
  *   where the money goes and the fee, as the PSBT itself says.
  * - Closing the prompt (or dismissing its notification) is a no, never
@@ -178,6 +195,12 @@ export function NostrBridgeHost() {
   const { config } = useAppContext();
 
   const { open } = useWindowActions();
+  const { nostr } = useNostr();
+  // The relays the replaceable-event guard asks; read when a request comes.
+  const nostrRef = useRef(nostr);
+  useEffect(() => {
+    nostrRef.current = nostr;
+  }, [nostr]);
   const [queue, setQueue] = useState<SignerPromptItem[]>([]);
 
   // A nostrconnect:// link opened in a page goes to Settings' Connect an App
@@ -214,7 +237,7 @@ export function NostrBridgeHost() {
    * Bunker answers remembered while their questions were queued. Main keeps
    * the real grants; this only lets the questions behind one be settled by it.
    */
-  const bunkerAnswers = useRef(new Map<string, Pick<SiteGrant, 'methods' | 'kinds'>>());
+  const bunkerAnswers = useRef(new Map<string, GrantRules>());
 
   const updateQueue = useCallback((update: (q: SignerPromptItem[]) => SignerPromptItem[]) => {
     queueRef.current = update(queueRef.current);
@@ -368,6 +391,8 @@ export function NostrBridgeHost() {
           ) {
             throw new Error('The signer returned a different event');
           }
+          // What the replaceable-event guard compares the next version with.
+          void rememberReplaceable(signed);
           return signed;
         }
         case 'nip04.encrypt':
@@ -452,8 +477,8 @@ export function NostrBridgeHost() {
           g?.status === 'connected' ? g : { status: 'connected', name, methods: {}, kinds: {}, createdAt: now, lastUsed: now };
         for (const { allow, ...permission } of switches) {
           const remembered = rememberedDecision(grant, permission);
-          if (allow) grant = withDecision(grant, permission.method, permission.kind, 'allow');
-          else if (remembered === 'allow') grant = withDecision(grant, permission.method, permission.kind, null);
+          if (allow) grant = withPermissionDecision(grant, permission, 'allow');
+          else if (remembered === 'allow') grant = withPermissionDecision(grant, permission, null);
         }
         return grant;
       });
@@ -501,6 +526,61 @@ export function NostrBridgeHost() {
       updateGrant(account, origin, (g) => g ?? { status: 'connected', name, methods: {}, kinds: {}, createdAt: now, lastUsed: now });
     }
 
+    /**
+     * What signing an event involves beyond its kind: what its tags reach
+     * (signerScopes.ts), or why it's refused without asking; and, for a
+     * guarded replaceable event, whether it would wipe out most of the latest
+     * version (replaceableHistory.ts), which never takes more than a moment
+     * and says nothing when the relays don't answer.
+     */
+    async function readSigning(
+      request: NostrBridgeRequest,
+      template: EventTemplate,
+      account: string,
+    ): Promise<{ scoped?: ScopedReading; replacement?: ReplacementJudgement }> {
+      const reading = readEventScope(template, {
+        origin: request.origin,
+        browser: request.source !== 'bunker',
+        now: Math.floor(Date.now() / 1000),
+      });
+      if (reading?.type === 'reject') throw new SignerError(reading.errorName, reading.message);
+      const replacement = await checkReplacement(nostrRef.current, account, template);
+      return { scoped: reading ?? undefined, replacement: replacement ?? undefined };
+    }
+
+    /**
+     * What the grant's answer comes to once the event itself is weighed: a
+     * connected site's NIP-98 for its own origin is allowed unasked, while a
+     * long-lived Blossom token and an event that would wipe out most of what
+     * it replaces are asked about, whatever was remembered. A no stays a no.
+     */
+    function weigh(
+      decision: Decision | 'ask',
+      connected: boolean,
+      scoped: ScopedReading | undefined,
+      replacement: ReplacementJudgement | undefined,
+    ): Decision | 'ask' {
+      if (decision === 'deny') return decision;
+      if (decision === 'ask' && scoped?.sameOrigin && connected) decision = 'allow';
+      if (scoped?.longLivedUntil !== undefined || replacement?.severity === 'nuke') return 'ask';
+      return decision;
+    }
+
+    /** A copy of `rules` with the answer to a signing question remembered: per scope, or for the whole kind. */
+    function rememberAnswer<G extends GrantRules>(
+      rules: G,
+      method: SignerMethod,
+      kind: number | undefined,
+      scoped: ScopedReading | undefined,
+      answer: PromptAnswer,
+      decision: Decision,
+    ): G {
+      if (method === 'signEvent' && scoped && answer.rememberAs !== 'kind') {
+        return scoped.scopes.reduce((g, scope) => withScopeDecision(g, scope.key, decision), rules);
+      }
+      return withDecision(rules, method as GuardedMethod, kind, decision);
+    }
+
     /** Decide on a request as `account`, which the asker holds, asking if need be, and fulfil it. */
     async function decideAndFulfill(
       request: NostrBridgeRequest,
@@ -522,10 +602,16 @@ export function NostrBridgeHost() {
         const claimed = (params.event as { pubkey?: unknown } | undefined)?.pubkey;
         if (claimed !== undefined && claimed !== account) throw invalid('That event is for a different account');
       }
-      const kind = method === 'signEvent' ? parseTemplate(params.event).kind : undefined;
+      const template = method === 'signEvent' ? parseTemplate(params.event) : undefined;
+      const kind = template?.kind;
       const psbt = method === 'signPsbt' ? await readPsbt(params, account) : undefined;
+      const { scoped, replacement } = template ? await readSigning(request, template, account) : {};
+      const current = () => {
+        const g = grantOf(account, origin);
+        return weigh(decide(g, method, kind, scoped?.scopes), g?.status === 'connected', scoped, replacement);
+      };
       let preview: string | undefined;
-      const decision = decide(grantOf(account, origin), method, kind);
+      const decision = current();
       if (decision === 'deny') throw rejected();
       if (decision === 'ask') {
         if (suppressed.current.has(tabKey)) throw rejected();
@@ -535,16 +621,18 @@ export function NostrBridgeHost() {
           question: method,
           kind,
           psbt,
+          scope: scoped,
+          replacement,
           name,
           account,
           signer: signerUser.signer,
-          recheck: () => decide(grantOf(account, origin), method, kind),
+          recheck: current,
         });
         // Disconnected, or signed out of Din, while the question waited.
         if (!userOf(account) || grantOf(account, origin)?.status !== 'connected') throw notHeld();
         if (answer.remember && (answer.choice === 'allow' || answer.choice === 'deny')) {
           const remembered: Decision = answer.choice;
-          updateGrant(account, origin, (g) => (g ? withDecision(g, method as GuardedMethod, kind, remembered) : g));
+          updateGrant(account, origin, (g) => (g ? rememberAnswer(g, method, kind, scoped, answer, remembered) : g));
         }
         if (answer.choice !== 'allow') {
           if (answer.choice === 'dismiss' && (request.source === 'tab' || request.source === 'worker')) suppressed.current.add(tabKey);
@@ -607,7 +695,7 @@ export function NostrBridgeHost() {
     async function handleBunker(
       request: NostrBridgeRequest,
       method: SignerMethod,
-    ): Promise<{ result: unknown; remember?: RememberedDecision }> {
+    ): Promise<{ result: unknown; remember?: RememberedDecision[] }> {
       const client = request.client;
       const account = request.account;
       if (!client || !account) throw new Error('Invalid request');
@@ -615,24 +703,28 @@ export function NostrBridgeHost() {
       const signerUser = latest.current.users.find((u) => u.pubkey === account);
       if (!signerUser) throw new Error("Din isn't signed in to the account this app is connected to");
 
-      const kind = method === 'signEvent' ? parseTemplate(params.event).kind : undefined;
+      const template = method === 'signEvent' ? parseTemplate(params.event) : undefined;
+      const kind = template?.kind;
       const psbt = method === 'signPsbt' ? await readPsbt(params, account) : undefined;
       if (method === 'signEvent') {
         const claimed = (params.event as { pubkey?: unknown } | undefined)?.pubkey;
         if (claimed !== undefined && claimed !== account) throw new Error('That event is for a different account');
       }
+      const { scoped, replacement } = template ? await readSigning(request, template, account) : {};
 
-      const current = () => {
+      const rules = () => {
         const answered = bunkerAnswers.current.get(request.origin);
         return {
           status: 'connected' as const,
           methods: { ...client.grants.methods, ...answered?.methods },
           kinds: { ...client.grants.kinds, ...answered?.kinds },
+          scopes: { ...client.grants.scopes, ...answered?.scopes },
         };
       };
-      const decision = decide(current(), method, kind);
+      const current = () => weigh(decide(rules(), method, kind, scoped?.scopes), true, scoped, replacement);
+      const decision = current();
       if (decision === 'deny') throw new Error(REJECTED);
-      let remember: RememberedDecision | undefined;
+      let remember: RememberedDecision[] | undefined;
       let preview: string | undefined;
       if (decision === 'ask') {
         if (rateLimited(request.origin)) throw new Error('Too many requests; try again in a moment');
@@ -641,20 +733,26 @@ export function NostrBridgeHost() {
           question: method,
           kind,
           psbt,
+          scope: scoped,
+          replacement,
           name: client.name || 'An app',
           account,
           signer: signerUser.signer,
-          recheck: () => decide(current(), method, kind),
+          recheck: current,
         });
         if (answer.remember && (answer.choice === 'allow' || answer.choice === 'deny')) {
-          remember = { method, kind, decision: answer.choice };
+          const choice = answer.choice;
+          remember =
+            method === 'signEvent' && scoped && answer.rememberAs !== 'kind'
+              ? scoped.scopes.map((scope) => ({ method, kind, scope: scope.key, decision: choice }))
+              : [{ method, kind, decision: choice }];
           bunkerAnswers.current.set(
             request.origin,
-            withDecision(bunkerAnswers.current.get(request.origin) ?? { methods: {}, kinds: {} }, method as GuardedMethod, kind, answer.choice),
+            rememberAnswer(bunkerAnswers.current.get(request.origin) ?? { methods: {}, kinds: {} }, method, kind, scoped, answer, choice),
           );
         }
         if (answer.choice !== 'allow') {
-          const error = new Error(REJECTED) as Error & { remember?: RememberedDecision };
+          const error = new Error(REJECTED) as Error & { remember?: RememberedDecision[] };
           error.remember = remember;
           throw error;
         }
@@ -680,7 +778,7 @@ export function NostrBridgeHost() {
       } catch (error) {
         response.error = error instanceof Error ? error.message : String(error);
         if (error instanceof SignerError) response.errorName = error.errorName;
-        const remember = (error as { remember?: RememberedDecision }).remember;
+        const remember = (error as { remember?: RememberedDecision[] }).remember;
         if (remember) response.remember = remember;
       }
       bridge.respond(response);

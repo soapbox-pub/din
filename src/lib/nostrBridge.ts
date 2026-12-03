@@ -26,7 +26,7 @@ export interface BunkerClientInfo {
   name?: string;
   url?: string;
   image?: string;
-  grants: Pick<SiteGrant, 'methods' | 'kinds'>;
+  grants: Pick<SiteGrant, 'methods' | 'kinds' | 'scopes'>;
 }
 
 /** A NIP-07 call relayed from a guest or a bunker client. */
@@ -71,6 +71,8 @@ export type SignerErrorName = 'NotAllowedError' | 'NotFoundError' | 'TypeError';
 export interface RememberedDecision {
   method: string;
   kind?: number;
+  /** A scope's decision instead of the kind's (src/lib/signerScopes.ts). */
+  scope?: string;
   decision: 'allow' | 'deny';
 }
 
@@ -89,8 +91,8 @@ export interface NostrBridgeResponse {
    * no. TypeError: the call itself was malformed.
    */
   errorName?: SignerErrorName;
-  /** Bunker clients only. */
-  remember?: RememberedDecision;
+  /** Bunker clients only: one decision for each scope it covers, or for the kind or method. */
+  remember?: RememberedDecision[];
 }
 
 export interface NostrHostBridge {

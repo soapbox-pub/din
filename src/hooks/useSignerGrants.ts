@@ -6,6 +6,7 @@ import {
   SIGNER_GRANTS_KEY,
   SignerGrantsSchema,
   withDecision,
+  withScopeDecision,
   type GuardedMethod,
   type SignerGrants,
 } from '@/lib/signerPermissions';
@@ -35,13 +36,16 @@ export function useSignerGrants(account?: NUser) {
     [setGrants],
   );
 
-  /** Take back one remembered decision. Settings can only take away. */
+  /** Take back one remembered decision (a scope's, with `scope`). Settings can only take away. */
   const revoke = useCallback(
-    (origin: string, method: GuardedMethod, kind?: number) => {
+    (origin: string, method: GuardedMethod, kind?: number, scope?: string) => {
       setGrants((prev) => {
         const grant = prev[origin];
         if (!grant) return prev;
-        return { ...prev, [origin]: withDecision(grant, method, kind, null) };
+        return {
+          ...prev,
+          [origin]: scope ? withScopeDecision(grant, scope, null) : withDecision(grant, method, kind, null),
+        };
       });
     },
     [setGrants],
