@@ -40,6 +40,16 @@ const KEYWORD =
 const LEAD_IN =
   /(?:codes?|otp|passcode|pass code|pin|password|token|código|codigo|kode|kod|codice|код|验证码|驗證碼|認証番号|인증번호)(?:\s+(?:for|to|from)(?:\s+[\w.'’-]+){1,3})?\W{0,3}(?:(?:is|was|are|es|est|ist|é|è)\W{0,3})?(?:[:#=]\s*)?$/i;
 
+/**
+ * A sentence about the code that ends in a colon right before it: "Please
+ * enter this verification code on Gemini if prompted: 482913".
+ */
+const LEAD_IN_SENTENCE =
+  /(?:codes?|otp|passcode|pass code|pin|token|código|codigo|kode|kod|codice|код)\b[^.!?\n:]{0,40}:\s*$/i;
+
+/** Markup in a message's plain text, which some senders leave in it ("<h2><b>482913</b></h2>"). */
+const TAG = /<\/?[a-z][a-z0-9]*(?:\s[^<>]{0,200})?\/?>/gi;
+
 /** Right after one: "123456 is your code". */
 const LEAD_OUT = /^\s*(?:is|was|est|es|ist|é|è)\s+(?:your|the|tu|su|votre|ihr|seu|il)\b/i;
 
@@ -65,17 +75,17 @@ export function mentionsCode(text: string): boolean {
  * where the text says "code: …", in a text that talks about codes.
  *
  * `strict` takes only a code the words around it say is one ("your code is
- * 123456", "123456 is your code"), for email, whose footers, order numbers
+ * 123456", "123456 is your code", "enter this code on the site: 123456"), for email, whose footers, order numbers
  * and addresses are full of digits a text hasn't room for.
  */
 export function extractCode(body: string, { strict: onlyMarked = false, max = 1000 }: { strict?: boolean; max?: number } = {}): string | null {
-  const text = body.slice(0, max);
+  const text = body.slice(0, max).replace(TAG, ' ');
   if (!KEYWORD.test(text)) return null;
   const candidates: Candidate[] = [];
   const add = (code: string, start: number, end: number, strict: boolean) => {
     const before = text.slice(Math.max(0, start - 40), start);
     const after = text.slice(end, end + 40);
-    const marked = LEAD_IN.test(before) || LEAD_OUT.test(after);
+    const marked = LEAD_IN.test(before) || LEAD_OUT.test(after) || LEAD_IN_SENTENCE.test(text.slice(Math.max(0, start - 80), start));
     if ((onlyMarked || strict) && !marked) return;
     if (!marked && NOT_A_CODE_BEFORE.test(before)) return;
     candidates.push({ code, start, end, marked });
