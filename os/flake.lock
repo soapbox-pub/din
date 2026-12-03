@@ -50,11 +50,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1794090951,
-        "narHash": "sha256-WQLsFwo6lV8jlZJrOx3G00vIyRU0j8rACJgxXkiToBI=",
+        "lastModified": 1796258682,
+        "narHash": "sha256-Vk3Dm1tGjc7X64Mg/riQrudM1Q77h65bz/w0wt0fOSw=",
         "ref": "refs/heads/main",
-        "rev": "2a2b4b6b84e0da941ece0360ab1f2e452170e2de",
-        "revCount": 7,
+        "rev": "3dfd50c87ab4374f6d0b6d4648e0e836cd5e5688",
+        "revCount": 9,
         "type": "git",
         "url": "https://git.shakespeare.diy/npub10qdp2fc9ta6vraczxrcs8prqnv69fru2k6s2dj48gqjcylulmtjsg9arpj/din-drive.git"
       },
@@ -73,18 +73,17 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1795085385,
-        "narHash": "sha256-3YFVBBS+lCP1yqvGBfFBTPfw2HvUs8qiB5HhnUb+ApY=",
-        "ref": "refs/tags/v3.2.0",
-        "rev": "2a19ffadb6320cea4f34c6a240c551219642fcb7",
-        "revCount": 2041,
+        "lastModified": 1796258166,
+        "narHash": "sha256-KJCk/PXKGDzDyiVfXTtT7E1+geRWLDWscKxnl4J28oQ=",
+        "ref": "refs/heads/main",
+        "rev": "ce7ef33b1bfd27680640fd40520e3657842a5881",
+        "revCount": 2047,
         "type": "git",
-        "url": "https://relay.ngit.dev/npub15qydau2hjma6ngxkl2cyar74wzyjshvl65za5k5rl69264ar2exs5cyejr/ngit.git"
+        "url": "https://git.shakespeare.diy/npub10qdp2fc9ta6vraczxrcs8prqnv69fru2k6s2dj48gqjcylulmtjsg9arpj/ngit.git"
       },
       "original": {
-        "ref": "refs/tags/v3.2.0",
         "type": "git",
-        "url": "https://relay.ngit.dev/npub15qydau2hjma6ngxkl2cyar74wzyjshvl65za5k5rl69264ar2exs5cyejr/ngit.git"
+        "url": "https://git.shakespeare.diy/npub10qdp2fc9ta6vraczxrcs8prqnv69fru2k6s2dj48gqjcylulmtjsg9arpj/ngit.git"
       }
     },
     "nixpkgs": {
@@ -126,11 +125,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795470020,
-        "narHash": "sha256-bppgY9aauEHG6sez46QnEkde8s6TtCT2rjyIrUZ0rWE=",
+        "lastModified": 1796254312,
+        "narHash": "sha256-cc46gTHytM+kMkAnvXno7LeKj6Qm+97bewnkzgY3gJc=",
         "ref": "refs/heads/main",
-        "rev": "a535e8853b27909545d542cfa6c066ec2e2196c6",
-        "revCount": 7,
+        "rev": "37056882497d7c8f4321238520c9d4a7bffd8d50",
+        "revCount": 8,
         "type": "git",
         "url": "https://git.shakespeare.diy/npub1q3sle0kvfsehgsuexttt3ugjd8xdklxfwwkh559wxckmzddywnws6cd26p/nostrd.git"
       },

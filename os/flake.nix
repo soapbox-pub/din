@@ -27,11 +27,15 @@
     };
 
     # ngit and git-remote-nostr, for git's nostr:// remotes: Din's own source
-    # is one, which system updates fetch (os/din-update.sh). Its repository is
-    # nostr://npub15qydau2hjma6ngxkl2cyar74wzyjshvl65za5k5rl69264ar2exs5cyejr/relay.ngit.dev/ngit;
-    # pinned to a release tag, so bump the ref to update it.
+    # is one, which system updates fetch (os/din-update.sh). For now this is
+    # Team Soapbox's fork,
+    # nostr://npub10qdp2fc9ta6vraczxrcs8prqnv69fru2k6s2dj48gqjcylulmtjsg9arpj/relay.ngit.dev/ngit,
+    # whose main is upstream's
+    # (nostr://npub15qydau2hjma6ngxkl2cyar74wzyjshvl65za5k5rl69264ar2exs5cyejr/relay.ngit.dev/ngit)
+    # plus its client for revised NIP-5F, which nostrd speaks and ngit 3.2.0
+    # doesn't. Go back to upstream once it merges that.
     ngit = {
-      url = "git+https://relay.ngit.dev/npub15qydau2hjma6ngxkl2cyar74wzyjshvl65za5k5rl69264ar2exs5cyejr/ngit.git?ref=refs/tags/v3.2.0";
+      url = "git+https://git.shakespeare.diy/npub10qdp2fc9ta6vraczxrcs8prqnv69fru2k6s2dj48gqjcylulmtjsg9arpj/ngit.git";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -58,11 +62,10 @@
       # version.
       electron = { _module.args.electron = pkgs.electron_43; };
 
-      # ngit signs through nostrd (since v3.2.0, its NIP-5F socket support):
-      # for any account nostrd holds, ngit asks it for signatures over
-      # ~/.local/share/nostr/signer.sock instead of reading a key or opening
-      # a bunker connection of its own, and with no account selected it signs
-      # as nostrd's active one, the account signed in to Din.
+      # ngit signs through nostrd (NIP-5F): `ngit account login --socket`
+      # logs it in to an account the user picks in Din's prompt, and it asks
+      # nostrd for signatures over ~/.local/share/nostr/signer.sock instead of
+      # reading a key or opening a bunker connection of its own.
       # `git config --global nostr.signer-socket false` turns it off.
       ngitPackage = ngit.packages.${system}.default;
 
