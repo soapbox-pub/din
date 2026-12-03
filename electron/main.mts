@@ -11,7 +11,10 @@
 // This file runs as TypeScript directly via Node's native type stripping
 // (Electron 43 embeds Node 24) - no build step, so only erasable TS syntax.
 
-// First: it records every IPC handler as it's registered, for apps' bridge
+// First: post-quantum key exchange for every TLS connection main makes,
+// before any module can open one.
+import './pq-tls.mts';
+// Then: it records every IPC handler as it's registered, for apps' bridge
 // ports (electron/din-apps.mts).
 import './ipc-registry.mts';
 import { ptyRoutes } from './pty-routes.mts';

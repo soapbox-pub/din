@@ -29,6 +29,7 @@
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
+import './pq-tls.mts';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { CosmeticFilter, FiltersEngine, evaluatePreprocessor } from '@ghostery/adblocker';
