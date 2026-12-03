@@ -46,7 +46,8 @@
  *   - Ctrl+D                  -> { action: 'bookmark-page', wcId }
  *   - Ctrl+Shift+B / Ctrl+Shift+O
  *                             -> { action: 'bookmarks-bar' | 'bookmarks', wcId }
- *   - Ctrl+= / Ctrl+- / Ctrl+0 -> { action: 'zoom-in' | 'zoom-out' | 'zoom-reset', wcId }
+ *   - Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel in a browser tab
+ *                             -> { action: 'zoom-in' | 'zoom-out' | 'zoom-reset', wcId }
  *   - F11 in a browser tab    -> { action: 'fullscreen', wcId }
  *
  * Tab-scoped shortcuts carry the guest's WebContents id so only the browser

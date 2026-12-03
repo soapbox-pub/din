@@ -7922,6 +7922,14 @@ app.on('web-contents-created', (_event, contents) => {
       sendToShell('shortcut', { ...shortcut, wcId: contents.id });
     });
 
+    // Ctrl+wheel the page didn't take for itself (a map's zoom does):
+    // Chromium asks to zoom and leaves it to us. The tab zooms, as Ctrl+=
+    // and Ctrl+- zoom it.
+    contents.on('zoom-changed', (_event, direction) => {
+      const shortcut: ShellShortcut = { action: direction === 'in' ? 'zoom-in' : 'zoom-out' };
+      sendToShell('shortcut', { ...shortcut, wcId: contents.id });
+    });
+
     // Stream find-in-page match results to the shell's find bar.
     contents.on('found-in-page', (_event, result) => {
       sendToShell('browser:findResult', {
