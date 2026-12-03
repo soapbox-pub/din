@@ -3,7 +3,7 @@ import { KeyRound } from 'lucide-react';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { getKindLabel } from '@/lib/kindLabels';
 import { closeNotification, notify } from '@/lib/notificationCenter';
-import { getProgramSignerBridge, type ProgramSignerRequest } from '@/lib/programSigner';
+import { getProgramSignerBridge, PROGRAM_LOGIN, type ProgramSignerRequest } from '@/lib/programSigner';
 import {
   forgetProgramSignerRequest,
   PROGRAM_SIGNER_APP_ID,
@@ -14,15 +14,16 @@ import { headline } from './programSignerText';
 /** A line for its notification. */
 function summary(request: ProgramSignerRequest): string {
   const from = request.via ? ` · from ${request.via}` : '';
+  if (request.method === PROGRAM_LOGIN) return `Choose an account to give it${from}`;
   if (request.method === 'sign_event') return `${request.kind !== null ? getKindLabel(request.kind) : 'An event'}${from}`;
   return `${request.command}${from}`.slice(0, 200);
 }
 
 /**
  * What the notification may allow without the window: what "Allow" there
- * would do is all in its title and body. Spending, and changing the
- * accounts or their password, are only answered in the window, which shows
- * the amount or the account.
+ * would do is all in its title and body. Logging in, spending, and changing
+ * the accounts or their password, are only answered in the window, which
+ * shows the accounts to choose from, the amount or the account.
  */
 function allowFromNotification(request: ProgramSignerRequest): boolean {
   return request.canProcess;

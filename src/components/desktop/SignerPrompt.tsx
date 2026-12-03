@@ -231,7 +231,7 @@ export function Person({ label, pubkey }: { label: string; pubkey: unknown }) {
 }
 
 /** One account the user could give a site, in the connect question's list. */
-function AccountChoice({ pubkey, held, chosen, onChoose }: { pubkey: string; held: boolean; chosen: boolean; onChoose: () => void }) {
+export function AccountChoice({ pubkey, held, chosen, onChoose }: { pubkey: string; held: boolean; chosen: boolean; onChoose: () => void }) {
   const author = useAuthor(pubkey);
   const metadata = author.data?.metadata;
   const name = metadata?.display_name?.trim() || metadata?.name?.trim() || shortNpub(pubkey);
@@ -267,7 +267,7 @@ const SERVICE_KINDS: readonly number[] = [HTTP_AUTH_KIND, BLOSSOM_AUTH_KIND, REL
  * What a connecting site asks to be allowed without asking, as Android's and
  * iOS's permission screens list them: grouped, each with a switch.
  */
-function PermissionList({
+export function PermissionList({
   permissions,
   allowed,
   onChange,

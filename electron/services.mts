@@ -53,6 +53,15 @@ function servicesHost(): Electron.UtilityProcess {
 app.on('will-quit', () => host?.kill());
 
 /**
+ * The host's pid while it runs: the parent of every command the system
+ * worker runs for Din (electron/nostrd-approval.mts tells Din's own
+ * `din-drive init` by it).
+ */
+export function servicesHostPid(): number | null {
+  return host?.pid ?? null;
+}
+
+/**
  * Start `name` in the services host. `onMessage` gets what it posts;
  * `onExit` is called once, if the host dies under it or the service
  * couldn't start.

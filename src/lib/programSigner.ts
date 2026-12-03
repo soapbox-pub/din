@@ -7,6 +7,12 @@
  * Absent in a plain browser.
  */
 
+/** A permission as NIP-55 and nostrd have it: `{ type: 'sign_event', kind: 1 }`, `{ type: 'nip44_decrypt' }`. */
+export interface ProgramPermission {
+  type: string;
+  kind?: number;
+}
+
 export interface ProgramSignerRequest {
   requestId: number;
   /** The program, by name: "ngit", "nak", "sync.py". */
@@ -17,15 +23,23 @@ export interface ProgramSignerRequest {
   via: string | null;
   /** Its command line. */
   command: string;
-  /** The name the program gave itself, if any. */
+  /** The name the program gave itself, if any: unverified. */
   client: string | null;
-  /** nostrd's method: sign_event, nip44_decrypt, sign_psbt, set_active… */
+  /** The web page it gave for itself (https only): unverified. */
+  url: string | null;
+  /** Its picture (https only): unverified. */
+  image: string | null;
+  /** nostrd's method: get_public_key (a login), sign_event, nip44_decrypt, sign_psbt, set_active… */
   method: string;
   params: unknown[];
-  /** The account it would use (hex). */
+  /** The account it would use (hex); null for a login. */
   account: string | null;
   /** sign_event's kind. */
   kind: number | null;
+  /** A login's: what it would like to do without asking, of what Din grants ahead of time. */
+  permissions: ProgramPermission[];
+  /** The program another program's login was given to, when this one is using it. */
+  loginOf: string | null;
   /** Whether "Always allow" this kind (or method) is offered. */
   canAlways: boolean;
   /** Whether "Always allow" the program is offered: signing, encrypting and decrypting anything. */
@@ -36,6 +50,15 @@ export interface ProgramSignerRequest {
 
 /** `always` is the request's kind (or method); `program` is everything the program signs, encrypts or decrypts. */
 export type ProgramSignerDecision = 'once' | 'process' | 'conversation' | 'always' | 'program' | 'deny';
+
+/** A login's answer (with `once`): the account the user gave the program, and the permissions they granted. */
+export interface ProgramLoginAnswer {
+  account: string;
+  permissions: ProgramPermission[];
+}
+
+/** nostrd's login method: a program asking for an account. */
+export const PROGRAM_LOGIN = 'get_public_key';
 
 /** In a grant's methods: everything it signs, encrypts or decrypts, of any kind. */
 export const ANY_METHOD = '*';
@@ -63,7 +86,8 @@ export interface ProgramSignerBridge {
   pending(): Promise<ProgramSignerRequest[]>;
   onRequest(callback: (request: ProgramSignerRequest) => void): () => void;
   onCancel(callback: (requestId: number) => void): () => void;
-  answer(requestId: number, decision: ProgramSignerDecision): Promise<void>;
+  /** A login is answered `once` with `login`, or `deny`. */
+  answer(requestId: number, decision: ProgramSignerDecision, login?: ProgramLoginAnswer): Promise<void>;
   grants(): Promise<ProgramGrants>;
   /** Forget a program, or one thing it may do (`kind` for sign_event). */
   revoke(key: string, method?: string | null, kind?: number | null): Promise<boolean>;

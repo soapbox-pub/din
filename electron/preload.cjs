@@ -2536,10 +2536,13 @@ expose('programSigner', {
   /**
    * Answer a request: once, process, conversation, always (its kind or
    * method), program (everything it signs, encrypts or decrypts), or deny.
+   * A login (get_public_key) is answered once, with the account the user
+   * gave the program and the permissions they granted, or deny.
    * @param {number} requestId
    * @param {string} decision
+   * @param {{ account: string, permissions: { type: string, kind?: number }[] }} [login]
    */
-  answer: (requestId, decision) => ipcRenderer.invoke('programSigner:answer', requestId, decision),
+  answer: (requestId, decision, login) => ipcRenderer.invoke('programSigner:answer', requestId, decision, login ?? null),
 
   /** The programs allowed always ({ available, programs }). */
   grants: () => ipcRenderer.invoke('programSigner:grants'),

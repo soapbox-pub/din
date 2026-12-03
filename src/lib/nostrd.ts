@@ -113,7 +113,10 @@ export class NostrdSigner implements NostrSigner {
   }
 
   signEvent(event: Omit<NostrEvent, 'id' | 'pubkey' | 'sig'>): Promise<NostrEvent> {
-    return nostrdCall<NostrEvent>('sign_event', [event, this.pubkey]);
+    // Exactly these four (NIP-5F): a template that also has pubkey, id or
+    // sig, or anything else a page put on it, is refused.
+    const { kind, content, tags, created_at } = event;
+    return nostrdCall<NostrEvent>('sign_event', [{ kind, content, tags, created_at }, this.pubkey]);
   }
 
   readonly nip04 = {

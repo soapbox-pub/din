@@ -5,7 +5,8 @@
 // line, on $XDG_RUNTIME_DIR/din-drive.sock; this asks it for its state and
 // to manage the trash. Setting it up runs `din-drive init`, which finds the
 // account's drive or creates one (signing through nostrd), then starts the
-// service.
+// service. din-drive logs in to nostrd (NIP-5F's get_public_key); Din, its
+// approver, answers its logins with the account Din set the drive up for.
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -14,6 +15,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { ipcMain } from 'electron';
+import { expectDriveSetup } from './nostrd-approval.mts';
 import { CommandError, runCommand } from './system.mts';
 
 const SOCKET = path.join(process.env.XDG_RUNTIME_DIR ?? '/tmp', 'din-drive.sock');
@@ -112,11 +114,16 @@ function commandMessage(error: unknown): string {
 
 /** Find or create the account's drive, then mount it; resolves once it answers. */
 async function setUp(): Promise<DriveStatus> {
+  // Its login gets the account Din is signed in to, unasked, and the mount's
+  // logins after get the same one (electron/nostrd-approval.mts).
+  const done = expectDriveSetup();
   try {
     await runCommand('din-drive', ['init'], { timeout: 60_000 });
     await runCommand('systemctl', ['--user', 'restart', 'din-drive.service'], { timeout: 15_000 });
   } catch (error) {
     throw new Error(commandMessage(error), { cause: error });
+  } finally {
+    done();
   }
   for (let i = 0; i < 60; i++) {
     try {

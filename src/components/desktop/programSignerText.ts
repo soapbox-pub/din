@@ -7,6 +7,11 @@ import { formatBtc } from '@/shared/bitcoinAmounts';
 export function headline(request: ProgramSignerRequest, psbt: PsbtSummary | null): { title: string; detail?: string } {
   const who = `“${request.program}”`;
   switch (request.method) {
+    case 'get_public_key':
+      return {
+        title: `${who} wants to sign in with your account`,
+        detail: 'It will see the account you choose, and has to ask before signing as it, except for what you allow below.',
+      };
     case 'sign_event':
       return { title: `${who} wants to sign as you`, detail: request.kind !== null ? getKindLabel(request.kind) : undefined };
     case 'nip04_encrypt':

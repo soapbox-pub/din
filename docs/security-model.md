@@ -116,23 +116,34 @@ DinOS the account keys are in nostrd, running as its own user
 (`services.nostrd`, `os/configuration.nix`), so nothing the user runs can
 read them. With `approverUnit = "din-shell.service"`, a program of the
 user's that isn't Din (ngit in the Terminal, a script the Assistant runs) has
-to be allowed before nostrd signs, encrypts or decrypts for it, or changes
-the accounts. nostrd sends each request to its approver, the one direct
-child of din-shell's compositor (Din's main process, which nothing else the
-user runs can become, the same check sudo's approvals make), which decides
-(`electron/nostrd-approval.mts`) and asks the user from a notification
-(`ProgramSignerHost`), which opens a window showing what would be signed.
+to be allowed before nostrd logs it in to an account, signs, encrypts or
+decrypts for it, or changes the accounts. nostrd sends each request to its
+approver, the one direct child of din-shell's compositor (Din's main
+process, which nothing else the user runs can become, the same check sudo's
+approvals make), which decides (`electron/nostrd-approval.mts`) and asks the
+user from a notification (`ProgramSignerHost`), which opens a window showing
+what would be signed. A program logs in as revised NIP-5F has it
+(`get_public_key`): the window lets the user pick which of their accounts to
+give it and which of the permissions it asked for to grant, and nostrd
+refuses, unasked, any request naming an account it isn't logged in to. The
+name, web page and picture a program gives for itself are shown as its own
+words; what Din goes by is what it reads.
 It knows who's asking: nostrd gives it the caller's pid (from the socket's
 peer credentials) and start time, and it reads the program from `/proc`, so
 a program can be allowed always, for one kind of event or for everything it
-signs, encrypts and decrypts (never spending or changing the accounts,
-which are asked every time). What's allowed always is kept in nostrd, where only
-the approver can read or write it; Settings → Connected apps lists it, and
-`din nostr programs` and `program-forget` do the same. Din's own helpers,
-and Din Drive's mount doing what a drive does, aren't asked. With no Din
-running (a text console, SSH), every such request is declined. It doesn't
-stop a program of the user's that starts one that's allowed and traces it,
-which is why the prompt shows the whole command.
+signs, encrypts and decrypts (never logging in, spending or changing the
+accounts, which are asked every time). What a login was granted holds only
+while the program it was given to uses it (nostrd names each login with a
+`client_id`, and Din ties it to the program): another program with its
+secret is asked, and told whose login it's using. What's allowed always, and
+those ties, are kept in nostrd, where only the approver can read or write
+them; Settings → Connected apps lists what's allowed always, and `din nostr
+programs` and `program-forget` do the same. Din's own helpers, and Din
+Drive's mount doing what a drive does, aren't asked: Din Drive is logged in
+to the account Din set its drive up for. With no Din running (a text
+console, SSH), every such request is declined. It doesn't stop a program of
+the user's that starts one that's allowed and traces it, which is why the
+prompt shows the whole command.
 
 ### How a port is made
 

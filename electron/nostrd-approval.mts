@@ -3,23 +3,39 @@
 // On DinOS nostrd runs with an approver (services.nostrd.approverUnit,
 // os/configuration.nix): a program of the user's that isn't Din - ngit in
 // the Terminal, a script the Assistant runs, nak - has to be allowed before
-// nostrd signs, encrypts or decrypts for it, or changes the accounts. nostrd
-// trusts only Din's main process to answer (the one child of din-shell's
-// compositor, which nothing else the user runs can become), sends it each
-// request (approval_request) over the connection electron/nostrd.mts keeps,
-// and waits for `approve`.
+// nostrd logs it in to an account, signs, encrypts or decrypts for it, or
+// changes the accounts. nostrd trusts only Din's main process to answer (the
+// one child of din-shell's compositor, which nothing else the user runs can
+// become), sends it each request (approval_request) over the connection
+// electron/nostrd.mts keeps, and waits for `approve`.
+//
+// Programs log in as revised NIP-5F has it: `get_public_key [permissions?]`,
+// which nostrd sends here with no account, the permissions the program would
+// like (NIP-55's {type, kind?}) as its params. The user picks one of their
+// accounts and which of those permissions to grant, in the prompt, and the
+// answer names both: `approve [id, "allow", account, permissions]`. nostrd
+// then sends every request of that login with `granted`, what was granted,
+// and `client_id`, its stable name for the program's login (one per secret).
+// Requests always name their account; a program not logged in to it is
+// refused by nostrd without asking here.
 //
 // nostrd only enforces; this decides. It reads who's asking from /proc, which
 // it can as the same user, after checking the process is the one that
 // connected (its start time, which nostrd read through a pidfd):
 //
 // - Din Drive, the system's din-drive run by the user's systemd (its mount)
-//   or by Din itself (`din-drive init`, electron/drive.mts), is let through
-//   for what a drive does: signing its own kinds and NIP-44 to the account
-//   itself. Anything running as the user can read ~/Drive anyway, so letting
-//   something that passes for it do that gives little. Nothing else Din
-//   starts is let through for being Din's: the Assistant's OpenCode server
-//   is one of them.
+//   or by Din itself (`din-drive init`, electron/drive.mts, run by the
+//   services host), is logged in without asking to the account Din set its
+//   drive up for, and let through for what a drive does: signing its own
+//   kinds and NIP-44 to the account itself. Anything running as the user can
+//   read ~/Drive anyway, so letting something that passes for it do that
+//   gives little. Nothing else Din starts is let through for being Din's: the
+//   Assistant's OpenCode server is one of them.
+// - What a login was granted, while the login (client_id) is still used by
+//   the program it was given to: the spec's SHOULD, that a secret be tied to
+//   its program. A login is bound to its program's "always" key (below), or
+//   to its process when the program has none; another program using it is
+//   asked, and the prompt says whose login it is.
 // - What the user allowed "until it quits" (a process, by pid and start
 //   time), "for this conversation" (an Assistant conversation, while its
 //   OpenCode server runs, as sudo's grants are), or "always" (a program and
@@ -27,12 +43,13 @@
 //   and decrypting per method, or all of that at once, ANY: "Always allow
 //   ngit").
 // - Everything else is asked, from a notification that opens the desktop's
-//   prompt (ProgramSignerHost). Spending bitcoin and changing the accounts
-//   are asked every time.
+//   prompt (ProgramSignerHost). Logging in, spending bitcoin and changing the
+//   accounts are asked every time.
 //
-// "Always" rules are kept in nostrd (approver_get_state/approver_set_state),
-// which only this process can read or write: anywhere the user's files are,
-// the programs they're about could add a rule for themselves.
+// "Always" rules, logins' bindings and the drive's account are kept in nostrd
+// (approver_get_state/approver_set_state), which only this process can read
+// or write: anywhere the user's files are, the programs they're about could
+// add a rule for themselves.
 //
 // A program is named for an "always" rule by what it runs: one of the
 // system's programs (in /run/current-system/sw/bin) by its name, so the rule
@@ -46,10 +63,18 @@
 // syntax only, like the rest of electron/.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { ipcMain } from 'electron';
+import { servicesHostPid } from './services.mts';
 
 type Reply = { result: unknown } | { error: { code: number; message: string } };
+
+/** A permission as NIP-55 and nostrd have it: `{"type":"sign_event","kind":1}`. */
+export interface Permission {
+  type: string;
+  kind?: number;
+}
 
 /** What nostrd sends (its README, "Approval"). */
 interface NostrdApprovalRequest {
@@ -57,10 +82,18 @@ interface NostrdApprovalRequest {
   uid: number;
   pid: number | null;
   pid_start: number | null;
+  /** The hello's hints, in the program's own words: for showing only. */
   client: string | null;
+  url: string | null;
+  image: string | null;
+  /** nostrd's stable name for the program's login. */
+  client_id: string | null;
   method: string;
   params: unknown[];
+  /** The account it would use (hex); null for a login. */
   account: string | null;
+  /** What the login to `account` was granted. */
+  granted: Permission[];
 }
 
 /** What the desktop shows (src/lib/programSigner.ts). */
@@ -74,15 +107,23 @@ export interface ProgramSignerRequest {
   via: string | null;
   /** Its command line. */
   command: string;
-  /** The name the program gave itself, if any (nostrd's hello). */
+  /** The name the program gave itself, if any (nostrd's hello): unverified. */
   client: string | null;
-  /** nostrd's method: sign_event, nip44_decrypt, sign_psbt, set_active... */
+  /** The web page it gave for itself (https only): unverified. */
+  url: string | null;
+  /** Its picture (https only): unverified. */
+  image: string | null;
+  /** nostrd's method: get_public_key, sign_event, nip44_decrypt, sign_psbt, set_active... */
   method: string;
   params: unknown[];
-  /** The account it would use (hex). */
+  /** The account it would use (hex); null for a login. */
   account: string | null;
   /** sign_event's kind. */
   kind: number | null;
+  /** A login's: what it would like to do without asking, of what Din grants ahead. */
+  permissions: Permission[];
+  /** The program another program's login was given to, when this one is using it. */
+  loginOf: string | null;
   /** Whether "Always allow" this kind (or method) is offered. */
   canAlways: boolean;
   /** Whether "Always allow" the program is offered: signing, encrypting and decrypting anything. */
@@ -94,6 +135,12 @@ export interface ProgramSignerRequest {
 }
 
 export type ProgramSignerAnswer = 'once' | 'process' | 'conversation' | 'always' | 'program' | 'deny';
+
+/** A login's answer: the account the user gave the program, and what they granted. */
+export interface ProgramLoginAnswer {
+  account: string;
+  permissions: Permission[];
+}
 
 /** A program allowed always (Settings → Connected apps). */
 export interface ProgramGrant {
@@ -110,9 +157,23 @@ export interface ProgramGrant {
   lastUsed: number;
 }
 
+/** A login, bound to the program it was given to. */
+interface LoginBinding {
+  /** The program's "always" key, or `process:<pid>:<start>` for one without. */
+  program: string;
+  /** What it was called. */
+  name: string;
+  /** Unix ms. */
+  lastUsed: number;
+}
+
 interface State {
   version: 1;
   programs: Record<string, ProgramGrant>;
+  /** Logins by nostrd's client_id. */
+  logins: Record<string, LoginBinding>;
+  /** The account Din set Din Drive up for (hex). */
+  drive: string | null;
 }
 
 interface Client {
@@ -146,6 +207,7 @@ interface Options {
 const SYSTEM_BIN = '/run/current-system/sw/bin';
 const SESSION_ID = /^ses_[A-Za-z0-9]{1,64}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const CLIENT_ID = /^[0-9a-f]{1,128}$/;
 /** Runs a script it's given; the script is the program. */
 const INTERPRETER = /^(node|bun|deno|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|lua[0-9.]*|bash|sh|zsh|dash|fish)$/;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'timeout', 'nohup']);
@@ -154,17 +216,24 @@ const DRIVE_KINDS = new Set([30440, 30441, 30442, 1440, 24242]);
 const SIGNING = new Set(['sign_event', 'nip04_encrypt', 'nip04_decrypt', 'nip44_encrypt', 'nip44_decrypt']);
 /** In a grant's methods: everything in SIGNING, of any kind ("Always allow ngit"). */
 const ANY = '*';
-/** Each one is asked: different money, or a different account, each time. */
-const EVERY_TIME = new Set(['sign_psbt', 'generate_account', 'import_account', 'set_active', 'set_password']);
+const LOGIN = 'get_public_key';
+/** Each one is asked: a login, different money, or a different account, each time. */
+const EVERY_TIME = new Set([LOGIN, 'sign_psbt', 'generate_account', 'import_account', 'set_active', 'set_password']);
+/** A login's permissions read, at most. */
+const MAX_PERMISSIONS = 100;
+/** Logins remembered, at most: the least recently used go first. */
+const MAX_LOGINS = 500;
 const CHECK_GONE_MS = 3000;
 const SAVE_DELAY_MS = 30_000;
 
 let options: Options | null = null;
-let state: State = { version: 1, programs: {} };
+let state: State = { version: 1, programs: {}, logins: {}, drive: null };
 let stateLoaded = false;
 let saveTimer: NodeJS.Timeout | null = null;
 let goneTimer: NodeJS.Timeout | null = null;
 let nextId = 1;
+/** Settings → Drive setting the drive up (`din-drive init`), how many at once. */
+let driveSetups = 0;
 const pending = new Map<number, Pending>();
 /** Processes allowed until they quit: "pid:start". */
 const processGrants = new Set<string>();
@@ -305,31 +374,135 @@ function identify(request: NostrdApprovalRequest): Client | null {
 
 function kindOf(request: NostrdApprovalRequest): number | null {
   if (request.method !== 'sign_event') return null;
-  let event = request.params[0];
-  if (typeof event === 'string') {
-    try {
-      event = JSON.parse(event);
-    } catch {
-      return null;
-    }
-  }
+  const event = request.params[0];
   const kind = typeof event === 'object' && event !== null ? (event as { kind?: unknown }).kind : undefined;
   return typeof kind === 'number' && Number.isInteger(kind) && kind >= 0 && kind <= 65535 ? kind : null;
 }
 
-/** Din Drive: the system's din-drive, run by the user's systemd or by Din. */
+/** Whether a permission is one Din grants ahead of time: signing a kind, or encrypting and decrypting. */
+function grantable(permission: Permission): boolean {
+  if (permission.type === 'sign_event') return permission.kind !== undefined;
+  return SIGNING.has(permission.type);
+}
+
+function permissionKey(permission: Permission): string {
+  return permission.kind !== undefined ? `${permission.type}:${permission.kind}` : permission.type;
+}
+
+/**
+ * Permissions as NIP-55 has them, checked: what Din doesn't grant ahead of
+ * time (signing without a kind, spending, anything unknown) is dropped, as a
+ * site's connect() permissions are, and so are duplicates.
+ */
+function parsePermissions(value: unknown, onlyGrantable: boolean): Permission[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: Permission[] = [];
+  for (const entry of value.slice(0, MAX_PERMISSIONS)) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { type, kind } = entry as { type?: unknown; kind?: unknown };
+    if (typeof type !== 'string') continue;
+    const permission: Permission = { type };
+    if (typeof kind === 'number' && Number.isInteger(kind) && kind >= 0 && kind <= 65535) permission.kind = kind;
+    else if (kind !== undefined && kind !== null) continue;
+    if (type !== 'sign_event') delete permission.kind;
+    if (onlyGrantable && !grantable(permission)) continue;
+    const key = permissionKey(permission);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(permission);
+  }
+  return out;
+}
+
+function covers(permissions: Permission[], method: string, kind: number | null): boolean {
+  if (!SIGNING.has(method)) return false;
+  return permissions.some((p) => p.type === method && (method !== 'sign_event' || (kind !== null && p.kind === kind)));
+}
+
+/** What a login is bound to: its program's "always" key, or, for one without, its process. */
+function bindingOf(client: Client): string {
+  return client.key ?? `process:${client.pid}:${client.start}`;
+}
+
+/** The login's binding, if it's been given to a program. */
+function loginBinding(request: NostrdApprovalRequest): LoginBinding | undefined {
+  return request.client_id ? state.logins[request.client_id] : undefined;
+}
+
+/** Whether the program asking is the one its login was given to. */
+function ownLogin(client: Client, request: NostrdApprovalRequest): boolean {
+  return loginBinding(request)?.program === bindingOf(client);
+}
+
+/** Din Drive: the system's din-drive, run by the user's systemd, or by Din's services host. */
 function isDrive(client: Client): boolean {
   if (client.key !== 'system:din-drive') return false;
   const parent = parentOf(client.pid);
-  return parent === process.pid || (nameOf(parent) === 'systemd' && parentOf(parent) === 1);
+  return isDinsOwn(parent) || (nameOf(parent) === 'systemd' && parentOf(parent) === 1);
+}
+
+/** Whether a process is the one that runs Din's own commands (electron/system.mts's worker). */
+function isDinsOwn(pid: number): boolean {
+  return pid === process.pid || (pid !== 0 && pid === servicesHostPid());
 }
 
 function driveMayDo(request: NostrdApprovalRequest, kind: number | null): boolean {
+  // Its own account's, once Din knows which that is.
+  if (state.drive && request.account !== state.drive) return false;
   if (request.method === 'sign_event') return kind !== null && DRIVE_KINDS.has(kind);
   if (request.method === 'nip44_encrypt' || request.method === 'nip44_decrypt') {
     return typeof request.params[0] === 'string' && request.account !== null && request.params[0] === request.account;
   }
   return false;
+}
+
+/** What a drive's login is granted of what it asks for: its own kinds, and NIP-44. */
+function drivePermissions(requested: Permission[]): Permission[] {
+  return requested.filter((p) =>
+    p.type === 'sign_event' ? p.kind !== undefined && DRIVE_KINDS.has(p.kind) : p.type === 'nip44_encrypt' || p.type === 'nip44_decrypt',
+  );
+}
+
+/** Whether an account has a drive on this computer: din-drive keeps one's state under its pubkey. */
+function hasDriveState(account: string): boolean {
+  const data = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share');
+  try {
+    return fs.statSync(path.join(data, 'din-drive', account)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The account Din Drive's login gets: while Settings → Drive sets it up, the
+ * one Din is signed in to (nostrd's active account); after, the one it was
+ * set up for. A drive set up before Din kept that falls back on the active
+ * account, or the only account with a drive here, as its login got before
+ * NIP-5F had logins. Null to ask the user.
+ */
+async function driveAccount(client: Client): Promise<string | null> {
+  const reply = await options?.call('status', []);
+  if (!reply || 'error' in reply) return null;
+  const status = reply.result as { active?: unknown; accounts?: unknown } | null;
+  const accounts = Array.isArray(status?.accounts) ? status.accounts.filter((a): a is string => typeof a === 'string' && HEX64.test(a)) : [];
+  const active = typeof status?.active === 'string' && accounts.includes(status.active) ? status.active : null;
+  if (driveSetups > 0 && isDinsOwn(parentOf(client.pid))) return active;
+  if (state.drive) return accounts.includes(state.drive) ? state.drive : null;
+  if (active && hasDriveState(active)) return active;
+  const withDrive = accounts.filter(hasDriveState);
+  return withDrive.length === 1 ? withDrive[0] : null;
+}
+
+/** Settings → Drive is about to run `din-drive init` (electron/drive.mts). Call what it returns when it's done. */
+export function expectDriveSetup(): () => void {
+  driveSetups++;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    driveSetups--;
+  };
 }
 
 function ruleCovers(grant: ProgramGrant | undefined, method: string, kind: number | null): boolean {
@@ -349,11 +522,16 @@ function sessionAllowed(client: Client): boolean {
   return granted.pid === client.server.pid && granted.start === client.server.start;
 }
 
-/** What to do without asking: allow, or ask. */
+/** What to do without asking: allow, or ask. Logins are always asked (but Din Drive's, decided apart). */
 function decide(client: Client, request: NostrdApprovalRequest, kind: number | null): 'allow' | 'ask' {
+  if (request.method === LOGIN) return 'ask';
   if (isDrive(client) && driveMayDo(request, kind)) return 'allow';
   if (EVERY_TIME.has(request.method)) return 'ask';
   if (SIGNING.has(request.method)) {
+    if (covers(request.granted, request.method, kind) && ownLogin(client, request)) {
+      touchLogin(request);
+      return 'allow';
+    }
     if (processGrants.has(`${client.pid}:${client.start}`)) return 'allow';
     if (sessionAllowed(client)) return 'allow';
   }
@@ -366,8 +544,44 @@ function decide(client: Client, request: NostrdApprovalRequest, kind: number | n
   return 'ask';
 }
 
-function answerNostrd(id: string, allow: boolean): void {
-  void options?.call('approve', [id, allow ? 'allow' : 'deny']).catch(() => {});
+function touchLogin(request: NostrdApprovalRequest): void {
+  const binding = loginBinding(request);
+  if (!binding) return;
+  binding.lastUsed = Date.now();
+  scheduleSave();
+}
+
+/** Remember that a login was given to this program. */
+function bindLogin(clientId: string | null, client: Client): void {
+  if (!clientId) return;
+  state.logins[clientId] = { program: bindingOf(client), name: client.name, lastUsed: Date.now() };
+  const ids = Object.keys(state.logins);
+  if (ids.length > MAX_LOGINS) {
+    ids
+      .sort((a, b) => state.logins[a].lastUsed - state.logins[b].lastUsed)
+      .slice(0, ids.length - MAX_LOGINS)
+      .forEach((id) => delete state.logins[id]);
+  }
+  void saveState().catch(() => {});
+}
+
+/**
+ * Answer nostrd: `null` is no; anything else is yes, with what follows it
+ * (a login's account and permissions). A yes nostrd refuses (an account it
+ * no longer has) is a no, so the program isn't left waiting.
+ */
+function answerNostrd(id: string, allow: unknown[] | null): void {
+  const call = options?.call;
+  if (!call) return;
+  if (!allow) {
+    void call('approve', [id, 'deny']).catch(() => {});
+    return;
+  }
+  void call('approve', [id, 'allow', ...allow])
+    .then((reply) => {
+      if ('error' in reply) return call('approve', [id, 'deny']);
+    })
+    .catch(() => {});
 }
 
 async function loadState(): Promise<void> {
@@ -387,7 +601,17 @@ async function loadState(): Promise<void> {
         lastUsed: Number(grant.lastUsed) || 0,
       };
     }
-    state = { version: 1, programs };
+    const logins: Record<string, LoginBinding> = {};
+    for (const [id, binding] of Object.entries(typeof value.logins === 'object' && value.logins ? value.logins : {})) {
+      if (!CLIENT_ID.test(id) || !binding || typeof binding.program !== 'string') continue;
+      logins[id] = {
+        program: binding.program,
+        name: typeof binding.name === 'string' ? binding.name : '',
+        lastUsed: Number(binding.lastUsed) || 0,
+      };
+    }
+    const drive = typeof value.drive === 'string' && HEX64.test(value.drive) ? value.drive : null;
+    state = { version: 1, programs, logins, drive };
   }
   stateLoaded = true;
 }
@@ -412,7 +636,8 @@ function grantsChanged(): void {
   options?.sendToShell('programSigner:grants');
 }
 
-function settle(requestId: number, allow: boolean): void {
+/** Answer a request the user was asked about, and take it off their screen. */
+function settle(requestId: number, allow: unknown[] | null): void {
   const entry = pending.get(requestId);
   if (!entry) return;
   pending.delete(requestId);
@@ -431,15 +656,28 @@ function stopCheckingIfIdle(): void {
 /** Settle what a new grant now covers. */
 function recheckPending(): void {
   for (const [requestId, entry] of pending) {
-    if (decide(entry.client, entry.nostrd, entry.request.kind) === 'allow') settle(requestId, true);
+    if (decide(entry.client, entry.nostrd, entry.request.kind) === 'allow') settle(requestId, []);
   }
 }
 
 /** Decline what's waiting on a process that's gone: nobody's there for the answer. */
 function checkGone(): void {
   for (const [requestId, entry] of pending) {
-    if (startOf(entry.client.pid) !== entry.client.start) settle(requestId, false);
+    if (startOf(entry.client.pid) !== entry.client.start) settle(requestId, null);
   }
+}
+
+/** Din Drive logging in: to its drive's account, unasked, when Din knows it. Resolves false to ask the user. */
+async function logInDrive(client: Client, request: NostrdApprovalRequest): Promise<boolean> {
+  const account = await driveAccount(client).catch(() => null);
+  if (!account || startOf(client.pid) !== client.start) return false;
+  if (state.drive !== account) {
+    state.drive = account;
+    void saveState().catch(() => {});
+  }
+  bindLogin(request.client_id, client);
+  answerNostrd(request.id, [account, drivePermissions(parsePermissions(request.params[0], true))]);
+  return true;
 }
 
 /** A request from nostrd (electron/nostrd.mts). */
@@ -447,19 +685,29 @@ export function onApprovalRequest(raw: unknown): void {
   const request = parseRequest(raw);
   if (!request) return;
   if (request.uid !== process.getuid?.()) {
-    answerNostrd(request.id, false);
+    answerNostrd(request.id, null);
     return;
   }
   const client = identify(request);
   if (!client) {
-    answerNostrd(request.id, false);
+    answerNostrd(request.id, null);
     return;
   }
+  if (request.method === LOGIN && isDrive(client)) {
+    void logInDrive(client, request).then((done) => done || ask(client, request));
+    return;
+  }
+  if (decide(client, request, kindOf(request)) === 'allow') {
+    answerNostrd(request.id, []);
+    return;
+  }
+  ask(client, request);
+}
+
+/** Ask the user, from a notification (ProgramSignerHost). */
+function ask(client: Client, request: NostrdApprovalRequest): void {
   const kind = kindOf(request);
-  if (decide(client, request, kind) === 'allow') {
-    answerNostrd(request.id, true);
-    return;
-  }
+  const binding = loginBinding(request);
   const requestId = nextId++;
   const shown: ProgramSignerRequest = {
     requestId,
@@ -468,10 +716,14 @@ export function onApprovalRequest(raw: unknown): void {
     via: client.via,
     command: client.argv.map(quote).join(' '),
     client: request.client,
+    url: request.url,
+    image: request.image,
     method: request.method,
-    params: request.params,
+    params: request.method === LOGIN ? [] : request.params,
     account: request.account,
     kind,
+    permissions: request.method === LOGIN ? parsePermissions(request.params[0], true) : [],
+    loginOf: binding && binding.program !== bindingOf(client) ? binding.name || binding.program : null,
     canAlways: client.key !== null && !EVERY_TIME.has(request.method) && (request.method !== 'sign_event' || kind !== null),
     canAlwaysProgram: client.key !== null && SIGNING.has(request.method),
     canProcess: SIGNING.has(request.method),
@@ -509,6 +761,16 @@ export function onApproverRegistered(): void {
     .catch(() => {});
 }
 
+/** A display hint from the hello, if it's an https URL. */
+function httpsHint(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    return new URL(value).protocol === 'https:' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseRequest(raw: unknown): NostrdApprovalRequest | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
@@ -518,23 +780,44 @@ function parseRequest(raw: unknown): NostrdApprovalRequest | null {
     uid: r.uid,
     pid: typeof r.pid === 'number' ? r.pid : null,
     pid_start: typeof r.pid_start === 'number' ? r.pid_start : null,
-    client: typeof r.client === 'string' ? r.client.slice(0, 64) : null,
+    client: typeof r.client === 'string' && r.client.trim() ? r.client.trim().slice(0, 64) : null,
+    url: httpsHint(r.url),
+    image: httpsHint(r.image),
+    client_id: typeof r.client_id === 'string' && CLIENT_ID.test(r.client_id) ? r.client_id : null,
     method: r.method,
     params: Array.isArray(r.params) ? r.params : [],
     account: typeof r.account === 'string' && HEX64.test(r.account) ? r.account : null,
+    granted: parsePermissions(r.granted, false),
   };
 }
 
-function answer(requestId: unknown, decision: unknown): void {
+/** A login's answer, checked: an account, and only permissions it asked for. */
+function parseLoginAnswer(request: ProgramSignerRequest, value: unknown): ProgramLoginAnswer | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { account, permissions } = value as { account?: unknown; permissions?: unknown };
+  if (typeof account !== 'string' || !HEX64.test(account)) return null;
+  const asked = new Set(request.permissions.map(permissionKey));
+  return { account, permissions: parsePermissions(permissions, true).filter((p) => asked.has(permissionKey(p))) };
+}
+
+function answer(requestId: unknown, decision: unknown, login: unknown): void {
   const entry = typeof requestId === 'number' ? pending.get(requestId) : undefined;
   if (!entry) return;
   const { request, client } = entry;
+  if (decision === 'deny') {
+    settle(requestId as number, null);
+    return;
+  }
+  if (request.method === LOGIN) {
+    const chosen = decision === 'once' ? parseLoginAnswer(request, login) : null;
+    if (!chosen) return;
+    bindLogin(entry.nostrd.client_id, client);
+    settle(requestId as number, [chosen.account, chosen.permissions]);
+    return;
+  }
   switch (decision) {
     case 'once':
-      settle(requestId as number, true);
-      return;
-    case 'deny':
-      settle(requestId as number, false);
+      settle(requestId as number, []);
       return;
     case 'process':
       if (!request.canProcess) return;
@@ -567,7 +850,7 @@ function answer(requestId: unknown, decision: unknown): void {
     default:
       return;
   }
-  settle(requestId as number, true);
+  settle(requestId as number, []);
   recheckPending();
 }
 
@@ -599,9 +882,9 @@ export function registerProgramSigner(opts: Options): void {
     opts.assertShellSender(event);
     return [...pending.values()].map((entry) => entry.request);
   });
-  ipcMain.handle('programSigner:answer', (event, requestId: unknown, decision: unknown) => {
+  ipcMain.handle('programSigner:answer', (event, requestId: unknown, decision: unknown, login: unknown) => {
     opts.assertShellSender(event);
-    answer(requestId, decision);
+    answer(requestId, decision, login);
   });
   ipcMain.handle('programSigner:grants', (event): { available: boolean; programs: Record<string, ProgramGrant> } => {
     opts.assertShellSender(event);
