@@ -17,6 +17,21 @@ export interface WritableWindowStore extends WindowStore {
   set(next: WindowSession): void;
 }
 
+/**
+ * Tell each listener of a change. One that throws is logged and the rest
+ * still hear, React's own subscriptions among them; and whoever made the
+ * change (an action, an event handler) isn't the one to fail for it.
+ */
+export function notifyListeners(listeners: Iterable<() => void>): void {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error('A listener failed:', error);
+    }
+  }
+}
+
 export function createWindowStore(initial: WindowSession): WritableWindowStore {
   let state = initial;
   const listeners = new Set<() => void>();
@@ -31,7 +46,7 @@ export function createWindowStore(initial: WindowSession): WritableWindowStore {
     set(next) {
       if (next === state) return;
       state = next;
-      for (const listener of listeners) listener();
+      notifyListeners(listeners);
     },
   };
 }

@@ -5,6 +5,7 @@ import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions, useWindowStore } from '@/contexts/WindowManagerContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useOpenUrl } from '@/hooks/useOpenUrl';
+import type { WindowActions } from '@/hooks/useWindows';
 import { liveValue } from '@/lib/session/context';
 import { afterFirstPaint, startSessionServices } from '@/lib/session/services';
 
@@ -26,18 +27,30 @@ export function SessionServices() {
   const openUrl = useOpenUrl();
   const queryClient = useQueryClient();
 
-  const [live] = useState(() => ({
-    appContext: liveValue(appContext),
-    apps: liveValue(apps),
-    nostr: liveValue(nostr),
-    openUrl: liveValue(openUrl),
-  }));
+  const [live] = useState(() => {
+    const currentActions = liveValue(actions);
+    return {
+      appContext: liveValue(appContext),
+      apps: liveValue(apps),
+      nostr: liveValue(nostr),
+      openUrl: liveValue(openUrl),
+      actions: currentActions,
+      // The services start once a session and hold the actions throughout:
+      // these call whatever the actions are now, so were they ever to
+      // change, the services would keep running rather than restart (which
+      // ends every `din` launch's window and resets the print queue).
+      sessionActions: new Proxy({} as WindowActions, {
+        get: (_target, name) => currentActions.get()[name as keyof WindowActions],
+      }),
+    };
+  });
   useLayoutEffect(() => {
     live.appContext.set(appContext);
     live.apps.set(apps);
     live.nostr.set(nostr);
     live.openUrl.set(openUrl);
-  }, [live, appContext, apps, nostr, openUrl]);
+    live.actions.set(actions);
+  }, [live, appContext, apps, nostr, openUrl, actions]);
 
   const [painted, setPainted] = useState(false);
   useEffect(() => afterFirstPaint(() => setPainted(true)), []);
@@ -45,14 +58,14 @@ export function SessionServices() {
     if (!painted) return;
     return startSessionServices({
       windows,
-      actions,
+      actions: live.sessionActions,
       appContext: live.appContext,
       apps: live.apps,
       nostr: live.nostr,
       openUrl: (url) => live.openUrl.get()(url),
       queryClient,
     });
-  }, [painted, windows, actions, live, queryClient]);
+  }, [painted, windows, live, queryClient]);
 
   return painted && (
     <Suspense fallback={null}>
