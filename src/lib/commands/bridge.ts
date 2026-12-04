@@ -5,6 +5,11 @@ import type { CommandProgress } from './types';
 export interface CommandBridge {
   /** CommandRequest in electron/din-launch.mts, unchecked. */
   onRun(callback: (request: unknown) => void): () => void;
+  /**
+   * Commands sent before anything listened (before the desktop's first
+   * frame, or while it reloaded) and not yet taken, which main still holds.
+   */
+  pending(): Promise<unknown[]>;
   taken(id: string): Promise<void>;
   /** How a command still running is getting on. */
   progress(id: string, update: CommandProgress): Promise<void>;

@@ -56,9 +56,13 @@ export function CommandHost() {
   useEffect(() => {
     const bridge = getCommandBridge();
     if (!bridge) return;
-    return bridge.onRun((raw) => {
+    let listening = true;
+    /** Ids run: one sent once this listens can also be among the held ones asked for below. */
+    const ran = new Set<string>();
+    const run = (raw: unknown) => {
       const request = parseCommandRequest(raw);
-      if (!request) return;
+      if (!listening || !request || ran.has(request.id)) return;
+      ran.add(request.id);
       void bridge.taken(request.id);
       const ctx: CommandContext = {
         get config() { return live.current.config; },
@@ -96,9 +100,17 @@ export function CommandHost() {
         cwd: request.cwd,
         session: 'session' in request ? request.session : undefined,
       };
-      const run = 'argv' in request ? runCommandLine(request.argv, ctx) : runStructured(request.path, request.input, ctx);
-      void run.then((answer) => bridge.answer(request.id, answer));
-    });
+      const running = 'argv' in request ? runCommandLine(request.argv, ctx) : runStructured(request.path, request.input, ctx);
+      void running.then((answer) => bridge.answer(request.id, answer));
+    };
+    const off = bridge.onRun(run);
+    // Sent before this listened, as it mounts after Din's first frame (or
+    // across a reload): main held them.
+    void bridge.pending().then((held) => held.forEach(run)).catch(() => {});
+    return () => {
+      listening = false;
+      off();
+    };
   }, [store]);
 
   return null;

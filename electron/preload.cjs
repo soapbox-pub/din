@@ -5080,6 +5080,13 @@ expose('launch', {
     return () => ipcRenderer.removeListener('dinos-launch:close', listener);
   },
   /**
+   * Launches main sent before anything here listened (before the desktop's
+   * first frame, or while it reloaded), still waiting on a window: open them
+   * too, once listening, skipping any already had.
+   * @returns {Promise<unknown[]>}
+   */
+  pending: () => ipcRenderer.invoke('dinos-launch:pending'),
+  /**
    * A launch's window is open, or (with an error) won't be.
    * @param {string} launchId
    * @param {string | null} error
@@ -5145,6 +5152,13 @@ expose('commands', {
     ipcRenderer.on('dinos-command:run', listener);
     return () => ipcRenderer.removeListener('dinos-command:run', listener);
   },
+  /**
+   * Commands main sent before anything here listened (before the desktop's
+   * first frame, or while it reloaded), not yet taken: run them too, once
+   * listening, skipping any already had.
+   * @returns {Promise<unknown[]>}
+   */
+  pending: () => ipcRenderer.invoke('dinos-command:pending'),
   /**
    * The desktop has a command, and is running it.
    * @param {string} id

@@ -32,6 +32,12 @@ export interface LaunchRequest {
 export interface LaunchBridge {
   onOpen(callback: (request: unknown) => void): () => void;
   onClose(callback: (launchId: string) => void): () => void;
+  /**
+   * Launches sent before anything listened (before the desktop's first
+   * frame, or while it reloaded) and still waiting on a window, which main
+   * still holds.
+   */
+  pending(): Promise<unknown[]>;
   opened(launchId: string, error: string | null): Promise<void>;
   ended(launchId: string): Promise<void>;
   release(appId: string): Promise<void>;

@@ -19,10 +19,14 @@ export default function launch(ctx: SessionContext): () => void {
   if (!bridge) return () => {};
   /** Each launch's window and app, by launch id; `seen` once the window is in the list. */
   const launches = new Map<string, { windowId: string; appId: string; seen: boolean }>();
+  let listening = true;
+  /** Launch ids handled: one sent once this listens can also be among the held ones asked for below. */
+  const handled = new Set<string>();
 
-  const offOpen = bridge.onOpen((raw) => {
+  const open = (raw: unknown) => {
     const request = parseLaunchRequest(raw);
-    if (!request) return;
+    if (!listening || !request || handled.has(request.launchId)) return;
+    handled.add(request.launchId);
     if (ctx.apps.get().getApp(request.appId) && !launchedApp(request.appId)) {
       void bridge.opened(request.launchId, `din://${request.appId} belongs to an app on this desktop`);
       return;
@@ -38,11 +42,15 @@ export default function launch(ctx: SessionContext): () => void {
     const seen = windowById(ctx.windows.get().windows, windowId) !== undefined;
     launches.set(request.launchId, { windowId, appId: request.appId, seen });
     void bridge.opened(request.launchId, null);
-  });
+  };
+  const offOpen = bridge.onOpen(open);
   const offClose = bridge.onClose((launchId) => {
     const launch = launches.get(launchId);
     if (launch) ctx.actions.close(launch.windowId);
   });
+  // Sent before this listened, as the services start after Din's first
+  // frame (or across a reload): main held them.
+  void bridge.pending().then((held) => held.forEach(open)).catch(() => {});
 
   const stopWatch = watch(
     ctx.windows,
@@ -68,6 +76,7 @@ export default function launch(ctx: SessionContext): () => void {
   );
 
   return () => {
+    listening = false;
     stopWatch();
     offOpen();
     offClose();

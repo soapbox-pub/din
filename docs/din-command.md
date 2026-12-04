@@ -115,7 +115,11 @@ shell's working folder to `electron/din-launch.mts` over Din's socket
 (`$DIN_SOCKET`, else `$XDG_RUNTIME_DIR/din.sock`; on Windows, untested, the
 named pipe `\\.\pipe\din-<user>`), and prints the answer. Main hands it to
 the desktop (`dinos.commands`, `dinos-command:run`), where `CommandHost`
-runs it with the desktop as it is now and answers. A command may take as
+runs it with the desktop as it is now and answers. One sent before
+`CommandHost` listens (it mounts after Din's first frame, and again after a
+reload) isn't lost: main holds every command the desktop hasn't taken, and
+`CommandHost` asks for them as it starts listening (`dinos-command:pending`).
+A command may take as
 long as it needs (a confirmation, a firmware install); only the desktop's
 taking it is timed, so a signed-out Din says so instead of hanging. A
 long one says how it's getting on (`ctx.progress`, sent back as
@@ -225,7 +229,9 @@ origin.
 One connection is one launch: the command sends a JSON line, and main
 serves the app's files at its origin (`serveLaunched`, from
 `din-apps.mts`'s `din:` handler), reads its manifest and icon, and hands
-the launch to the desktop (`dinos.launch.onOpen`). `src/lib/session/services/launch.ts` registers
+the launch to the desktop (`dinos.launch.onOpen`; one sent before the
+desktop listens is held by main until it asks, `dinos.launch.pending`).
+`src/lib/session/services/launch.ts` registers
 the app (`src/lib/launchedApps.ts`) and opens its window, whose body is
 `LaunchedAppFrame` asking about permissions in front of a `DinAppFrame`.
 Main hears back when the window opened, when it closed, and when the app

@@ -52,6 +52,8 @@ interface Launch {
   detach: boolean;
   opened: boolean;
   timer: ReturnType<typeof setTimeout> | null;
+  /** What the desktop was sent, once it was: asked for again by pendingLaunches. */
+  request: LaunchRequest | null;
 }
 
 interface LaunchArgs {
@@ -376,7 +378,7 @@ async function start(socket: net.Socket, request: LaunchArgs): Promise<void> {
     entry = { source, ephemeral, launches: new Set(), shown: false };
     running.set(host, entry);
   }
-  const launch: Launch = { id: randomUUID(), host, socket, detach, opened: false, timer: null };
+  const launch: Launch = { id: randomUUID(), host, socket, detach, opened: false, timer: null, request: null };
   launches.set(launch.id, launch);
   entry.launches.add(launch.id);
   socket.on('close', () => {
@@ -393,7 +395,22 @@ async function start(socket: net.Socket, request: LaunchArgs): Promise<void> {
   if (!launches.has(launch.id)) return;
   launch.timer = setTimeout(() => abandon(launch, 'Din’s desktop didn’t answer (is someone signed in?)'), OPEN_TIMEOUT_MS);
   const payload: LaunchRequest = { launchId: launch.id, appId: host, manifest, source: describe(source), ephemeral, paths };
+  launch.request = payload;
   opts.sendToShell('dinos-launch:open', payload);
+}
+
+/**
+ * Launches the desktop was sent and hasn't answered, whose command is still
+ * there (or let go of them, with --detach). Sent while nothing in it was
+ * listening (before its first frame, or while it reloaded), they'd be lost,
+ * so it asks for them once it listens; one it already has, it ignores. A
+ * command gone before then took its launch with it: the close it was sent
+ * is lost the same way, so that launch isn't handed over, and times out.
+ */
+function pendingLaunches(): LaunchRequest[] {
+  return [...launches.values()].flatMap((launch) =>
+    !launch.opened && launch.timer && launch.request && (launch.socket || launch.detach) ? [launch.request] : [],
+  );
 }
 
 /** The desktop's answer to a launch: its window is open, or why not. */
@@ -541,8 +558,8 @@ export interface CommandRequest {
 
 const MAX_ARGV = 1024;
 
-/** Commands waiting on the desktop, by id. */
-const commands = new Map<string, { socket: net.Socket; timer: ReturnType<typeof setTimeout> | null }>();
+/** Commands waiting on the desktop, by id; `timer` runs until it takes one. */
+const commands = new Map<string, { socket: net.Socket; request: CommandRequest; timer: ReturnType<typeof setTimeout> | null }>();
 
 /**
  * `din <area> <command> …`: run in the desktop, whose answer goes back as
@@ -568,6 +585,7 @@ function runCommand(socket: net.Socket, raw: Record<string, unknown>): void {
 
   const pending = {
     socket,
+    request,
     timer: setTimeout(() => answerCommand(request.id, { ok: false, error: 'Din’s desktop didn’t answer (is someone signed in?)', usage: false }), OPEN_TIMEOUT_MS) as ReturnType<typeof setTimeout> | null,
   };
   commands.set(request.id, pending);
@@ -577,6 +595,17 @@ function runCommand(socket: net.Socket, raw: Record<string, unknown>): void {
     commands.delete(request.id);
   });
   opts.sendToShell('dinos-command:run', request);
+}
+
+/**
+ * Commands the desktop was sent and hasn't taken. Sent while nothing in it
+ * was listening (before its first frame, or while it reloaded), they'd be
+ * lost, so it asks for them once it listens; one it already has, it
+ * ignores. One that timed out is gone, and so never runs after its command
+ * was told it failed.
+ */
+function pendingCommands(): CommandRequest[] {
+  return [...commands.values()].flatMap((command) => (command.timer ? [command.request] : []));
 }
 
 /** The desktop has the command: from here it takes as long as it takes. */
@@ -689,6 +718,10 @@ async function listen(): Promise<void> {
 /** Take launches from the `din` command. Call once the app is ready. */
 export function registerDinLaunch(opts: Options): void {
   options = opts;
+  ipcMain.handle('dinos-launch:pending', (event) => {
+    opts.assertShellSender(event);
+    return pendingLaunches();
+  });
   ipcMain.handle('dinos-launch:opened', (event, launchId, error) => {
     opts.assertShellSender(event);
     opened(launchId, error);
@@ -704,6 +737,10 @@ export function registerDinLaunch(opts: Options): void {
   ipcMain.handle('dinos-launch:widget-answer', (event, offerId, state, message) => {
     opts.assertShellSender(event);
     answerOffer(offerId, state, message);
+  });
+  ipcMain.handle('dinos-command:pending', (event) => {
+    opts.assertShellSender(event);
+    return pendingCommands();
   });
   ipcMain.handle('dinos-command:taken', (event, id) => {
     opts.assertShellSender(event);
