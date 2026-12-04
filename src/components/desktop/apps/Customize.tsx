@@ -28,10 +28,10 @@ import {
 
 /**
  * Customize: a few choices to make Din one's own, a step at a time, starting
- * straight on the first (there's no cover page), opened
- * once when someone first uses Din (CustomizeAutoOpen) and from the Dock,
- * beside Settings, after. Each step is the same control Settings has
- * (appearanceControls.tsx), so what's chosen here is what Settings shows.
+ * straight on the first (there's no cover page), opened once when someone
+ * first uses Din (src/lib/session/services/customizeAutoOpen.ts) and from
+ * the Dock, beside Settings, after. Each step is the same control Settings
+ * has (appearanceControls.tsx), so what's chosen here is what Settings shows.
  */
 
 const CUSTOMIZE_ICON = '/icons/apps/customize.png';

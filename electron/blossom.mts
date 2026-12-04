@@ -15,7 +15,7 @@
 //   4. the user's own Blossom servers, then Din's
 //
 // This process has no Nostr client, so 3 and 4 are asked of the shell renderer
-// (BlossomBridgeHost), and only once the hints have come up short. What it
+// (src/lib/session/services/blossomBridge.ts), and only once the hints have come up short. What it
 // answers is a list of places to look, nothing more: every byte served is
 // checked against the hash, so no server and no relay is trusted.
 //

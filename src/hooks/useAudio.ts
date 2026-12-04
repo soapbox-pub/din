@@ -5,9 +5,10 @@ import type { AudioDevices, AudioStatus, AudioStreams } from '@/lib/audio';
 /**
  * TanStack Query hooks over the OS audio bridge (window.dinos.audio).
  *
- * Status refreshes on PipeWire change events (SystemEventsHost), so the
- * menu-bar control and Settings panel track volume changes made elsewhere
- * (media keys, wpctl in the Terminal); a slow poll backs that up.
+ * Status refreshes on PipeWire change events
+ * (src/lib/session/services/systemEvents.ts), so the menu-bar control and
+ * Settings panel track volume changes made elsewhere (media keys, wpctl in
+ * the Terminal); a slow poll backs that up.
  * Mutations resolve to the new state and write it straight into the cache so
  * the UI updates without waiting for the next poll.
  */
@@ -30,8 +31,8 @@ export function useAudioStatus() {
     queryKey: AUDIO_STATUS_KEY,
     queryFn: () => requireBridge().status(),
     enabled: audio !== undefined,
-    // Refreshed on PipeWire change events (SystemEventsHost); the poll is
-    // only a fallback.
+    // Refreshed on PipeWire change events
+    // (src/lib/session/services/systemEvents.ts); the poll is only a fallback.
     refetchInterval: 30_000,
     retry: false,
   });

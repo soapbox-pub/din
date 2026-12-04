@@ -1,6 +1,7 @@
 /**
  * Which native games are in full screen, for what the desktop does while
- * one is (GamePerformanceHost.tsx: the performance power mode).
+ * one is (src/lib/session/services/gamePerformance.ts: the performance
+ * power mode).
  *
  * A game is a native window in full screen that Steam launched (its window
  * class is steam_app_<id>), that the Games app launched, or that has locked

@@ -1,10 +1,11 @@
 /**
  * Telling main where the pointer is, for Studio to draw it into its picture.
  * On Wayland Electron can't see the pointer (it reads 0,0 there), but the
- * desktop does: its document hears every move over it, including those
- * GuestInputHost replays from pages and native apps. Main asks for a couple
- * of seconds at a time while Studio polls (electron/capture.mts), and the
- * desktop says once a frame while the pointer moves.
+ * desktop does: its document hears every move over it, including those the
+ * guestInput service (src/lib/session/services/guestInput.ts) replays from
+ * pages and native apps. Main asks for a couple of seconds at a time while
+ * Studio polls (electron/capture.mts), and the desktop says once a frame
+ * while the pointer moves.
  */
 import { getCaptureBridge } from '@/lib/capture';
 

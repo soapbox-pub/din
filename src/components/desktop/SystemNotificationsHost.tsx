@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { replaceBadges, type AppBadge } from '@/lib/appBadges';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowStore } from '@/contexts/WindowManagerContext';
 import type { WindowState } from '@/hooks/useWindows';
 import { hasTabConsumer, publishTabCommand } from '@/lib/browserTabBus';
 import { getNappHost } from '@/lib/napp';
@@ -42,14 +42,13 @@ const MIN_POPUP_MS = 2000;
  * their Dock tiles (navigator.setAppBadge(), LauncherEntry).
  */
 export function SystemNotificationsHost() {
-  const { windows, focus, open } = useWindowManager();
+  const store = useWindowStore();
+  const { focus, open } = useWindowActions();
   const { getApp, findAppIdForUrl } = useInstalledApps();
   // Read when a notification arrives or is clicked, without resubscribing.
-  const windowsRef = useRef(windows);
   const getAppRef = useRef(getApp);
   const findAppIdForUrlRef = useRef(findAppIdForUrl);
   useLayoutEffect(() => {
-    windowsRef.current = windows;
     getAppRef.current = getApp;
     findAppIdForUrlRef.current = findAppIdForUrl;
   });
@@ -59,7 +58,7 @@ export function SystemNotificationsHost() {
     if (!bridge) return;
 
     const raiseApp = (appId: string) => {
-      const target = windowsRef.current
+      const target = store.get().windows
         .filter((w) => w.appId === appId && !w.closing)
         .reduce<WindowState | undefined>((top, w) => (!top || w.z > top.z ? w : top), undefined);
       if (target) focus(target.id);
@@ -74,7 +73,7 @@ export function SystemNotificationsHost() {
     /** A web page's notification is from its web app, or from the site in a browser tab. */
     const guestSource = (n: SystemNotification, webContentsId: number): NotificationSource => {
       const windowId = guestWindowId(webContentsId);
-      const appId = windowsRef.current.find((w) => w.id === windowId)?.appId;
+      const appId = store.get().windows.find((w) => w.id === windowId)?.appId;
       const app = appId ? getAppRef.current(appId) : undefined;
       const origin = n.guest?.remembered ? n.guest.origin : undefined;
       if (app && app.id !== 'web-browser') return { appId: app.id, name: app.name, origin };
@@ -169,7 +168,7 @@ export function SystemNotificationsHost() {
             // end a call in it), so where it goes is the worker's to decide.
             if (action === 'default') {
               const appId = nsiteAppId(site.host);
-              if (windowsRef.current.some((w) => w.appId === appId && !w.closing)) raiseApp(appId);
+              if (store.get().windows.some((w) => w.appId === appId && !w.closing)) raiseApp(appId);
               else openSite(site.host, site.url);
             }
             bridge.activate(n.id, action);
@@ -222,7 +221,7 @@ export function SystemNotificationsHost() {
       offWorkerFocus?.();
       offAppOpen?.();
     };
-  }, [focus, open]);
+  }, [store, focus, open]);
 
   useCloseBlockedSites();
   useSystemBadges();

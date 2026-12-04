@@ -3,14 +3,15 @@ import { getMailDesktopBridge, type MailAccount, type MailboxInfo } from '@/lib/
 
 /**
  * The desktop's side of Mail's inboxes: their unread count, as Mail's Dock
- * badge shows it (MailHost keeps it), and marking mailboxes read, for the
- * tile's Mark All as Read and `din mail mark-read` alike.
+ * badge shows it (src/lib/session/services/mail.ts keeps it), and
+ * marking mailboxes read, for the tile's Mark All as Read and
+ * `din mail mark-read` alike.
  */
 
 let unseenTotal = 0;
 const listeners = new Set<() => void>();
 
-/** The inboxes' unread count, as last told (MailHost). */
+/** The inboxes' unread count, as last told (src/lib/session/services/mail.ts). */
 export function setMailUnseen(total: number): void {
   if (total === unseenTotal) return;
   unseenTotal = total;

@@ -179,7 +179,10 @@ export function showPrintDialog(document: PrintDocument): void {
   for (const listener of openListeners) listener(document);
 }
 
-/** Subscribe to the shell's own print requests (for PrintHost). */
+/**
+ * Subscribe to the shell's own print requests (for
+ * src/lib/session/services/print.ts).
+ */
 export function onShowPrintDialog(listener: OpenListener): () => void {
   openListeners.add(listener);
   return () => openListeners.delete(listener);

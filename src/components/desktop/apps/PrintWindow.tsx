@@ -52,9 +52,10 @@ function paramDocument(params: AppComponentProps['params']): PrintDocument | nul
 }
 
 /**
- * Din's print window (PRINT_WINDOW_APP_ID, opened by PrintHost), one per
- * document: a window, not a dialog, so the rest of the desktop stays usable
- * while a printer is chosen or a job is being sent. Its launch params'
+ * Din's print window (PRINT_WINDOW_APP_ID, opened by
+ * src/lib/session/services/print.ts), one per document: a window, not a
+ * dialog, so the rest of the desktop stays usable while a printer is chosen
+ * or a job is being sent. Its launch params'
  * `document` is what's printed; closing the window lets it go, unless a
  * job is on its way, which then finishes on its own and says how it went.
  */

@@ -5,7 +5,8 @@ import type { KeyboardEvent } from 'react';
  * Ctrl+F2 and friends do: the menu bar (the taskbar's Start button), the
  * Dock or the taskbar's buttons, the status icons, and the notifications
  * popped up. Each part marks its root with `data-focus-area`; Escape in one
- * goes back to where the keyboard was before (DesktopHotkeys binds the keys).
+ * goes back to where the keyboard was before (the desktop hotkeys,
+ * src/lib/session/services/desktopHotkeys.ts, bind the keys).
  */
 
 export type FocusArea = 'menu-bar' | 'dock' | 'status' | 'notifications';

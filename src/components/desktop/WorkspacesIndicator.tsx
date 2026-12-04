@@ -5,10 +5,10 @@ import { Popover, PopoverClose, PopoverTrigger } from '@/components/ui/popover';
 import { BarPopoverContent } from '@/components/desktop/BarPopoverContent';
 import { Switch } from '@/components/ui/switch';
 import { useAppContext } from '@/hooks/useAppContext';
-import { activeWorkspace, homeArea, SCRATCHPAD, WORKSPACE_COUNT } from '@/hooks/useWindows';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { activeWorkspace, homeArea, SCRATCHPAD, WORKSPACE_COUNT, type WindowState } from '@/hooks/useWindows';
+import { useActiveWorkspaces, useScratchpadArea, useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
 import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
-import { rectStyle } from '@/lib/monitors';
+import { rectStyle, type WorkArea } from '@/lib/monitors';
 import { cn } from '@/lib/utils';
 import { trayFooter, trayFooterButton, trayRuleBottom, trayTitle } from './trayPanel';
 import { glassPanel } from '@/shared/appChromeStyles';
@@ -24,11 +24,19 @@ interface MonitorWorkspaces {
   used: number[];
 }
 
-/** Every monitor's workspaces, primary first. */
-function useWorkspaces() {
-  const { windows, active, scratchpad } = useWindowManager();
-  const areas = useWorkAreas();
-  const { monitors } = useMonitors();
+/** Which workspaces have windows on them. */
+interface WorkspaceUsage {
+  /** By monitor (work area id), in order. */
+  used: Record<string, number[]>;
+  /** Whether the scratchpad has any. */
+  hasScratchpad: boolean;
+}
+
+/**
+ * The workspaces with windows on them, as JSON: a string, so a window
+ * moving within its workspace changes nothing and re-renders nobody.
+ */
+function usageKey(windows: WindowState[], areas: WorkArea[]): string {
   const used = new Map<string, Set<number>>();
   let hasScratchpad = false;
   for (const w of windows) {
@@ -43,13 +51,28 @@ function useWorkspaces() {
     set.add(w.workspace);
     used.set(area.id, set);
   }
+  const usage: WorkspaceUsage = {
+    used: Object.fromEntries([...used].map(([id, set]) => [id, [...set].sort((x, y) => x - y)])),
+    hasScratchpad,
+  };
+  return JSON.stringify(usage);
+}
+
+/** Every monitor's workspaces, primary first. */
+function useWorkspaces() {
+  const active = useActiveWorkspaces();
+  const scratchpad = useScratchpadArea();
+  const areas = useWorkAreas();
+  const { monitors } = useMonitors();
+  const key = useWindowSelector((s) => usageKey(s.windows, areas));
+  const { used, hasScratchpad } = JSON.parse(key) as WorkspaceUsage;
   const workspaces: MonitorWorkspaces[] = areas
     .map((a) => ({
       id: a.id,
       name: monitors.find((m) => m.id === a.id)?.name ?? 'Display',
       primary: a.primary,
       active: activeWorkspace(active, a.id),
-      used: [...(used.get(a.id) ?? [])].sort((x, y) => x - y),
+      used: used[a.id] ?? [],
     }))
     .sort((a, b) => Number(b.primary) - Number(a.primary));
   return { workspaces, hasScratchpad, scratchpad };
@@ -225,7 +248,7 @@ const OSD_MS = 900;
  * so. Positioned in the primary monitor's layer, like the other OSDs.
  */
 export function WorkspaceOsd() {
-  const { active } = useWindowManager();
+  const active = useActiveWorkspaces();
   const { monitors, primary } = useMonitors();
   const [shown, setShown] = useState<{ monitor: string; n: number; key: number } | null>(null);
   const prev = useRef(active);

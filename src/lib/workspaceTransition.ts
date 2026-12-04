@@ -9,7 +9,8 @@ import type { Rect } from '@/lib/monitors';
  * fade into each other, as Settings → Windows says (AppConfig's
  * workspaceAnimation). The window manager plays it whenever it shows another
  * workspace (useWindows' showWorkspace), and a touchpad's three-finger swipe
- * drives it by hand, a finger's travel at a time (WorkspaceSwipeHost.tsx).
+ * drives it by hand, a finger's travel at a time
+ * (src/lib/session/services/workspaceSwipe.ts).
  *
  * While one plays, both workspaces' windows show (Window reads
  * useWorkspaceTransition), moved by inline `translate`, `opacity` and
@@ -53,8 +54,8 @@ const GIVE = 0.1;
 /** Room a window's shadow gets outside its box where nothing clips it. */
 const SHADOW_PX = 200;
 
-// Off until the desktop says (WorkspaceSwipeHost), so tests and anything
-// without a desktop switch at once.
+// Off until the desktop says (src/lib/session/services/workspaceSwipe.ts),
+// so tests and anything without a desktop switch at once.
 let animation: WorkspaceAnimation = 'none';
 
 /** Settings → Windows' animation ('none' too while motion is reduced). */

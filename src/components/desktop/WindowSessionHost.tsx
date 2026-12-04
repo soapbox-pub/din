@@ -4,7 +4,7 @@ import { useNativeApps } from '@/hooks/useNativeApps';
 import { toast } from '@/hooks/useToast';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useMonitors } from '@/contexts/MonitorsContext';
-import { useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowStore } from '@/contexts/WindowManagerContext';
 import { getBootBridge } from '@/lib/boot';
 import { launchNativeApp } from '@/lib/nativeApps';
 import {
@@ -67,7 +67,8 @@ interface Pending {
  * apps as their apps are listed, native apps by starting them again.
  */
 export function WindowSessionHost() {
-  const { windows, active, actions } = useWindowManager();
+  const store = useWindowStore();
+  const actions = useWindowActions();
   const { getApp } = useInstalledApps();
   const { available: nativeAvailable } = useNativeApps();
   const { ready: monitorsReady } = useMonitors();
@@ -228,8 +229,19 @@ export function WindowSessionHost() {
     if (!enabled) clearSession();
   }, [enabled]);
 
-  // A moment after every change, and when a window's app saves its state.
-  useEffect(saveSoon, [windows, active, enabled, saveSoon]);
+  // A moment after every change to the windows or the workspaces shown, and
+  // when a window's app saves its state. The store is followed directly, so
+  // a change saves without re-rendering anything.
+  useEffect(saveSoon, [enabled, saveSoon]);
+  useEffect(() => {
+    let { windows, active } = store.get();
+    return store.subscribe(() => {
+      const next = store.get();
+      if (next.windows === windows && next.active === active) return;
+      ({ windows, active } = next);
+      saveSoon();
+    });
+  }, [store, saveSoon]);
   useEffect(() => subscribeWindowStates(saveSoon), [saveSoon]);
   // Din told it's going (about to be restarted or turned off, or the page
   // unloading): whatever's left unsaved.

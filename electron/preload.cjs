@@ -102,9 +102,11 @@
 //     native apps' file dialogs, to the in-Din file picker (see
 //     FilePickerBridgeHost)
 //   - window.dinos.nsiteHost: relays nsite:// manifest lookups to the renderer's
-//     Nostr client (see NsiteBridgeHost / electron/nsite.mts)
+//     Nostr client (see src/lib/session/services/nsiteBridge.ts /
+//     electron/nsite.mts)
 //   - window.dinos.blossomHost: finds the servers blossom: links' files may be
-//     on, for electron/blossom.mts (see BlossomBridgeHost)
+//     on, for electron/blossom.mts (see
+//     src/lib/session/services/blossomBridge.ts)
 //   - window.dinos.nsiteStore: the OS-level store of nsites, and which are
 //     installed as apps (see src/lib/nsiteStore.ts / electron/nsite-store.mts)
 //   - window.dinos.nappHost: installed nsites' napp runtime - their ENV, clearing
@@ -4251,7 +4253,7 @@ expose('highlightHost', {
 // decoding and a relay query for the NIP-5A manifest - and
 // the main process has no Nostr client, so each lookup is relayed here, to the
 // shell renderer, where Nostrify and the user's relay list live (see
-// NsiteBridgeHost). This carries no signing surface: it only turns a URL into
+// src/lib/session/services/nsiteBridge.ts). This carries no signing surface: it only turns a URL into
 // a manifest or a redirect.
 expose('nsiteHost', {
   /**
@@ -4280,7 +4282,8 @@ expose('nsiteHost', {
 // handlers in electron/blossom.mts. The blossom: protocol handler tries a
 // link's own servers first; when they don't have the file it asks here for
 // the link's authors' servers (their kind 10063 lists) and the user's own,
-// since main has no Nostr client (see BlossomBridgeHost). Only places to
+// since main has no Nostr client (see
+// src/lib/session/services/blossomBridge.ts). Only places to
 // look: main checks every byte against the hash.
 expose('blossomHost', {
   /**

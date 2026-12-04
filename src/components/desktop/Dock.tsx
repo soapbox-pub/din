@@ -28,9 +28,9 @@ import { cn } from '@/lib/utils';
 import { appsDockedAs, windowTile } from '@/lib/apps';
 import type { AppDefinition } from '@/lib/apps';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useDockWindows, useFocusedWindow, useWindowActions } from '@/contexts/WindowManagerContext';
 import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
-import { dockWindows, focusedWindow, windowRect, type WindowState } from '@/hooks/useWindows';
+import { windowRect, type WindowState } from '@/hooks/useWindows';
 import type { DockStyle } from '@/contexts/AppContext';
 import { DOCK_STYLES } from '@/lib/dockStyles';
 import { clickTile, cycleTile, type DockControls, type DockWindow } from '@/lib/dockTileActions';
@@ -124,7 +124,6 @@ export function Dock({
   /** The workspace <main> element; window x/y coordinates are relative to it. */
   workspaceRef: React.RefObject<HTMLElement | null>;
 }) {
-  const { windows } = useWindowManager();
   const { primary } = useMonitors();
   const areas = useWorkAreas();
   const dinActions = useWindowActions();
@@ -133,7 +132,7 @@ export function Dock({
   const [pinned, setPinned] = usePinnedApps();
 
   // Stable handlers so memo(DockItem) isn't defeated by fresh closures on
-  // every dock re-render (the dock re-renders on every window commit).
+  // every dock re-render (the dock re-renders when a docked window changes).
   const togglePin = useCallback(
     (appId: string) =>
       setPinned((prev) =>
@@ -183,7 +182,7 @@ export function Dock({
   // one on a workspace its monitor isn't showing has no dot, and no tile if
   // its app isn't pinned, until that workspace is back.
   const { config } = useAppContext();
-  const shownWindows = dockWindows(windows, config.dockAllWorkspaces);
+  const shownWindows = useDockWindows(config.dockAllWorkspaces);
   const running = [...new Set([...shownWindows.map((w) => windowTile(w, getApp)), ...launching])];
   const pinnedIds = pinned.filter((id) => getApp(id));
   const rank = (id: string) => {
@@ -198,7 +197,7 @@ export function Dock({
   const badgeOf = useTileBadges(tileOf);
 
   // The Din window that currently holds focus: highest z among visible ones.
-  const activeWindow = focusedWindow(windows);
+  const activeWindow = useFocusedWindow();
 
   // Magnification is pointer-driven eye candy; skip it entirely for users
   // who prefer reduced motion (tiles then behave like plain buttons).
@@ -421,7 +420,7 @@ export function Dock({
   // pointermove listener is blind across the whole reveal zone. A real DOM
   // strip at the bottom edge (rendered only while hidden, above the windows)
   // catches the hover instead. Retracting is the mirror-image problem: in the
-  // Electron shell, GuestInputHost replays moves over a <webview> as
+  // Electron shell, the guestInput service replays moves over a <webview> as
   // pointermoves, so the listener below sees them; for iframes, a
   // pointerleave check on the footer stands in.
   const [revealed, setRevealed] = useState(false);
@@ -536,10 +535,11 @@ export function Dock({
 
   // The strip's mouseleave is the only thing that ends magnification, and it
   // doesn't always come. Moves over a <webview> reach this document only as
-  // GuestInputHost's synthetic pointermoves, which fire no boundary events;
-  // a cursor parked past the screen edge sends nothing at all; and a dock
-  // that slides away under a still cursor never sees it leave. Each of those
-  // left the last-hovered tile magnified, poking up out of a hidden dock.
+  // the guestInput service's synthetic pointermoves, which fire no boundary
+  // events; a cursor parked past the screen edge sends nothing at all; and a
+  // dock that slides away under a still cursor never sees it leave. Each of
+  // those left the last-hovered tile magnified, poking up out of a hidden
+  // dock.
   // So a move anywhere outside the strip, the pointer leaving the window,
   // and the dock hiding all collapse it too.
   useEffect(() => {
@@ -769,7 +769,7 @@ export function Dock({
  *   ones pins it, and dropping a pinned one well above the Dock unpins it
  * - files dropped on it open in the app
  *
- * Memoized: the dock re-renders on every window commit, but a tile (and its
+ * Memoized: the dock re-renders when a docked window changes, but a tile (and its
  * Radix context-menu tree) only re-renders when its own app's
  * windows, active state, or pin state actually changed. `appWindows` is
  * rebuilt on every parent render, so the comparator compares its entries

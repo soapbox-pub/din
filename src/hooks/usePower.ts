@@ -1,26 +1,32 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getPowerBridge, setChargeLimit, setChargeLimitPercent, setLidMode } from '@/lib/power';
 import type { ChargeLimitStatus, LidMode, LidStatus, PowerProfilesStatus, PowerStatus } from '@/lib/power';
 
 /**
- * TanStack Query hook over the OS power bridge (window.dinos.power).
+ * The battery status over the OS power bridge (window.dinos.power), for
+ * useBatteryStatus and the battery warning services, which follow it
+ * outside React.
  *
  * Polls on a short interval so the menu-bar indicator and Settings panel track
  * charge level and charging state as they change.
  */
-export function useBatteryStatus() {
-  const power = getPowerBridge();
-  return useQuery<PowerStatus>({
+export function batteryStatusQueryOptions() {
+  return queryOptions<PowerStatus>({
     queryKey: ['power', 'status'],
     queryFn: () => {
       const bridge = getPowerBridge();
       if (!bridge) throw new Error('Power bridge unavailable');
       return bridge.status();
     },
-    enabled: power !== undefined,
+    enabled: getPowerBridge() !== undefined,
     refetchInterval: 10_000,
     retry: false,
   });
+}
+
+/** TanStack Query hook over batteryStatusQueryOptions. */
+export function useBatteryStatus() {
+  return useQuery(batteryStatusQueryOptions());
 }
 
 /**

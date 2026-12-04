@@ -102,13 +102,13 @@ export interface AppConfig {
   /**
    * When true (default), the computer runs in the performance power mode
    * while a game is in full screen, and goes back to the mode it was in
-   * after (GamePerformanceHost.tsx).
+   * after (src/lib/session/services/gamePerformance.ts).
    */
   gamePerformance: boolean;
   /**
    * The System Monitor says when a program is slowing the computer down
    * (a minute of heavy CPU, or the most memory while it's running out),
-   * offering to stop it (ResourceAlertsHost.tsx).
+   * offering to stop it (src/lib/session/services/resourceAlerts.ts).
    */
   resourceAlerts: boolean;
   /**

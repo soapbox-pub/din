@@ -46,11 +46,9 @@ function allowFromNotification(request: ProgramSignerRequest): boolean {
  */
 export function ProgramSignerHost() {
   const actions = useWindowActions();
-  const live = useRef(actions);
   const { logins } = useNostrLogin();
   const accounts = useRef<string[]>([]);
   useEffect(() => {
-    live.current = actions;
     accounts.current = nostrdAccounts(logins);
   });
 
@@ -75,7 +73,7 @@ export function ProgramSignerHost() {
           onScreenOnly: true,
           onActivate: (action) => {
             const openWindow = () => {
-              const id = live.current.open(PROGRAM_SIGNER_APP_ID, { request: request.requestId });
+              const id = actions.open(PROGRAM_SIGNER_APP_ID, { request: request.requestId });
               if (id) windows.set(request.requestId, id);
             };
             if (action === 'allow' && allow) {
@@ -97,7 +95,7 @@ export function ProgramSignerHost() {
       if (notification) closeNotification(notification, 'closed');
       notifications.delete(requestId);
       const windowId = windows.get(requestId);
-      if (windowId) live.current.close(windowId);
+      if (windowId) actions.close(windowId);
       windows.delete(requestId);
     });
     // Asked before this desktop was there (it reloaded).
@@ -106,7 +104,7 @@ export function ProgramSignerHost() {
       offRequest();
       offCancel();
     };
-  }, []);
+  }, [actions]);
 
   return null;
 }

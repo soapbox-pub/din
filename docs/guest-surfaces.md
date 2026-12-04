@@ -48,7 +48,7 @@ The surface keeps the guest in step with the desktop on its own:
 | The session | The first guest in each partition waits for `dinos.guestSession.prepare(partition)` before its element is made (`prepareGuestSession`, once per partition). Main starts what the session needs: for the browser's, its ad blocker's extension, which runs only once something browses and must be blocking before the first request. Until then the surface is empty and its handle does nothing |
 
 Other guest plumbing goes through `guest.ts` helpers rather than the
-element: `GuestInputHost` (pointer forwarding, `findGuest`),
+element: `src/lib/session/services/guestInput.ts` (pointer forwarding, `findGuest`),
 `PageFullscreenHost` (`guestFrame`, `guestId`), `SystemNotificationsHost`
 (`guestWindowId`), dictation (`guestId`), the Dock (`isGuestElement`).
 

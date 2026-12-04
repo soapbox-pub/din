@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from 'react';
-
 import { WINDOW_GESTURE_ATTR } from '@/shared/liquidGlass';
 
 /**
@@ -7,7 +5,7 @@ import { WINDOW_GESTURE_ATTR } from '@/shared/liquidGlass';
  * playing a genie or maximize animation. Those paint through CSS transforms
  * and commit their geometry only when they finish, so the window manager's
  * rects say nothing about where they are on screen until then. The desktop
- * reads this so a window it's hiding behind one of them (see Desktop's
+ * reads this so a window it's hiding behind one of them (see WindowStack's
  * covered windows) shows again the moment the one above starts to move.
  * The root's data-window-gesture tells liquid glass's light (liquidGlass.ts)
  * to hold still meanwhile.
@@ -38,14 +36,15 @@ export function endWindowGesture(id: string): void {
   update(next);
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+/** The ids of the windows mid-gesture. */
+export function movingWindows(): ReadonlySet<string> {
+  return moving;
 }
 
-const EMPTY: ReadonlySet<string> = new Set();
-
-/** The ids of the windows mid-gesture; re-renders when that changes. */
-export function useMovingWindows(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribe, () => moving, () => EMPTY);
+/** Called after the windows mid-gesture change; returns the unsubscribe. */
+export function subscribeMovingWindows(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

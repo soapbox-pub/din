@@ -6,7 +6,7 @@ import { useWindowTitlebar } from '@/contexts/WindowTitlebarContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useWindowChrome, type ChromePoint } from '@/contexts/WindowChromeContext';
 import { useWindowIsTop } from '@/contexts/WindowFocusContext';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindow, useWindowActions } from '@/contexts/WindowManagerContext';
 import { activeFileDrag } from '@/components/desktop/apps/files/dnd';
 import {
   getNativeSurface,
@@ -71,7 +71,6 @@ export function NativeWindowView({ windowId, params }: AppComponentProps) {
   const setTitlebar = useWindowTitlebar();
   const chrome = useWindowChrome();
   const { getApp } = useInstalledApps();
-  const { windows } = useWindowManager();
   const { move, resize, setFrameless, maximize, minimize, toggleMaximize } = useWindowActions();
   const [title, setTitle] = useState(() => getNativeSurface(xid)?.title ?? '');
   /** Whether the app holds a pointer lock, which the canvas mirrors. */
@@ -100,7 +99,7 @@ export function NativeWindowView({ windowId, params }: AppComponentProps) {
   const app = getApp(appId);
   useWindowTitle(title);
 
-  const current = windows.find((w) => w.id === windowId);
+  const current = useWindow(windowId);
   const currentRef = useRef(current);
   useEffect(() => {
     currentRef.current = current;

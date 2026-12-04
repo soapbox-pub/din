@@ -1,5 +1,6 @@
 /**
- * Toggle requests from the App Search shortcut in DesktopHotkeys.
+ * Toggle requests from the App Search shortcut in
+ * src/lib/session/services/desktopHotkeys.ts.
  */
 const listeners = new Set<() => void>();
 

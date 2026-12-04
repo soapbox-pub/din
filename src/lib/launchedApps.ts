@@ -4,7 +4,7 @@
  * but with a manifest Din has never seen. The desktop keeps only the parts
  * of it that can't reach past the app, and asks before granting its
  * permissions (LaunchedAppFrame).
- * They're in the app registry while they have windows (LaunchHost).
+ * They're in the app registry while they have windows (src/lib/session/services/launch.ts).
  */
 import { createElement, lazy } from 'react';
 import type { ComponentType } from 'react';

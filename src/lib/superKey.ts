@@ -11,8 +11,8 @@ import { getShellShortcuts } from '@/lib/shellShortcuts';
  *    (the main process forwards Super's down/up as 'super-key');
  *  - the `metaKey` flag of pointer events in the shell document, which
  *    corrects a missed keyup the next time the pointer moves over the shell
- *    (including the moves GuestInputHost replays from inside guests, which
- *    carry Super's state too).
+ *    (including the moves the guestInput service replays from inside guests,
+ *    which carry Super's state too).
  *
  * Losing window focus clears it, since the keyup may go elsewhere.
  */

@@ -69,7 +69,7 @@ interface Dinos {
   // System
   datetime: DateTimeBridge;
   theme: ColorSchemeBridge;
-  systemEvents: SystemEventsBridge;   // typed inline in SystemEventsHost.tsx today
+  systemEvents: SystemEventsBridge;   // typed inline in src/lib/session/services/systemEvents.ts today
   systemMonitor: SystemMonitorBridge;
   systemNotifications: SystemNotificationsBridge;
   tray: TrayBridge;

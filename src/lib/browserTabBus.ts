@@ -117,7 +117,8 @@ export function consumeTabCommands(
 }
 
 /**
- * A browser hotkey routed by the desktop's global handler (DesktopHotkeys):
+ * A browser hotkey routed by the desktop's global handler
+ * (src/lib/session/services/desktopHotkeys.ts):
  * Ctrl+T / Ctrl+W act on the focused desktop window, which the shell knows
  * but the browser app doesn't. Scoped by window id so only the targeted
  * browser instance acts; not queued (a hotkey with no live target is stale).

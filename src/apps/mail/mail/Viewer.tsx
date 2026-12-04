@@ -382,7 +382,7 @@ export function Viewer() {
 
   useWindowTitle(current ? current.items.at(-1)?.subject || 'No Subject' : title);
 
-  // A message to open (a new mail notification's click, see MailHost):
+  // A message to open (a new mail notification's click, see src/lib/session/services/mail.ts):
   // its mailbox, and the message once the list has it.
   useOnLaunch((launch) => {
     const target = messageTarget(launch.params);

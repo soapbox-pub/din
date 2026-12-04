@@ -1,6 +1,6 @@
 /**
- * The Ctrl+Alt+Delete screen (SecurityOptions), opened by DesktopHotkeys from
- * the desktop and by the main process from inside pages. A tiny module-level
+ * The Ctrl+Alt+Delete screen (SecurityOptions), opened by the desktop hotkeys
+ * (src/lib/session/services/desktopHotkeys.ts) from the desktop and by the main process from inside pages. A tiny module-level
  * bus, like the assistant's prompt, so the key handlers needn't reach into
  * React.
  */

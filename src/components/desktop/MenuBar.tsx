@@ -87,7 +87,7 @@ import { WINDOW_SURFACE } from '@/components/desktop/windowSurface';
 import { trayFooterButton, trayHeader, trayRowClass, trayRuleBottom, trayRuleTop, traySeparator, trayTitle } from '@/components/desktop/trayPanel';
 import { themeColorTokens } from '@/lib/themeColor';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
 import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
 import { primaryArea } from '@/lib/monitors';
 import { menuBarWindow } from '@/lib/menuBarWindow';
@@ -147,18 +147,18 @@ const WALLPAPER_SCRIM: Record<'dark' | 'light', string> = {
  * of each window's own.
  */
 export function MenuBar() {
-  // Subscribes to window state (for the maximized window's text colors), so
-  // this re-renders on every window commit - all children are memoized so
-  // the re-render stops at this component's own <header> element.
-  const { windows } = useWindowManager();
+  // Follows only the window under it (for its text colors) and the focused
+  // app, so a window moving or raising elsewhere doesn't re-render it - and
+  // all children are memoized so a re-render stops at its own <header>.
+  const area = primaryArea(useWorkAreas());
   // Windows under it - maximized, or snapped to a half or quarter along the
   // top, on the primary monitor - give it their look only once they cover
   // its whole width, and of several, the one on top's; one snapped half
   // leaves it the wallpaper's, as its text can't be both.
-  const fullscreen = menuBarWindow(windows, primaryArea(useWorkAreas()));
+  const fullscreen = useWindowSelector((s) => menuBarWindow(s.windows, area));
   const accent = fullscreen && !fullscreen.frameless ? fullscreen.accent : null;
   // The focused window is the highest visible one, as for its focus ring.
-  const focused = focusedWindow(windows);
+  const focusedAppId = useWindowSelector((s) => focusedWindow(s.windows)?.appId ?? null);
   const pull = usePullDown(fullscreen?.maximized ? fullscreen.id : null);
   const tone = useWallpaperTone(MENU_BAR_HEIGHT);
   // Under a window the text goes with its title bar, not the wallpaper.
@@ -229,7 +229,7 @@ export function MenuBar() {
     >
       <div className="flex min-w-0 items-center gap-1.5">
         <AppsMenu />
-        <FocusedAppName appId={focused?.appId ?? null} />
+        <FocusedAppName appId={focusedAppId} />
         {/* The focused app's own menus (MenuBarMenus portals them here). */}
         <div ref={setMenuBarSlot} className="flex min-w-0 items-center gap-0.5" />
       </div>
@@ -352,7 +352,7 @@ const AppsMenu = memo(function AppsMenu() {
 /**
  * The app launcher, as Apps (the menu bar's) or Start (the taskbar's) opens
  * it. Clicked, it opens beside its button; opened from the keyboard (Super+
- * Space, see DesktopHotkeys), where the pointer may be anywhere, it opens in
+ * Space, see src/lib/session/services/desktopHotkeys.ts), where the pointer may be anywhere, it opens in
  * the middle of the primary monitor.
  */
 export function AppLauncherPopover({ trigger, sidebar }: {

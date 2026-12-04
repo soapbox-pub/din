@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { AppDefinition } from '@/lib/apps';
 import { endLaunching } from '@/lib/appLaunches';
+import { createWindowStore, type WindowStore } from '@/lib/windowStore';
 import { closeIntercepted } from '@/lib/closeGuards';
 import {
   areaAt,
@@ -885,7 +886,7 @@ function fitWindows(s: WmState, areas: WorkArea[]): WmState {
  * Manages the set of open windows and their stacking/focus/geometry.
  *
  * @param getApp Resolver from app id to definition (built-in or installed
- *   web app). Must be referentially stable while the app list is unchanged.
+ *   web app); stable, like getAreas, so the actions are.
  * @param getAreas The monitors' work areas, in workspace coordinates (read
  *   when an action needs them, so it must be stable but always current).
  * @param getLaunchMonitor The monitor the user just clicked on, if any: new
@@ -904,18 +905,31 @@ export function useWindows(
   getPointer: () => Point | null = () => null,
   jumpPointer?: (point: Point) => void,
 ) {
-  const [state, setState] = useState<WmState>({ windows: [], trees: {}, active: {}, previous: {}, scratchpad: null });
-  const { windows, active, scratchpad } = state;
+  // The state lives in a store, not in React: a change re-renders only the
+  // components that select the part of it that changed, never the desktop.
+  const [store] = useState(() => createWindowStore({ windows: [], trees: {}, active: {}, previous: {}, scratchpad: null }));
 
-  /** Change the state; settle() then brings the derived parts in line. */
+  /**
+   * Change the state; settle() then brings the derived parts in line. It
+   * applies at once, so the next action reads it.
+   */
   const update = useCallback(
     (fn: (s: WmState) => WmState) => {
-      setState((s) => {
-        const next = fn(s);
-        return next === s ? s : settle(s, linkChildren(s, next), getAreas(), getTiling());
-      });
+      const s = store.get();
+      const next = fn(s);
+      if (next === s) return;
+      const settled = settle(s, linkChildren(s, next), getAreas(), getTiling());
+      store.set(settled);
+      // A native app's new window is the end of its launch. Its Dock tile
+      // never blinks out between the two: both stores change in this task,
+      // and React draws them in one render.
+      if (settled.windows === s.windows) return;
+      const before = new Set(s.windows.map((w) => w.id));
+      for (const w of settled.windows) {
+        if (!before.has(w.id)) endLaunching(w.appId);
+      }
     },
-    [getAreas, getTiling],
+    [store, getAreas, getTiling],
   );
   const setWindows = useCallback(
     (fn: (ws: WindowState[]) => WindowState[]) =>
@@ -933,58 +947,14 @@ export function useWindows(
   const setCurrentMonitor = useCallback((id: string) => {
     currentMonitor.current = id;
   }, []);
-  // For actions that must look before they leap without re-binding on every
-  // commit (close, which asks native apps instead of deciding for them, and
-  // open, which reuses a single-instance app's window). A layout effect, so
-  // it is current before any input the commit could have prompted.
-  const windowsRef = useRef(windows);
-  const stateRef = useRef(state);
-  const pointerTarget = useRef<string | null>(null);
-  // Repeated switches before React commits count from the intended workspace.
-  const shownSince = useRef<Record<string, number>>({});
   const shownWorkspace = useCallback(
-    (areaId: string) => shownSince.current[areaId] ?? activeWorkspace(stateRef.current.active, areaId),
-    [],
+    (areaId: string) => activeWorkspace(store.get().active, areaId),
+    [store],
   );
-  useLayoutEffect(() => {
-    const previous = windowsRef.current;
-    windowsRef.current = windows;
-    stateRef.current = state;
-    shownSince.current = {};
-
-    // Only after focus moved from the keyboard (focusAndJump), and only
-    // while windows tile: a click or a close leaves the pointer where it is.
-    const id = pointerTarget.current;
-    pointerTarget.current = null;
-    if (!id || !jumpPointer || previous === windows || !getTiling().enabled) return;
-    const target = focusedWindow(windows);
-    if (target?.id !== id) return;
-
-    // The middle of what's on screen of it, once the layout has settled.
-    const areas = getAreas();
-    const rect = windowRect(target, areas);
-    const area = homeArea(areas, target)?.bounds;
-    if (!area) return;
-    const left = Math.max(rect.x, area.x);
-    const top = Math.max(rect.y, area.y);
-    const right = Math.min(rect.x + rect.width, area.x + area.width);
-    const bottom = Math.min(rect.y + rect.height, area.y + area.height);
-    if (right > left && bottom > top) jumpPointer({ x: (left + right) / 2, y: (top + bottom) / 2 });
-  }, [windows, state, getAreas, getTiling, jumpPointer]);
-
-  // A native app's new window is the end of its launch. After the commit,
-  // so a launching app's Dock tile never blinks out between the two.
-  const seenIds = useRef(new Set<string>());
-  useEffect(() => {
-    for (const w of windows) {
-      if (!seenIds.current.has(w.id)) endLaunching(w.appId);
-    }
-    seenIds.current = new Set(windows.map((w) => w.id));
-  }, [windows]);
 
   /** Raise a window, first showing its workspace if it's on another one. */
   const focus = useCallback((id: string) => {
-    const known = windowsRef.current.find((w) => w.id === id);
+    const known = store.get().windows.find((w) => w.id === id);
     const knownArea = known ? homeArea(getAreas(), known) : null;
     if (knownArea) currentMonitor.current = knownArea.id;
     update((s) => {
@@ -1000,12 +970,30 @@ export function useWindows(
       const ws = raise(shown.windows, id);
       return takeOverLayout(ws === shown.windows ? shown : { ...shown, windows: ws }, id, areas, getTiling());
     });
-  }, [update, getAreas, getTiling]);
+  }, [store, update, getAreas, getTiling]);
 
+  /**
+   * Focus a window from the keyboard; while windows tile, the pointer then
+   * jumps to the middle of what's on screen of it. A click or a close
+   * leaves the pointer where it is.
+   */
   const focusAndJump = useCallback((id: string) => {
-    pointerTarget.current = id;
+    const before = store.get().windows;
     focus(id);
-  }, [focus]);
+    const windows = store.get().windows;
+    if (!jumpPointer || before === windows || !getTiling().enabled) return;
+    const target = focusedWindow(windows);
+    if (target?.id !== id) return;
+    const areas = getAreas();
+    const rect = windowRect(target, areas);
+    const area = homeArea(areas, target)?.bounds;
+    if (!area) return;
+    const left = Math.max(rect.x, area.x);
+    const top = Math.max(rect.y, area.y);
+    const right = Math.min(rect.x + rect.width, area.x + area.width);
+    const bottom = Math.min(rect.y + rect.height, area.y + area.height);
+    if (right > left && bottom > top) jumpPointer({ x: (left + right) / 2, y: (top + bottom) / 2 });
+  }, [store, focus, getAreas, getTiling, jumpPointer]);
 
   /**
    * Launch an app again in one of its windows: focus it, merging in the new
@@ -1062,7 +1050,7 @@ export function useWindows(
       // re-create open() - and with it every action consumers hold - on
       // each focus, move and resize.
       // Its main window, not one it opened for a form (a `window` param).
-      const mine = windowsRef.current.filter((w) => w.appId === appId && !w.closing);
+      const mine = store.get().windows.filter((w) => w.appId === appId && !w.closing);
       const existing = mine.find((w) => w.params?.window === undefined) ?? mine[0];
       if (existing) {
         launchIn(existing.id, params, options?.replaceParams === true);
@@ -1074,7 +1062,7 @@ export function useWindows(
     // brings back the one already showing it.
     const key = app.instanceParam;
     if (key && params?.[key] !== undefined && !options?.newWindow) {
-      const existing = windowsRef.current.find((w) => w.appId === appId && !w.closing && w.params?.[key] === params[key]);
+      const existing = store.get().windows.find((w) => w.appId === appId && !w.closing && w.params?.[key] === params[key]);
       if (existing) {
         launchIn(existing.id, params, options?.replaceParams === true);
         return existing.id;
@@ -1086,7 +1074,7 @@ export function useWindows(
     // forward rather than opening twice.
     if (options?.parent !== undefined) {
       const same = sameLaunch(params);
-      const existing = windowsRef.current.find((w) => w.parent === options.parent && w.appId === appId && !w.closing && sameLaunch(w.params) === same);
+      const existing = store.get().windows.find((w) => w.parent === options.parent && w.appId === appId && !w.closing && sameLaunch(w.params) === same);
       if (existing) {
         focus(existing.id);
         return existing.id;
@@ -1208,7 +1196,7 @@ export function useWindows(
       return placed ? fitWindows({ ...s, windows }, areas) : takeOverLayout({ ...s, windows }, id, areas, getTiling());
     });
     return id;
-  }, [getApp, getAreas, getLaunchMonitor, getTiling, update, launchIn, focus]);
+  }, [store, getApp, getAreas, getLaunchMonitor, getTiling, update, launchIn, focus]);
 
   /**
    * Begin closing a window: it stays mounted, marked `closing`, while the
@@ -1220,7 +1208,7 @@ export function useWindows(
    */
   const close = useCallback((id: string) => {
     const closeOne = (id: string) => {
-      const xid = liveNativeWindow(windowsRef.current.find((w) => w.id === id));
+      const xid = liveNativeWindow(store.get().windows.find((w) => w.id === id));
       if (xid !== null) {
         closeNativeWindow(xid);
         return;
@@ -1232,16 +1220,16 @@ export function useWindows(
           : ws,
       );
       // Its child windows close with it, each asked as it would be on its own.
-      for (const child of childWindows(windowsRef.current, id)) closeOne(child.id);
+      for (const child of childWindows(store.get().windows, id)) closeOne(child.id);
     };
     closeOne(id);
-  }, [setWindows]);
+  }, [store, setWindows]);
 
   const closeApp = useCallback((appId: string) => {
     // Its windows, and those that belong to it (its file pickers).
     const ofApp = (w: WindowState) => w.appId === appId || w.params?.dockAs === appId;
     const kept = new Set<string>();
-    for (const w of windowsRef.current) {
+    for (const w of store.get().windows) {
       if (!ofApp(w)) continue;
       const xid = liveNativeWindow(w);
       if (xid !== null) closeNativeWindow(xid);
@@ -1254,7 +1242,7 @@ export function useWindows(
         ? ws.map((w) => (closes(w) ? { ...w, closing: true } : w))
         : ws,
     );
-  }, [setWindows]);
+  }, [store, setWindows]);
 
   /** Remove a window for real, once its close animation has finished. */
   const destroy = useCallback((id: string) => {
@@ -1573,7 +1561,7 @@ export function useWindows(
   );
 
   /** The whole state, for the saved session. */
-  const getSession = useCallback((): WindowSession => stateRef.current, []);
+  const getSession = useCallback((): WindowSession => store.get(), [store]);
 
   /** The monitor keyboard commands act on. */
   const commandArea = useCallback((): WorkArea | null => {
@@ -1581,9 +1569,9 @@ export function useWindows(
     if (areas.length === 0) return null;
     const current = areas.find((a) => a.id === currentMonitor.current);
     if (current) return current;
-    const focused = focusedWindow(windowsRef.current);
+    const focused = focusedWindow(store.get().windows);
     return (focused && homeArea(areas, focused)) || primaryArea(areas);
-  }, [getAreas]);
+  }, [store, getAreas]);
 
   /** What moves when monitor `areaId` goes from workspace `from` to `to`. */
   const workspaceTransitionSpec = useCallback(
@@ -1598,13 +1586,13 @@ export function useWindows(
         dir,
         bounds: area.bounds,
         clip: areas.length > 1,
-        windows: windowsRef.current
+        windows: store.get().windows
           .filter((w) => !w.minimized && !w.pinned &&
             (w.workspace === from || w.workspace === to) && homeArea(areas, w)?.id === areaId)
           .map((w) => ({ id: w.id, workspace: w.workspace, rect: windowRect(w, areas) })),
       };
     },
-    [getAreas],
+    [store, getAreas],
   );
 
   /**
@@ -1625,7 +1613,6 @@ export function useWindows(
       const current = shownWorkspace(id);
       if (current !== n) spec = workspaceTransitionSpec(id, current, n, options?.dir ?? (n > current ? 1 : -1));
     }
-    shownSince.current[id] = n;
     update((s) => showWorkspace(s.scratchpad === id ? { ...s, scratchpad: null } : s, getAreas(), id, n, true));
     if (spec) beginWorkspaceTransition(spec).land(1);
   }, [commandArea, getAreas, update, workspaceTransitionSpec, shownWorkspace]);
@@ -1637,11 +1624,11 @@ export function useWindows(
     const areas = getAreas();
     const current = shownWorkspace(area.id);
     const used = new Set([current]);
-    for (const w of windowsRef.current) {
+    for (const w of store.get().windows) {
       if (!w.closing && w.workspace !== SCRATCHPAD && homeArea(areas, w)?.id === area.id) used.add(w.workspace);
     }
     return { areaId: area.id, current, list: [...used].sort((a, b) => a - b) };
-  }, [commandArea, getAreas, shownWorkspace]);
+  }, [store, commandArea, getAreas, shownWorkspace]);
 
   const toggleScratchpad = useCallback((areaId?: string) => {
     const areas = getAreas();
@@ -1699,9 +1686,9 @@ export function useWindows(
   /** Back to the workspace the current monitor showed before (Super+Ctrl+Tab). */
   const previousWorkspace = useCallback(() => {
     const area = commandArea();
-    const previous = area ? stateRef.current.previous[area.id] : undefined;
+    const previous = area ? store.get().previous[area.id] : undefined;
     if (area && previous !== undefined) showWorkspaceOn(previous, area.id);
-  }, [commandArea, showWorkspaceOn]);
+  }, [store, commandArea, showWorkspaceOn]);
 
   /** Put a window on workspace `n` of its monitor, and with `follow`, go there too. */
   const moveToWorkspace = useCallback((id: string, n: number, follow: boolean) => {
@@ -1735,23 +1722,23 @@ export function useWindows(
     const areas = getAreas();
     const { gap, outerGap } = getTiling();
     const box = (w: WindowState) => tileBox(w.slot!, homeArea(areas, w)!, gap, outerGap);
-    const candidates = windowsRef.current
+    const candidates = store.get().windows
       .filter((w) => isShown(w) && w.id !== from.id && w.slot && !fillsLayout(w) &&
         (homeArea(areas, w)?.id !== homeArea(areas, from)?.id || w.workspace === from.workspace))
       .map((w) => ({ item: w, rect: box(w) }));
     return tileInDirection(box(from), dir, candidates);
-  }, [getAreas, getTiling]);
+  }, [store, getAreas, getTiling]);
 
   /** Make a monitor the one keyboard commands act on, its top window taking focus. */
   const focusArea = useCallback((area: WorkArea, select = focus) => {
     currentMonitor.current = area.id;
     const areas = getAreas();
-    const top = windowsRef.current.reduce<WindowState | null>(
+    const top = store.get().windows.reduce<WindowState | null>(
       (t, w) => (isShown(w) && homeArea(areas, w)?.id === area.id && (!t || w.z > t.z) ? w : t),
       null,
     );
     if (top) select(top.id);
-  }, [focus, getAreas]);
+  }, [store, focus, getAreas]);
 
   /**
    * Focus the window on screen in direction `dir` from the focused one, as
@@ -1764,12 +1751,12 @@ export function useWindows(
    */
   const focusDirection = useCallback((dir: Direction) => {
     const areas = getAreas();
-    const ws = windowsRef.current;
+    const ws = store.get().windows;
     const focused = focusedWindow(ws);
     const area = commandArea();
     if (!area) return;
     const others = ws.filter((w) => isShown(w) && w.id !== focused?.id &&
-      (stateRef.current.scratchpad !== homeArea(areas, w)?.id || w.workspace === SCRATCHPAD));
+      (store.get().scratchpad !== homeArea(areas, w)?.id || w.workspace === SCRATCHPAD));
     const isTile = !!focused?.slot;
     const blocked = focused?.presentation === 'screen' || (!!focused && isTile && fillsLayout(focused));
     const next = blocked
@@ -1827,7 +1814,7 @@ export function useWindows(
           here.filter((w) => !w.slot).map((w) => ({ item: w, rect: windowRect(w, areas) })),
         );
     if (round) focusAndJump(round.id);
-  }, [commandArea, focusAndJump, focusArea, getAreas, getTiling, neighborArea, tileBeside]);
+  }, [store, commandArea, focusAndJump, focusArea, getAreas, getTiling, neighborArea, tileBeside]);
 
   /** Focus the next monitor (or, with -1, the one before), as Hyprland's `focusmonitor +1`. */
   const focusMonitor = useCallback((step: 1 | -1) => {
@@ -1841,13 +1828,13 @@ export function useWindows(
   /** Send a window to the monitor in direction `dir`, onto the workspace it shows. */
   const moveToMonitor = useCallback((id: string, dir: Direction) => {
     const areas = getAreas();
-    const w = windowsRef.current.find((x) => x.id === id);
+    const w = store.get().windows.find((x) => x.id === id);
     const from = w ? homeArea(areas, w) : null;
     const to = from ? neighborArea(from, dir) : null;
     if (!from || !to) return;
     currentMonitor.current = to.id;
     setWindows((ws) => raise(ws.map((x) => (x.id === id ? carryTo(x, from, to) : x)), id));
-  }, [getAreas, neighborArea, setWindows]);
+  }, [store, getAreas, neighborArea, setWindows]);
 
   /**
    * Trade places between two tiled windows: their tiles, and if they're on
@@ -1891,7 +1878,7 @@ export function useWindows(
    */
   const swapDirection = useCallback((dir: Direction) => {
     const areas = getAreas();
-    const focused = focusedWindow(windowsRef.current);
+    const focused = focusedWindow(store.get().windows);
     if (!focused) return;
     if (focused.tiled && !focused.maximized) {
       const other = tileBeside(focused, dir);
@@ -1918,7 +1905,7 @@ export function useWindows(
     } else {
       minimize(focused.id);
     }
-  }, [getAreas, maximize, minimize, swapTiles, tile, tileBeside, unmaximize]);
+  }, [store, getAreas, maximize, minimize, swapTiles, tile, tileBeside, unmaximize]);
 
   /**
    * Take a tiled window out of its tile to be dragged, as Hyprland does: it
@@ -1965,8 +1952,8 @@ export function useWindows(
 
   /** The rect a tile being dragged would take, dropped at a point, for the drag's outline. */
   const tileDropRect = useCallback(
-    (id: string, x: number, y: number): Rect | null => planTileDrop(stateRef.current, id, x, y)?.rect ?? null,
-    [planTileDrop],
+    (id: string, x: number, y: number): Rect | null => planTileDrop(store.get(), id, x, y)?.rect ?? null,
+    [store, planTileDrop],
   );
 
   /**
@@ -2073,7 +2060,7 @@ export function useWindows(
    * far right and down, as Hyprland's `resizeactive` (see resizeLeaf).
    */
   const resizeBy = useCallback((id: string, dx: number, dy: number) => {
-    const w = windowsRef.current.find((x) => x.id === id);
+    const w = store.get().windows.find((x) => x.id === id);
     if (!w || w.maximized || w.snapped || hasCustomShape(w)) return;
     if (!w.tiled) {
       resize(id, {
@@ -2090,7 +2077,7 @@ export function useWindows(
       const next = t.resized(dx, dy);
       return next === t.tree ? s : { ...s, trees: { ...s.trees, [t.key]: next! } };
     });
-  }, [resize, treeOf, update]);
+  }, [store, resize, treeOf, update]);
 
   /**
    * Where every tile of a window's layout would be with that window's
@@ -2100,7 +2087,7 @@ export function useWindows(
    */
   const tileResizeRects = useCallback(
     (id: string, dx: number, dy: number, edges: ResizeEdges): Map<string, Rect> | null => {
-      const s = stateRef.current;
+      const s = store.get();
       const t = treeOf(s, id);
       if (!t) return null;
       const byId = new Map(s.windows.map((w) => [w.id, w]));
@@ -2112,7 +2099,7 @@ export function useWindows(
       }
       return out;
     },
-    [treeOf],
+    [store, treeOf],
   );
 
   /** Resize a tile by its `edges`, dragged by `dx` / `dy` (the end of a mouse resize). */
@@ -2247,11 +2234,10 @@ export function useWindows(
   }, [update]);
 
   // The actions object is referentially stable for the lifetime of the
-  // desktop (all callbacks have stable identities except `open`, which only
-  // changes when the installed-app list changes). Components that only
-  // dispatch actions subscribe to this via WindowActionsContext and are NOT
-  // re-rendered when window state changes - that's what lets memo(Window)
-  // and memo(DockItem) actually skip work.
+  // desktop, as every parameter is. Components that only dispatch actions
+  // subscribe to this via WindowActionsContext and are NOT re-rendered when
+  // window state changes - that's what lets memo(Window) and memo(DockItem)
+  // actually skip work - and the session's services keep it from the start.
   const actions = useMemo(
     () => ({
       open,
@@ -2308,14 +2294,8 @@ export function useWindows(
     [open, launchIn, close, closeApp, destroy, minimize, focus, move, resize, maximize, unmaximize, tile, setSnapSplit, toggleMaximize, cycleFocus, setFrameless, setTitle, setIcon, setAccent, fitToAreas, setCurrentMonitor, showWorkspaceOn, stepWorkspace, workspaceSteps, beginWorkspaceSwipe, previousWorkspace, moveToWorkspace, toggleScratchpad, moveToScratchpad, focusDirection, swapDirection, moveToMonitor, focusMonitor, moveWorkspaceToMonitor, liftTile, dropTile, tileDropRect, toggleFloating, toggleSplit, togglePseudo, toggleZoom, togglePop, togglePin, resizeBy, tileResizeRects, resizeTile, relayout, present, adoptSession, getSession],
   );
 
-  // Back-compat full manager: state + actions in one object. Its identity
-  // changes on every window mutation, so only components that genuinely
-  // need `windows` should consume it. `active` is the workspace each
-  // monitor shows (see activeWorkspace).
-  return useMemo(() => ({ windows, active, scratchpad, actions, ...actions }), [windows, active, scratchpad, actions]);
+  return { store: store as WindowStore, actions };
 }
 
-export type WindowManager = ReturnType<typeof useWindows>;
-
 /** The stable action set of the window manager (no state). */
-export type WindowActions = WindowManager['actions'];
+export type WindowActions = ReturnType<typeof useWindows>['actions'];

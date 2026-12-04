@@ -1594,10 +1594,11 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
   }, [windowId]);
 
   // ---- moving from inside the app ----
-  // Main forwards the guest's pointer moves to its element (GuestInputHost),
-  // so the window follows at once; those stop when the pointer leaves the
-  // guest, so a cover over the desktop takes the pointer over a frame or two
-  // later and follows it anywhere. The app never sees the release: it's told.
+  // Main forwards the guest's pointer moves to its element
+  // (src/lib/session/services/guestInput.ts), so the window follows at once;
+  // those stop when the pointer leaves the guest, so a cover over the desktop
+  // takes the pointer over a frame or two later and follows it anywhere. The
+  // app never sees the release: it's told.
   useEffect(() => {
     if (!moving) return;
     const el = surface.current?.element() ?? iframe.current;

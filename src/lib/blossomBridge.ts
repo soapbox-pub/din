@@ -5,7 +5,7 @@
  * The blossom: protocol handler runs in the main process
  * (electron/blossom.mts), which has no Nostr client. When a link's own
  * servers don't have its file, main asks here for the servers its authors
- * list (kind 10063) and the user's own; `BlossomBridgeHost` subscribes with
+ * list (kind 10063) and the user's own; `session/services/blossomBridge.ts` subscribes with
  * `onRequest` and answers with `respond`. The answer is only where to look:
  * main checks every byte against the hash.
  *

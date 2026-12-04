@@ -44,12 +44,11 @@ import { KeyboardMenuItem } from '@/components/desktop/KeyboardIndicator';
 import type { TaskbarStyle } from '@/contexts/AppContext';
 import { BarSideContext } from '@/contexts/BarSideContext';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useDockWindows, useFocusedWindowId, useWindowActions } from '@/contexts/WindowManagerContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useDragReorder } from '@/hooks/useDragReorder';
 import { useLoggedInAccounts } from '@/hooks/useLoggedInAccounts';
 import { usePinnedApps, useTileBadges } from '@/hooks/usePinnedApps';
-import { dockWindows, focusedWindow } from '@/hooks/useWindows';
 import { getAvatarShape } from '@/lib/avatarShape';
 import { useLaunching, useLaunchingApps } from '@/lib/appLaunches';
 import type { AppBadge } from '@/lib/appBadges';
@@ -292,7 +291,6 @@ function StartSidebar({ onPower }: { onPower: (action: PowerAction) => void }) {
  * for each of them in its place instead, dragged together.
  */
 function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boolean }) {
-  const { windows } = useWindowManager();
   const actions = useWindowActions();
   const { closeApp } = actions;
   const { getApp, canUninstall, uninstallApp } = useInstalledApps();
@@ -333,7 +331,7 @@ function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boole
   // As in the Dock: unless it shows every workspace's windows, one on a
   // workspace its monitor isn't showing has no button until it's back.
   const { config } = useAppContext();
-  const shownWindows = dockWindows(windows, config.dockAllWorkspaces);
+  const shownWindows = useDockWindows(config.dockAllWorkspaces);
   const running = [...new Set([...shownWindows.map((w) => windowTile(w, getApp)), ...launching])];
   const pinnedIds = pinned.filter((id) => getApp(id));
   const rank = (id: string) => {
@@ -345,7 +343,7 @@ function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boole
     .sort((a, b) => rank(a) - rank(b));
   const entryIds = [...pinnedIds, ...unpinnedIds];
   const badgeOf = useTileBadges(tileOf);
-  const activeWindow = focusedWindow(windows);
+  const activeWindowId = useFocusedWindowId();
 
   const reorder = useDragReorder({
     ids: entryIds,
@@ -401,7 +399,7 @@ function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boole
                   sizes={sizes}
                   registerRef={registerRef}
                   appWindows={appWindows}
-                  activeWindowId={activeWindow?.id ?? null}
+                  activeWindowId={activeWindowId}
                   controls={controls}
                   windowControls={windowControls}
                   isPinned={pinned.includes(appId)}
@@ -419,7 +417,7 @@ function TaskButtons({ sizes, separate }: { sizes: TaskbarSizes; separate: boole
                 sizes={sizes}
                 registerRef={registerRef}
                 appWindows={appWindows}
-                activeWindowId={activeWindow?.id ?? null}
+                activeWindowId={activeWindowId}
                 controls={controls}
                 isPinned={pinned.includes(appId)}
                 badge={badgeOf(appId)}

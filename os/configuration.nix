@@ -1468,7 +1468,7 @@ in
   # on an unencrypted disk with no swap to hibernate to) shuts it down
   # cleanly. 4% rather than its default 2%, since a worn battery's last
   # percent or two often isn't there, and the computer would just die. Din
-  # warns before then (src/components/desktop/BatteryWarningHost.tsx), at
+  # warns before then (src/lib/session/services/batteryWarning.ts), at
   # 20%, and at 10% and 5% with a warning that stays up.
   services.power-profiles-daemon.enable = true;
   services.upower = {

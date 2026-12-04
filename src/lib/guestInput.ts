@@ -4,10 +4,11 @@
  *
  * Pointer input inside Electron <webview> guests (browser tabs, web apps,
  * devtools panes) goes to the guest's document and never reaches the shell's.
- * The main process observes it and forwards what the shell reacts to;
- * GuestInputHost replays it on the guest's <webview> element as DOM events.
- * Coordinates are in DIPs: `x`/`y` in the guest's view, `sx`/`sy` (when the
- * event carried a screen position) in the shell's.
+ * The main process observes it and forwards what the shell reacts to; the
+ * guestInput service (src/lib/session/services/guestInput.ts) replays it on
+ * the guest's <webview> element as DOM events. Coordinates are in DIPs:
+ * `x`/`y` in the guest's view, `sx`/`sy` (when the event carried a screen
+ * position) in the shell's.
  *
  * In a plain browser (`npm run dev:browser`) the bridge is absent.
  */

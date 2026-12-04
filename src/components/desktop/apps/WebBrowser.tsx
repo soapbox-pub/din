@@ -119,7 +119,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { AppIcon } from '@/shared/AppIcon';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
+import { sameItems } from '@/lib/windowStore';
 import { useWindowTitlebar } from '@/contexts/WindowTitlebarContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useWindowAccent } from '@/contexts/WindowAccentContext';
@@ -1998,7 +1999,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // buttons). The same shortcut inside a page arrives as a `toggle` command
   // from the main process instead (see the devtools.onCommand effect).
   // Ctrl+T / Ctrl+W / Ctrl+L never reach here: the desktop's global handler
-  // (DesktopHotkeys) captures them and routes them via the hotkey bus below.
+  // (src/lib/session/services/desktopHotkeys.ts) captures them and routes them via the hotkey bus below.
   const onToolbarKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (!devtools) return;
@@ -2012,7 +2013,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   );
 
   // Browser hotkeys pressed while this window is focused (keyboard focus in
-  // the shell DOM): routed here by DesktopHotkeys, scoped by window id.
+  // the shell DOM): routed here by the desktop hotkeys
+  // (src/lib/session/services/desktopHotkeys.ts), scoped by window id.
   useEffect(() => {
     return consumeBrowserHotkeys((hotkey) => {
       if (hotkey.windowId !== windowId) return;
@@ -2093,7 +2095,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     if (!bridge) return;
     return bridge.onShortcut((shortcut) => {
       // Window cycling, the apps menu, the assistant, the System Monitor, the
-      // security options and screenshot keys are desktop-wide; DesktopHotkeys and the
+      // security options and screenshot keys are desktop-wide; the desktop hotkeys and the
       // WindowSwitcher own them.
       if (
         shortcut.action === 'cycle-windows' ||
@@ -2499,7 +2501,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
  *
  * Renders nothing. Kept as a separate component because it's the browser's
  * only consumer of window STATE - subscribing in WebBrowser itself would
- * re-render the entire browser tree on every desktop window commit.
+ * re-render the entire browser tree whenever a desktop window comes or goes.
  */
 function UndockedDevToolsReconciler({
   tabsRef,
@@ -2508,19 +2510,19 @@ function UndockedDevToolsReconciler({
   tabsRef: React.RefObject<Tab[]>;
   updateTab: (id: string, patch: Partial<Tab>) => void;
 }) {
-  const { windows } = useWindowManager();
+  const ids = useWindowSelector((s) => s.windows.map((w) => w.id), sameItems);
 
   useEffect(() => {
     for (const tab of tabsRef.current) {
       if (
         tab.dock === 'window' &&
         tab.undockedWindowId &&
-        !windows.some((w) => w.id === tab.undockedWindowId)
+        !ids.includes(tab.undockedWindowId)
       ) {
         updateTab(tab.id, { dock: 'closed', undockedWindowId: null });
       }
     }
-  }, [windows, tabsRef, updateTab]);
+  }, [ids, tabsRef, updateTab]);
 
   return null;
 }

@@ -9,7 +9,7 @@ import { usePickingHost } from '@/components/desktop/assistant/usePickingHost';
 import { cn } from '@/lib/utils';
 import { Composer, type ComposerHandle } from '@/shared/assistant/Composer';
 import { ModelPicker } from '@/shared/assistant/ModelPicker';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useFocusedWindowId, useWindowActions, useWindowStore } from '@/contexts/WindowManagerContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import {
   assistantKeys,
@@ -45,7 +45,7 @@ import {
 import { cancelDictation, elementTarget, getDictationState, startDictation } from '@/lib/dictation';
 import { ASSISTANT_APP_ID, assistantDoneKey, assistantNotificationKey } from '@/lib/assistantNotifications';
 import { closeNotification, closeNotificationByKey, notify } from '@/lib/notificationCenter';
-import { focusedWindow, type WindowState } from '@/hooks/useWindows';
+import { focusedWindow } from '@/hooks/useWindows';
 import { bundledIconProps } from '@/shared/iconSizes';
 
 const SOURCE = { appId: ASSISTANT_APP_ID, name: 'Assistant' };
@@ -99,8 +99,7 @@ function AssistantNotifications() {
  * that conversation: there's nothing left in it to tell.
  */
 function useDismissWhenViewed() {
-  const { windows } = useWindowManager();
-  const viewed = useViewedSession(focusedWindow(windows)?.id ?? null);
+  const viewed = useViewedSession(useFocusedWindowId());
   useEffect(() => {
     if (viewed) closeNotificationByKey(doneKey(viewed));
   }, [viewed]);
@@ -113,14 +112,10 @@ const doneKey = assistantDoneKey;
  * in front shows it (apps say what they show, setViewedSession).
  */
 function useIsWatching(): (sessionID: string) => boolean {
-  const { windows } = useWindowManager();
-  const windowsRef = useRef<WindowState[]>(windows);
-  useEffect(() => {
-    windowsRef.current = windows;
-  }, [windows]);
+  const store = useWindowStore();
   return (sessionID) => {
     if (!document.hasFocus()) return false;
-    const top = focusedWindow(windowsRef.current);
+    const top = focusedWindow(store.get().windows);
     return top !== null && isViewedIn(top.id, sessionID);
   };
 }

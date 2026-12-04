@@ -1,20 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Wallpaper } from './Wallpaper';
-import { BootScreenSync } from './BootScreenSync';
 import { Dock } from './Dock';
-import { DesktopHotkeys } from './DesktopHotkeys';
-import { MouseHost } from './MouseHost';
-import { WorkspaceSwipeHost } from './WorkspaceSwipeHost';
-import { DeviceBatteryHost } from './DeviceBatteryHost';
-import { BatteryWarningHost } from './BatteryWarningHost';
-import { ResourceAlertsHost } from './ResourceAlertsHost';
-import { AssistantHost } from './AssistantHost';
-import { DesktopAssistantHost } from './assistant/DesktopAssistantHost';
-import { SecurityOptions } from './SecurityOptions';
-import { ScreenshotHost } from './ScreenshotHost';
-import { ScreenRecordingHost } from './ScreenRecordingHost';
 import { MenuBar } from './MenuBar';
-import { menuBarWindow, paintsBarStrip } from '@/lib/menuBarWindow';
 import { Taskbar } from './Taskbar';
 import { setPauseMediaWhileRecording } from '@/lib/mediaPause';
 import { setSpeechVoice } from '@/lib/speech';
@@ -23,70 +10,34 @@ import { cn } from '@/lib/utils';
 import { getMouseBridge } from '@/lib/mouse';
 import { VolumeOsd } from './VolumeOsd';
 import { WorkspaceOsd } from './WorkspacesIndicator';
-import { Announcer } from './Announcer';
 import { DictationOverlay } from './DictationOverlay';
 import { BrightnessOsd } from './BrightnessOsd';
 import { KeyboardLayoutOsd } from './KeyboardIndicator';
 import { ScreenDimmer } from './ScreenDimmer';
 import { NotificationPopups } from './NotificationPopups';
-import { SystemNotificationsHost } from './SystemNotificationsHost';
-import { MailHost } from './MailHost';
-import { PhoneHost } from './PhoneHost';
-import { QuickShareHost } from './QuickShareHost';
-import { ShareSheetHost } from './ShareSheetHost';
-import { GuestInputHost } from './GuestInputHost';
-import { MenuHost } from '@/components/desktop/MenuHost';
-import { CursorEffectsLayer } from './CursorEffectsLayer';
-import { DinDragOverlay } from './DinDragOverlay';
-import { Window } from './Window';
 import { WindowSwitcher } from './WindowSwitcher';
 import { FilePickerProvider } from './FilePickerProvider';
-import { FilePickerBridgeHost } from './FilePickerBridgeHost';
 import { DesktopBackgroundProvider } from './DesktopBackgroundProvider';
 import { DesktopMenu } from './DesktopMenu';
 import { InstalledAppsProvider } from './InstalledAppsProvider';
-import { BrowserExtensionHost } from './BrowserExtensionHost';
-import { ExtensionPopupHost } from './ExtensionPopupHost';
-import { PasskeyPrompt } from './PasskeyPrompt';
-import { PasswordAutofillHost } from './PasswordAutofillHost';
-import { NostrBridgeHost } from './NostrBridgeHost';
-import { HighlightBridgeHost } from './HighlightBridgeHost';
-import { NsiteBridgeHost } from './NsiteBridgeHost';
-import { BlossomBridgeHost } from './BlossomBridgeHost';
-import { PromptHost } from './PromptHost';
-import { AdminPromptHost, PolkitPromptHost } from './AdminPrompt';
-import { ProgramSignerHost } from './ProgramSignerPrompt';
-import { ScreenSharePicker } from './ScreenShareHost';
-import { EyeDropperHost } from './EyeDropperHost';
 import { NativeDisplayHost } from './NativeDisplayHost';
-import { SystemEventsHost } from './SystemEventsHost';
-import { NativeLinksHost } from './NativeLinksHost';
-import { LaunchHost } from './LaunchHost';
-import { CommandHost } from './CommandHost';
-import { CustomizeAutoOpen } from './CustomizeAutoOpen';
-import { InstallerAutoOpen } from './InstallerAutoOpen';
-import { UpdateNotifier } from './UpdateNotifier';
-import { AirPlayOsd, AirPlayPromptHost } from './AirPlayIndicator';
-import { BluetoothPromptHost } from './BluetoothIndicator';
-import { VolumesHost } from './VolumesHost';
-import { PrintHost } from './PrintHost';
-import { PageFullscreenHost } from './PageFullscreenHost';
-import { WindowSessionHost } from './WindowSessionHost';
-import { GamePerformanceHost } from './GamePerformanceHost';
+import { AirPlayOsd } from './AirPlayIndicator';
+import { SessionServices } from './SessionServices';
+import { ScratchpadBackdrop, UnderFullscreen, WindowStack } from './WindowStack';
 import { WidgetsProvider } from './widgets/WidgetsProvider';
 import { WidgetLayer } from './widgets/WidgetLayer';
 import { DesktopIconsProvider } from './icons/DesktopIconsProvider';
 import { DesktopIconLayer } from './icons/DesktopIconLayer';
+import { DesktopAssistantHost } from './assistant/DesktopAssistantHost';
 import { WINDOW_GESTURE_ATTR } from '@/shared/liquidGlass';
-import { homeArea, isShown, SCRATCHPAD, SCRATCHPAD_BACKDROP_Z, useWindows, windowRect, windowStackZ, type TilingSettings, type WindowState } from '@/hooks/useWindows';
+import { homeArea, SCRATCHPAD, useWindows, type TilingSettings } from '@/hooks/useWindows';
 import { useAppContext } from '@/hooks/useAppContext';
 import { warmUpWindowEffects } from '@/lib/effects';
 import { getScreenshotBridge } from '@/lib/screenshot';
-import { useMovingWindows } from '@/lib/windowGestures';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { WindowActionsContext, WindowManagerContext } from '@/contexts/WindowManagerContext';
+import { WindowActionsContext, WindowStoreContext } from '@/contexts/WindowManagerContext';
 import { useMonitors, WorkAreasContext } from '@/contexts/MonitorsContext';
-import { contains, primaryArea, rectStyle, workAreas, type WorkArea } from '@/lib/monitors';
+import { contains, workAreas, type WorkArea } from '@/lib/monitors';
 import { restoreCursorTryOn } from '@/lib/cursorTryOn';
 
 /** The least time between workspace steps from Super and the wheel, so one flick is one step. */
@@ -95,106 +46,11 @@ const WORKSPACE_WHEEL_MS = 200;
 /** How long after a click a window it opens still counts as opened by it. */
 const LAUNCH_POINTER_MS = 2000;
 
-
 /**
- * The windows another one wholly covers: one above it, at rest, whose rect
- * contains its own. Nothing of a covered window shows but a blur of it
- * through the frosted chrome on top, so Window hides it, and its pages stop
- * painting and animating for nobody (a maximized terminal over a stack of
- * browser windows was the case that ran hot). Frameless windows don't
- * cover: they draw what they like, transparency included. A window mid-
- * gesture doesn't either, since its committed rect isn't where it's painted.
+ * The overlays take no props: memoized, so the session re-rendering (its
+ * monitors or settings changing) doesn't re-render them. What reads the
+ * windows reads them from the store.
  */
-function coveredWindows(
-  windows: WindowState[],
-  areas: WorkArea[],
-  moving: ReadonlySet<string>,
-): Set<string> {
-  const shown = windows.filter(isShown);
-  const covers = shown
-    .filter((w) => !w.frameless && !moving.has(w.id))
-    .map((w) => ({ z: windowStackZ(w), rect: windowRect(w, areas) }));
-  const covered = new Set<string>();
-  for (const w of shown) {
-    if (moving.has(w.id)) continue;
-    const r = windowRect(w, areas);
-    const z = windowStackZ(w);
-    const hidden = covers.some(
-      (c) =>
-        c.z > z &&
-        c.rect.x <= r.x &&
-        c.rect.y <= r.y &&
-        c.rect.x + c.rect.width >= r.x + r.width &&
-        c.rect.y + c.rect.height >= r.y + r.height,
-    );
-    if (hidden) covered.add(w.id);
-  }
-  return covered;
-}
-
-/**
- * The session's hosts and overlays take no props: memoized, so the session
- * re-rendering as windows open, move and raise doesn't re-render all of them
- * (and every dialog and menu in them). What reads the windows reads them
- * from context.
- */
-const SessionHosts = memo(function SessionHosts() {
-  return (
-    <>
-      <FilePickerBridgeHost />
-      <BrowserExtensionHost />
-      <ExtensionPopupHost />
-      <PasswordAutofillHost />
-      <PasskeyPrompt />
-      <NostrBridgeHost />
-      <HighlightBridgeHost />
-      <NsiteBridgeHost />
-      <BlossomBridgeHost />
-      <PromptHost />
-      <AdminPromptHost />
-      <PolkitPromptHost />
-      <ProgramSignerHost />
-      <ScreenSharePicker />
-      <EyeDropperHost />
-      <DesktopHotkeys />
-      <MouseHost />
-      <WorkspaceSwipeHost />
-      <BatteryWarningHost />
-      <DeviceBatteryHost />
-      <ResourceAlertsHost />
-      <AssistantHost />
-      <SecurityOptions />
-      <ScreenshotHost />
-      <ScreenRecordingHost />
-      <SystemEventsHost />
-      <NativeLinksHost />
-      <LaunchHost />
-      <CommandHost />
-      <SystemNotificationsHost />
-      <PhoneHost />
-      <MailHost />
-      <QuickShareHost />
-      <ShareSheetHost />
-      <GuestInputHost />
-      <MenuHost />
-      <CursorEffectsLayer />
-      <DinDragOverlay />
-      <InstallerAutoOpen />
-      <CustomizeAutoOpen />
-      <UpdateNotifier />
-      <AirPlayPromptHost />
-      <BluetoothPromptHost />
-      <VolumesHost />
-      <PrintHost />
-      <PageFullscreenHost />
-      <GamePerformanceHost />
-      <BootScreenSync />
-      <WindowSessionHost />
-      <Announcer />
-    </>
-  );
-});
-
 const SessionOverlays = memo(function SessionOverlays() {
   return (
     <>
@@ -232,7 +88,14 @@ const WARM_UP_DELAY_MS = 5_000;
 
 /** Inner session so the window manager can resolve installed web apps. */
 function DesktopSession() {
-  const { getApp } = useInstalledApps();
+  // Stable, so the window manager's actions are: what it resolves is the
+  // installed apps as they are when it asks.
+  const { getApp: currentGetApp } = useInstalledApps();
+  const getAppRef = useRef(currentGetApp);
+  useLayoutEffect(() => {
+    getAppRef.current = currentGetApp;
+  }, [currentGetApp]);
+  const getApp = useCallback((id: string) => getAppRef.current(id), []);
   const { monitors } = useMonitors();
   // Shared with the Dock so it can translate window coordinates (which are
   // relative to the workspace) into viewport space for intersection checks.
@@ -340,8 +203,8 @@ function DesktopSession() {
     void getMouseBridge()?.jump(x + origin.left - screen.left, y + origin.top - screen.top)
       .catch(console.warn);
   }, []);
-  const manager = useWindows(getApp, getAreas, getLaunchMonitor, getTiling, getPointer, jumpPointer);
-  const { fitToAreas, relayout, setCurrentMonitor, focus, stepWorkspace, getSession } = manager.actions;
+  const { store, actions } = useWindows(getApp, getAreas, getLaunchMonitor, getTiling, getPointer, jumpPointer);
+  const { fitToAreas, relayout, setCurrentMonitor, focus, stepWorkspace, getSession } = actions;
   // While windows tile, focus follows the pointer onto floating windows too
   // (Hyprland's follow_mouse; tiles handle it themselves, in Window). Only a
   // real move counts, so a layout change sliding another window under a
@@ -404,35 +267,19 @@ function DesktopSession() {
   useEffect(() => {
     fitToAreas(areas);
   }, [areas, fitToAreas]);
-  const scratchpadArea = areas.find((area) => area.id === manager.scratchpad);
-  const scratchpadEmpty = scratchpadArea !== undefined && !manager.windows.some((w) => w.workspace === SCRATCHPAD && isShown(w));
-  const scratchpadBackdrop = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (scratchpadEmpty) scratchpadBackdrop.current?.focus({ preventScroll: true });
-  }, [scratchpadEmpty, scratchpadArea?.id]);
-  // The backdrop takes focus when there are no scratchpad windows to focus.
-  const topZ = manager.windows.reduce(
-    (max, w) => (isShown(w) ? Math.max(max, w.z) : max),
-    0,
-  );
-  const moving = useMovingWindows();
-  const covered = coveredWindows(manager.windows, areas, moving);
-  const barArea = primaryArea(areas);
-  const barWindow = taskbar ? null : menuBarWindow(manager.windows, barArea);
-  const primaryFullscreen = manager.windows.some((w) => isShown(w) && w.presentation === 'screen' && homeArea(areas, w)?.primary);
 
   return (
-    <WindowManagerContext.Provider value={manager}>
-      <WindowActionsContext.Provider value={manager.actions}>
+    <WindowStoreContext.Provider value={store}>
+      <WindowActionsContext.Provider value={actions}>
         <WorkAreasContext.Provider value={areas}>
           <WidgetsProvider>
             <DesktopIconsProvider>
               <FilePickerProvider>
                 <DesktopBackgroundProvider>
                   <DesktopAssistantHost>
-                    <SessionHosts />
+                    <SessionServices />
                     <Wallpaper backdrop={<DesktopMenu />}>
-                      {!taskbar && <div className={cn('contents', primaryFullscreen && 'invisible')}><MenuBar /></div>}
+                      {!taskbar && <UnderFullscreen areas={areas}><MenuBar /></UnderFullscreen>}
 
                       {/* Workspace area - windows render here. It's the primary
                           monitor below the menu bar, but windows may sit outside it on
@@ -458,45 +305,13 @@ function DesktopSession() {
                         {/* ~/Desktop's icons and the widgets: over the wallpaper, under every window. */}
                         <DesktopIconLayer />
                         <WidgetLayer />
-                        {/* A dim, not a blur: one over the whole monitor redraws whatever moves behind it. */}
-                        {scratchpadArea && (
-                          <button
-                            ref={scratchpadBackdrop}
-                            type="button"
-                            aria-label="Hide scratchpad"
-                            className="flex justify-center bg-black/55 pt-3 text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white"
-                            style={{ ...rectStyle(scratchpadArea), zIndex: SCRATCHPAD_BACKDROP_Z }}
-                            onClick={() => manager.toggleScratchpad(scratchpadArea.id)}
-                            onKeyDown={(event) => {
-                              if (event.key !== 'Escape') return;
-                              event.stopPropagation();
-                              manager.toggleScratchpad(scratchpadArea.id);
-                            }}
-                          >
-                            <span className="flex h-fit flex-col items-center gap-2">
-                              <span className="rounded-full bg-black/60 px-3 py-1 text-xs font-medium">
-                                Scratchpad
-                              </span>
-                              {scratchpadEmpty && <span className="text-sm">Open an app to add a window here</span>}
-                            </span>
-                          </button>
-                        )}
-                        {manager.windows.map((win) => (
-                          <Window
-                            key={win.id}
-                            window={win}
-                            stackZ={windowStackZ(win)}
-                            isTop={isShown(win) && win.z === topZ &&
-                              !(scratchpadEmpty && homeArea(areas, win)?.id === scratchpadArea?.id)}
-                            covered={covered.has(win.id)}
-                            onBar={!taskbar && paintsBarStrip(win, barWindow, barArea)}
-                          />
-                        ))}
+                        <ScratchpadBackdrop areas={areas} />
+                        <WindowStack areas={areas} taskbar={taskbar} />
                       </main>
 
-                      <div className={cn('contents', primaryFullscreen && 'invisible')}>
+                      <UnderFullscreen areas={areas}>
                         {taskbar ? <Taskbar /> : <Dock workspaceRef={workspaceRef} />}
-                      </div>
+                      </UnderFullscreen>
                       <SessionOverlays />
                     </Wallpaper>
                   </DesktopAssistantHost>
@@ -506,6 +321,6 @@ function DesktopSession() {
           </WidgetsProvider>
         </WorkAreasContext.Provider>
       </WindowActionsContext.Provider>
-    </WindowManagerContext.Provider>
+    </WindowStoreContext.Provider>
   );
 }

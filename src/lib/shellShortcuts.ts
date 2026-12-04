@@ -55,7 +55,7 @@
  *
  * In a plain browser (`npm run dev:browser`) the bridge is absent; the tab
  * management shortcuts are handled by DOM keydown listeners instead (see
- * DesktopHotkeys and the Web Browser app), which see all keys because there
+ * session/services/desktopHotkeys.ts and the Web Browser app), which see all keys because there
  * are no guests. Shortcuts that would clash with the host browser itself
  * (Ctrl+F, reload, tab/history navigation) are NOT intercepted there - the
  * host keeps them.
@@ -160,7 +160,7 @@ export type ShellShortcut =
        * A touchpad's three-finger swipe sideways, from din-shell, as it
        * goes: it begins, its travel so far (`dx`, in libinput's pointer
        * units, fingers going right counting up) each time it moves, and it
-       * ends, or is cancelled (WorkspaceSwipeHost.tsx).
+       * ends, or is cancelled (src/lib/session/services/workspaceSwipe.ts).
        */
       action: 'workspace-swipe';
       phase: 'begin' | 'update' | 'end' | 'cancel';

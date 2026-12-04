@@ -225,7 +225,7 @@ origin.
 One connection is one launch: the command sends a JSON line, and main
 serves the app's files at its origin (`serveLaunched`, from
 `din-apps.mts`'s `din:` handler), reads its manifest and icon, and hands
-the launch to the desktop (`dinos.launch.onOpen`). `LaunchHost` registers
+the launch to the desktop (`dinos.launch.onOpen`). `src/lib/session/services/launch.ts` registers
 the app (`src/lib/launchedApps.ts`) and opens its window, whose body is
 `LaunchedAppFrame` asking about permissions in front of a `DinAppFrame`.
 Main hears back when the window opened, when it closed, and when the app

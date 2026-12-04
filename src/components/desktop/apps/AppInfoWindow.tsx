@@ -27,7 +27,7 @@ import { sanitizeImageUrl } from '@/lib/sanitizeUrl';
 import { SITE_CAPABILITIES } from '@/lib/siteCapabilities';
 import { cn } from '@/lib/utils';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowActions, useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
 import { useWindowIcon } from '@/contexts/WindowIconContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
@@ -287,7 +287,6 @@ function MainPage({
   onPage: (page: Page) => void;
 }) {
   const { getApp, uninstallApp, linkedWebsites } = useInstalledApps();
-  const { windows } = useWindowManager();
   const { open, closeApp } = useWindowActions();
   const [, setPinned] = usePinnedApps();
   useNotificationCenter();
@@ -300,7 +299,7 @@ function MainPage({
     enabled: Boolean(store && facts.nsiteHost),
   });
   const [confirming, setConfirming] = useState(false);
-  const running = windows.filter((w) => !w.closing && windowTile(w, getApp) === facts.id).length;
+  const running = useWindowSelector((s) => s.windows.filter((w) => !w.closing && windowTile(w, getApp) === facts.id).length);
 
   // As the Dock's Close all windows: the app's own, and those under its tile.
   const stop = () => {

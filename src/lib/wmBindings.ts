@@ -10,7 +10,8 @@
  * A shortcut is written as its modifiers besides Super, then the key's
  * code: 'KeyT', 'Shift+KeyT', 'Shift+Ctrl+Alt+ArrowLeft'.
  *
- * Keys pressed in the shell (or a native app) reach DesktopHotkeys; keys
+ * Keys pressed in the shell (or a native app) reach
+ * src/lib/session/services/desktopHotkeys.ts; keys
  * pressed inside a web page are claimed by the Electron host and forwarded
  * as the 'wm' shell shortcut (electron/main.mts).
  */

@@ -1,5 +1,4 @@
-import { useEffect } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import type { SessionContext } from '../context';
 
 declare global {
   interface Dinos {
@@ -23,16 +22,11 @@ const QUERIES_BY_TOPIC: Record<string, string[][]> = {
  * every few seconds meant spawning tools from the main process on a timer,
  * which froze window drags each time.
  */
-export function SystemEventsHost() {
-  const queryClient = useQueryClient();
-
-  useEffect(() => {
-    return window.dinos?.systemEvents?.onChanged((topic) => {
-      for (const queryKey of QUERIES_BY_TOPIC[topic] ?? []) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-    });
-  }, [queryClient]);
-
-  return null;
+export default function systemEvents(ctx: SessionContext): () => void {
+  const stop = window.dinos?.systemEvents?.onChanged((topic) => {
+    for (const queryKey of QUERIES_BY_TOPIC[topic] ?? []) {
+      void ctx.queryClient.invalidateQueries({ queryKey });
+    }
+  });
+  return () => stop?.();
 }

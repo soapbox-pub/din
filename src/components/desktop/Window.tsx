@@ -447,10 +447,10 @@ export const Window = memo(function Window({
   /** Whether this window paints the menu bar's strip while maximized (paintsBarStrip). */
   onBar: boolean;
 }) {
-  // Actions only (stable identity): subscribing to the full manager would
-  // re-render every window's chrome on every commit anywhere on the desktop,
-  // defeating the memo() above. With actions only, this component re-renders
-  // solely when its own `window` object, `isTop`, `covered` or `onBar` changes.
+  // Actions only (stable identity): the window's own state comes in as
+  // props from its slot in WindowStack, which follows just this window in
+  // the store, so this re-renders solely when its own `window` object,
+  // `isTop`, `covered` or `onBar` changes.
   const { close, destroy, minimize, focus, move, resize, maximize, unmaximize, tile, setSnapSplit, toggleMaximize, setTitle, setIcon, setAccent, liftTile, dropTile, tileDropRect, tileResizeRects, resizeTile } =
     useWindowActions();
   const { config } = useAppContext();
@@ -660,7 +660,7 @@ export const Window = memo(function Window({
   // Alt+Tab, a dock click, restoring from minimized - gives it focus again,
   // the way native windows get keyboard focus back when raised, so typing
   // and arrow keys pick up where they left off. A focused <webview> guest
-  // registers through GuestInputHost's focusin.
+  // registers through the guestInput service's focusin.
   const lastFocused = useRef<HTMLElement | null>(null);
   // Raised by a press in a page: the press gives the page the keyboard
   // itself, and focusing its <webview> again under the held button cancels
@@ -2139,10 +2139,10 @@ export const Window = memo(function Window({
       // never reaches this document, and their host elements don't reliably
       // fire focus events either (Electron webviews in particular, and
       // guest-to-guest focus moves fire nothing here at all). Presses inside
-      // a <webview> instead arrive as GuestInputHost's synthetic pointerdown,
-      // which raises via the handler above, and focusin, which remembers the
-      // guest as the last-focused element. Iframes raise from the window
-      // blur listener above.
+      // a <webview> instead arrive as the guestInput service's synthetic
+      // pointerdown, which raises via the handler above, and focusin, which
+      // remembers the guest as the last-focused element. Iframes raise from
+      // the window blur listener above.
       onFocus={(e) => {
         if (e.target instanceof HTMLElement) lastFocused.current = e.target;
         focus(win.id);
@@ -2151,7 +2151,8 @@ export const Window = memo(function Window({
       // Home and End after a scroll would go to whatever had focus before (a
       // toolbar button, a tab, nothing). Scrolling the page in the focused
       // window gives it the keyboard, unless that's in a text field. The
-      // wheel over a <webview> arrives as GuestInputHost's synthetic wheel.
+      // wheel over a <webview> arrives as the guestInput service's synthetic
+      // wheel.
       onWheel={(e) => {
         const target = e.target as Element;
         if (!isTop || !isGuestElement(target)) return;

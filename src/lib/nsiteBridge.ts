@@ -6,7 +6,7 @@
  * which has no Nostr client. Turning a URL into a site means NIP-19 decoding
  * and a relay query for the NIP-5A manifest, both of which
  * belong in the renderer, where Nostrify, the user's relay list, and the query
- * cache already live. Main relays each lookup here; `NsiteBridgeHost`
+ * cache already live. Main relays each lookup here; `session/services/nsiteBridge.ts`
  * subscribes with `onRequest` and answers with `respond`.
  *
  * Unlike the Nostr identity bridge this exposes no signing surface: a request

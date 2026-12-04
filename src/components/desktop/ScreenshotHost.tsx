@@ -60,7 +60,8 @@ interface Thumbnail {
  * ~/Pictures/Screenshots, and a thumbnail sits in the bottom-right corner
  * for a few seconds: click it to open the file, or drag it into Files.
  *
- * Requests come from DesktopHotkeys through requestScreenshot(). The
+ * Requests come from the desktop hotkeys (src/lib/session/services/desktopHotkeys.ts)
+ * through requestScreenshot(). The
  * Screenshot app is still there for delayed shots and a preview.
  */
 export function ScreenshotHost() {

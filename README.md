@@ -1210,7 +1210,7 @@ on a touchpad move them by hand: din-shell takes the swipe
 (`native/din-compositor/src/session/mouse.rs`) and tells the desktop its
 travel as it goes, and the workspaces follow the fingers, on to the new one
 when they let go past halfway or with a flick, and to the one after if they
-keep going (`WorkspaceSwipeHost.tsx`; Settings → Mouse turns it off).
+keep going (`src/lib/session/services/workspaceSwipe.ts`; Settings → Mouse turns it off).
 
 ### Optional features
 

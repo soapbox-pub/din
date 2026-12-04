@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppIcon } from '@/shared/AppIcon';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
-import { useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowSelector, useWindowStore } from '@/contexts/WindowManagerContext';
 import { getShellShortcuts } from '@/lib/shellShortcuts';
 import { setWindowSwitcherActive } from '@/lib/windowSwitcherState';
 import { cn } from '@/lib/utils';
@@ -45,29 +45,25 @@ interface SwitchSession {
  * jumps straight to it. Unlike a bare focus-cycle, z-order isn't disturbed
  * until the gesture commits, so aborting leaves the stack exactly as it was.
  *
- * Two input paths feed the same session, mirroring DesktopHotkeys: a
+ * Two input paths feed the same session, mirroring the desktop hotkeys
+ * (src/lib/session/services/desktopHotkeys.ts): a
  * capture-phase keydown/keyup listener for keys pressed in the shell DOM, and
  * the shell-shortcut bridge for Alt+Tab pressed inside an Electron <webview>
  * guest (where keydown never reaches the shell), which forwards Alt's release
  * as `alt-released`.
  */
 export function WindowSwitcher() {
-  const { windows, actions } = useWindowManager();
+  const store = useWindowStore();
+  const { focus } = useWindowActions();
   const { getApp } = useInstalledApps();
   const [session, setSession] = useState<SwitchSession | null>(null);
+  // The windows, followed only while the switcher shows.
+  const windows = useWindowSelector((s) => (session ? s.windows : null));
 
-  // The listeners are bound once and read live state through refs, so they
-  // never need to re-bind (and never go stale) as windows change.
-  const windowsRef = useRef<WindowState[]>(windows);
-  const actionsRef = useRef(actions);
+  // The listeners are bound once and read live state through refs and the
+  // store, so they never need to re-bind (and never go stale) as windows change.
   const sessionRef = useRef<SwitchSession | null>(session);
   const bridgeTimer = useRef(0);
-  useEffect(() => {
-    windowsRef.current = windows;
-  }, [windows]);
-  useEffect(() => {
-    actionsRef.current = actions;
-  }, [actions]);
 
   /** Commit the session state and mirror it into the sync-read flag/ref. */
   const commitState = useCallback((next: SwitchSession | null) => {
@@ -93,7 +89,7 @@ export function WindowSwitcher() {
       }
       // Windows on other workspaces come after the ones on screen: the
       // first one is the focused window, so a tap flips to the one below it.
-      const ids = [...windowsRef.current]
+      const ids = [...store.get().windows]
         .filter((w) => !w.closing)
         .sort((a, b) => Number(a.away) - Number(b.away) || b.z - a.z)
         .map((w) => w.id);
@@ -101,7 +97,7 @@ export function WindowSwitcher() {
       if (ids.length < 2) return;
       commitState({ ids, index: backward ? ids.length - 1 : 1, mode });
     },
-    [commitState],
+    [store, commitState],
   );
 
   /** End the gesture, raising the highlighted window. */
@@ -109,9 +105,9 @@ export function WindowSwitcher() {
     window.clearTimeout(bridgeTimer.current);
     const current = sessionRef.current;
     const id = current?.ids[current.index];
-    if (id) actionsRef.current.focus(id);
+    if (id) focus(id);
     commitState(null);
-  }, [commitState]);
+  }, [focus, commitState]);
 
   /** Abort the gesture, leaving focus and stacking untouched. */
   const cancel = useCallback(() => {
@@ -135,10 +131,10 @@ export function WindowSwitcher() {
   const choose = useCallback(
     (id: string) => {
       window.clearTimeout(bridgeTimer.current);
-      actionsRef.current.focus(id);
+      focus(id);
       commitState(null);
     },
-    [commitState],
+    [focus, commitState],
   );
 
   // Shell-DOM keyboard: opening/advancing and ending the gesture.
@@ -151,7 +147,7 @@ export function WindowSwitcher() {
         return;
       }
       // While the overlay is open, own the navigation/commit keys so neither
-      // app content nor DesktopHotkeys (Alt+Arrow = browser history) sees them.
+      // app content nor the desktop hotkeys (Alt+Arrow = browser history) see them.
       if (!sessionRef.current) return;
       switch (e.key) {
         case 'Escape':
@@ -219,7 +215,7 @@ export function WindowSwitcher() {
     [],
   );
 
-  if (!session) return null;
+  if (!session || !windows) return null;
 
   const byId = new Map(windows.map((w) => [w.id, w]));
   const tiles = session.ids

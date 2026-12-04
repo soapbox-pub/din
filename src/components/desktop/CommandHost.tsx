@@ -4,7 +4,7 @@ import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWorkAreas } from '@/contexts/MonitorsContext';
 import { useWidgets } from '@/contexts/WidgetsContext';
 import { useDesktopIcons } from '@/contexts/DesktopIconsContext';
-import { useWindowManager } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowStore } from '@/contexts/WindowManagerContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { useManifestRelays } from '@/hooks/useNsiteCatalog';
@@ -32,7 +32,8 @@ function commandName(request: CommandRequest): string {
  */
 export function CommandHost() {
   const { config, updateConfig } = useAppContext();
-  const { windows, active, actions } = useWindowManager();
+  const store = useWindowStore();
+  const actions = useWindowActions();
   const apps = useInstalledApps();
   const widgets = useWidgets();
   const desktopIcons = useDesktopIcons();
@@ -47,9 +48,9 @@ export function CommandHost() {
   const schemeLinks = useSchemeLinks();
   const { nostr } = useNostr();
 
-  const live = useRef({ config, updateConfig, windows, active, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr });
+  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr });
   useLayoutEffect(() => {
-    live.current = { config, updateConfig, windows, active, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr };
+    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr };
   });
 
   useEffect(() => {
@@ -62,12 +63,12 @@ export function CommandHost() {
       const ctx: CommandContext = {
         get config() { return live.current.config; },
         updateConfig: (updater) => live.current.updateConfig(updater),
-        get windows() { return live.current.windows; },
+        get windows() { return store.get().windows; },
         get actions() { return live.current.actions; },
         get apps() { return live.current.apps; },
         get widgets() { return live.current.widgets; },
         get desktopIcons() { return live.current.desktopIcons; },
-        get workspaces() { return live.current.active; },
+        get workspaces() { return store.get().active; },
         get monitors() { return live.current.areas.map((area) => area.id); },
         get pubkey() { return live.current.user?.pubkey; },
         get signer() { return live.current.user?.signer; },
@@ -98,7 +99,7 @@ export function CommandHost() {
       const run = 'argv' in request ? runCommandLine(request.argv, ctx) : runStructured(request.path, request.input, ctx);
       void run.then((answer) => bridge.answer(request.id, answer));
     });
-  }, []);
+  }, [store]);
 
   return null;
 }

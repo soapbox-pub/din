@@ -4407,8 +4407,9 @@ const GUEST_WHEEL_INTERVAL_MS = 250;
  * never reaches the shell's, so the shell can't react to it: popovers and
  * menus stay open over a click into the page, and the dock can't tell the
  * pointer moved over one. Forward what the shell reacts to - button presses
- * and releases, and moves (at most one per frame) - so GuestInputHost can
- * replay it on the guest's <webview> element, and cursor effects can follow
+ * and releases, and moves (at most one per frame) - so the guestInput
+ * service (src/lib/session/services/guestInput.ts) can replay it on the
+ * guest's <webview> element, and cursor effects can follow
  * the pointer over pages. Coordinates are in DIPs, in the guest's view
  * (x, y) and, where the event has a screen position, the shell's (sx, sy)
  * (verified on Electron 41: the shell's interface zoom isn't applied).
@@ -6541,7 +6542,8 @@ function registerWmShortcutHandlers(): void {
  * Keyboard focus lives inside <webview> guests, so shell-level shortcuts
  * (window switching, browser tab management) must be intercepted here and
  * forwarded to the shell renderer (see src/lib/shellShortcuts.ts). Mirrors
- * the shell-DOM half in DesktopHotkeys.tsx - keep the two in sync.
+ * the shell-DOM half in src/lib/session/services/desktopHotkeys.ts - keep the two in
+ * sync.
  */
 function shellShortcutForInput(input: Electron.Input): ShellShortcut | null {
   if (input.type !== 'keyDown') return null;
@@ -6583,7 +6585,7 @@ function shellShortcutForInput(input: Electron.Input): ShellShortcut | null {
   }
   // Ctrl+F2 / F3 / F8: the keyboard to the menu bar, the Dock, the status
   // icons; Ctrl+F6 (Shift: backwards) round them, as on a Mac. Keep in step
-  // with focusAreaFor in DesktopHotkeys.tsx.
+  // with focusAreaFor in src/lib/session/services/desktopHotkeys.ts.
   if (input.control && !input.alt && !input.meta) {
     const area = !input.shift
       ? ({ F2: 'menu-bar', F3: 'dock', F6: 'next', F8: 'status' } as const)[input.key as 'F2']
@@ -7169,7 +7171,7 @@ app.whenReady().then(async () => {
 
   // nsite:// in every browser session, installed apps' windows included. This
   // process has no Nostr client, so manifest lookups are relayed to the shell
-  // renderer (NsiteBridgeHost), which owns Nostrify, the relay list, and the
+  // renderer (src/lib/session/services/nsiteBridge.ts), which owns Nostrify, the relay list, and the
   // query cache. Private windows never write the nsite store. Not Tor's
   // session: those lookups and blob fetches go out directly, so an onion page
   // that loaded nsite:// would learn its visitor's address.
@@ -7185,7 +7187,7 @@ app.whenReady().then(async () => {
 
   // blossom: links in the same sessions, for the same reasons, sharing the
   // nsite store's blob cache. The authors' and the user's servers are asked of
-  // the shell renderer (BlossomBridgeHost).
+  // the shell renderer (src/lib/session/services/blossomBridge.ts).
   registerBlossomProtocol({
     sessions: [
       { session: browserSession(), persist: true },

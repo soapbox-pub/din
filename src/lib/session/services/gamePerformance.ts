@@ -1,8 +1,7 @@
-import { useEffect, useSyncExternalStore } from 'react';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useAppContext } from '@/hooks/useAppContext';
+import type { QueryClient } from '@tanstack/react-query';
 import { gameInFullscreen, subscribeGameFullscreen } from '@/lib/gameMode';
 import { getPowerBridge } from '@/lib/power';
+import { watch, type SessionContext } from '../context';
 
 const PERFORMANCE = 'performance';
 /** The mode to go back to, kept so a Din that quit mid-game still does. */
@@ -53,15 +52,30 @@ async function sync(queryClient: QueryClient): Promise<void> {
  * the performance power mode, and goes back to the mode it was in once no
  * game is, unless `gamePerformance` is off or the mode was changed by hand.
  */
-export function GamePerformanceHost() {
-  const { config } = useAppContext();
-  const queryClient = useQueryClient();
-  const playing = useSyncExternalStore(subscribeGameFullscreen, gameInFullscreen);
+export default function gamePerformance(ctx: SessionContext): () => void {
+  let playing = gameInFullscreen();
+  let enabled = ctx.appContext.get().config.gamePerformance;
+  const update = () => {
+    wanted = playing && enabled;
+    queue = queue.then(() => sync(ctx.queryClient)).catch(() => {});
+  };
 
-  useEffect(() => {
-    wanted = playing && config.gamePerformance;
-    queue = queue.then(() => sync(queryClient)).catch(() => {});
-  }, [playing, config.gamePerformance, queryClient]);
-
-  return null;
+  const stopWatching = watch(
+    ctx.appContext,
+    (app) => app.config.gamePerformance,
+    (on) => {
+      enabled = on;
+      update();
+    },
+  );
+  const unsubscribe = subscribeGameFullscreen(() => {
+    const now = gameInFullscreen();
+    if (now === playing) return;
+    playing = now;
+    update();
+  });
+  return () => {
+    stopWatching();
+    unsubscribe();
+  };
 }

@@ -29,7 +29,7 @@ function requireBridge() {
 
 /**
  * Adapter/radio/connection state. Refreshed on NetworkManager change events
- * (SystemEventsHost); the poll is only a fallback.
+ * (src/lib/session/services/systemEvents.ts); the poll is only a fallback.
  */
 export function useWifiStatus() {
   const wifi = getWifiBridge();

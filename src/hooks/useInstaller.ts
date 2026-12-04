@@ -1,28 +1,39 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { getInstallerBridge } from '@/lib/installer';
 import type { InstallerStatus, InstallState } from '@/lib/installer';
 
-/** Live boot status and the disks DinOS could be installed on. */
-export function useInstallerStatus() {
-  const installer = getInstallerBridge();
-  return useQuery<InstallerStatus>({
+/**
+ * Live boot status and the disks DinOS could be installed on, for
+ * useInstallerStatus and the services that follow it outside React.
+ */
+export function installerStatusQueryOptions() {
+  return queryOptions<InstallerStatus>({
     queryKey: ['installer', 'status'],
     queryFn: () => {
       const bridge = getInstallerBridge();
       if (!bridge) throw new Error('Installer bridge unavailable');
       return bridge.status();
     },
-    enabled: installer !== undefined,
+    enabled: getInstallerBridge() !== undefined,
     staleTime: Infinity,
     retry: false,
   });
 }
 
+/** Live boot status and the disks DinOS could be installed on. */
+export function useInstallerStatus() {
+  return useQuery(installerStatusQueryOptions());
+}
+
+/** Whether a status says this is a live boot, where the Installer app is offered. */
+export function isLiveBoot(status: InstallerStatus | undefined): boolean {
+  return status?.available === true && status.live;
+}
+
 /** Whether this is a live boot, where the Installer app is offered. */
 export function useIsLiveBoot(): boolean {
-  const { data } = useInstallerStatus();
-  return data?.available === true && data.live;
+  return isLiveBoot(useInstallerStatus().data);
 }
 
 /** The install in progress, kept current by the main process. */

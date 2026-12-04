@@ -17,7 +17,8 @@
 //! which way: sideways is its own, and no app hears of it; up or down is
 //! the app's, told from where it began. Din is told it as it goes
 //! (`swipe begin`, `swipe <travel so far>`, `swipe end` or `swipe cancel`),
-//! and moves the workspaces by it (WorkspaceSwipeHost.tsx).
+//! and moves the workspaces by it
+//! (src/lib/session/services/workspaceSwipe.ts).
 
 use std::{
     io::Write,

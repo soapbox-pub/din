@@ -5,10 +5,10 @@
  * entirely while the system asks for reduced motion.
  *
  * The pointer is followed from the shell document's own pointer events,
- * which include those GuestInputHost replays from inside web pages (moves
- * at most once a frame, so a trail is laid along the straight line between
- * them) and native apps' surfaces; releases inside pages come straight from
- * the guest-input bridge.
+ * which include those the guestInput service replays from inside web pages
+ * (moves at most once a frame, so a trail is laid along the straight line
+ * between them) and native apps' surfaces; releases inside pages come
+ * straight from the guest-input bridge.
  *
  * Besides a trail and a click effect, three of Compiz's plugins:
  *  - Show Mouse: Super+Shift+K, or a shake of the mouse, rings the pointer

@@ -409,8 +409,9 @@ export const APPS: readonly AppDefinition[] = [
   },
   {
     // A few choices to make Din one's own, a step at a time: theme, layout,
-    // effects. Opens by itself the first time (CustomizeAutoOpen), and is
-    // pinned beside Settings.
+    // effects. Opens by itself the first time
+    // (src/lib/session/services/customizeAutoOpen.ts), and is pinned beside
+    // Settings.
     id: 'customize',
     name: 'Customize',
     icon: '/icons/apps/customize.png',
@@ -614,8 +615,9 @@ export const APPS: readonly AppDefinition[] = [
   },
   {
     // Printing a page or a file: a window per document, beside the rest of
-    // the desktop rather than over it. Hidden from the launcher; PrintHost
-    // opens it with the document in its launch params.
+    // the desktop rather than over it. Hidden from the launcher; the print
+    // service (src/lib/session/services/print.ts) opens it with the document
+    // in its launch params.
     id: PRINT_WINDOW_APP_ID,
     name: 'Print',
     icon: '/icons/apps/settings.png',
@@ -640,7 +642,7 @@ export const APPS: readonly AppDefinition[] = [
   },
   {
     // What's running and what it costs, and ending what won't quit.
-    // Ctrl+Shift+Escape opens it from anywhere (DesktopHotkeys).
+    // Ctrl+Shift+Escape opens it from anywhere (src/lib/session/services/desktopHotkeys.ts).
     id: 'system-monitor',
     name: 'System Monitor',
     icon: '/icons/apps/system-monitor.png',

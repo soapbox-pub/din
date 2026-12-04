@@ -1,6 +1,7 @@
 /**
  * Requests to open or close the assistant's prompt (the Super+A overlay in
- * AssistantHost) from elsewhere in the shell: the hotkeys in DesktopHotkeys
+ * AssistantHost) from elsewhere in the shell: the hotkeys in
+ * src/lib/session/services/desktopHotkeys.ts
  * (Super+A and the Copilot key) and the menu-bar item. Kept in its own module so neither imports a
  * non-component export from the other.
  */

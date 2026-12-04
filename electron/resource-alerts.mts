@@ -9,7 +9,7 @@
 //   - or is the biggest holder of memory while memory is running out
 //     (MEMORY_*),
 //
-// is sent to the shell as `system-monitor:alert`, where ResourceAlertsHost
+// is sent to the shell as `system-monitor:alert`, where the resourceAlerts service
 // shows a notification from the System Monitor that can stop it. Each
 // program is warned about once for each reason, for as long as it runs;
 // once it's gone, `system-monitor:alert-gone` takes the notification down.

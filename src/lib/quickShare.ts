@@ -4,8 +4,9 @@
  * they do with each other. Run in Electron main by electron/quickshare.mts;
  * this computer is visible over Bluetooth for a little while after one of
  * the user's connected phones opens its share sheet, and the desktop shows
- * each share in a notification (QuickShareHost). Types shared by both sides
- * (main checks every argument itself), and the desktop's getter.
+ * each share in a notification (src/lib/session/services/quickShare.ts).
+ * Types shared by both sides (main checks every argument itself), and the
+ * desktop's getter.
  */
 
 export type QuickShareDeviceType = 'phone' | 'tablet' | 'computer' | 'unknown';
@@ -54,7 +55,10 @@ declare global {
   }
 }
 
-/** The desktop's Quick Share bridge (QuickShareHost's notifications), or undefined outside Electron. */
+/**
+ * The desktop's Quick Share bridge (for src/lib/session/services/quickShare.ts's
+ * notifications), or undefined outside Electron.
+ */
 export function getQuickShareDesktopBridge(): QuickShareDesktopBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return window.dinos?.quickShare;
