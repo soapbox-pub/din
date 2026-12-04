@@ -23,6 +23,7 @@ import { InstalledAppsProvider } from './InstalledAppsProvider';
 import { NativeDisplayHost } from './NativeDisplayHost';
 import { AirPlayOsd } from './AirPlayIndicator';
 import { SessionServices } from './SessionServices';
+import { WindowSessionHost } from './WindowSessionHost';
 import { ScratchpadBackdrop, UnderFullscreen, WindowStack } from './WindowStack';
 import { WidgetsProvider } from './widgets/WidgetsProvider';
 import { WidgetLayer } from './widgets/WidgetLayer';
@@ -205,6 +206,11 @@ function DesktopSession() {
   }, []);
   const { store, actions } = useWindows(getApp, getAreas, getLaunchMonitor, getTiling, getPointer, jumpPointer);
   const { fitToAreas, relayout, setCurrentMonitor, focus, stepWorkspace, getSession } = actions;
+  // The pointer and wheel listeners below are the document's, not the
+  // window's: PageFullscreenHost claims a fullscreen page's input on the
+  // window, which hears it first, so that stays the page's alone however
+  // late its chunk mounts it.
+  //
   // While windows tile, focus follows the pointer onto floating windows too
   // (Hyprland's follow_mouse; tiles handle it themselves, in Window). Only a
   // real move counts, so a layout change sliding another window under a
@@ -228,8 +234,8 @@ function DesktopSession() {
         focus(id);
       }
     };
-    window.addEventListener('pointermove', onPointerMove, true);
-    return () => window.removeEventListener('pointermove', onPointerMove, true);
+    document.addEventListener('pointermove', onPointerMove, true);
+    return () => document.removeEventListener('pointermove', onPointerMove, true);
   }, [followMouse, focus, getSession]);
   // Super and the wheel go through the workspaces with windows, as
   // Omarchy's Super+scroll: down to the next, up to the one before.
@@ -243,8 +249,8 @@ function DesktopSession() {
       last = e.timeStamp;
       stepWorkspace(e.deltaY > 0 ? 1 : -1);
     };
-    window.addEventListener('wheel', onWheel, { capture: true, passive: false });
-    return () => window.removeEventListener('wheel', onWheel, true);
+    document.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    return () => document.removeEventListener('wheel', onWheel, true);
   }, [stepWorkspace]);
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
@@ -254,8 +260,8 @@ function DesktopSession() {
       // the monitor last clicked on.
       if (monitor) setCurrentMonitor(monitor.id);
     };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [setCurrentMonitor]);
   // Turning tiling on or off, or changing the gaps, lays the windows out again.
   useLayoutEffect(() => {
@@ -277,6 +283,9 @@ function DesktopSession() {
               <FilePickerProvider>
                 <DesktopBackgroundProvider>
                   <DesktopAssistantHost>
+                    {/* Not with the hosts that wait for the first frame: the saved
+                        windows come back as soon as the desktop is up. */}
+                    <WindowSessionHost />
                     <SessionServices />
                     <Wallpaper backdrop={<DesktopMenu />}>
                       {!taskbar && <UnderFullscreen areas={areas}><MenuBar /></UnderFullscreen>}

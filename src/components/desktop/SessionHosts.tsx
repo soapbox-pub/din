@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { BootScreenSync } from './BootScreenSync';
 import { AssistantHost } from './AssistantHost';
 import { SecurityOptions } from './SecurityOptions';
@@ -27,15 +28,17 @@ import { AirPlayPromptHost } from './AirPlayIndicator';
 import { BluetoothPromptHost } from './BluetoothIndicator';
 import { VolumesHost } from './VolumesHost';
 import { PageFullscreenHost } from './PageFullscreenHost';
-import { WindowSessionHost } from './WindowSessionHost';
 
 /**
  * The session's hosts that draw with React (prompts, pickers, overlays) or
  * lean on React contexts no session service gets. SessionServices loads
- * this chunk and mounts it once Din's first frame has painted; it takes no
- * props, so nothing above re-renders it.
+ * this chunk and mounts it once Din's first frame has painted. Memoized:
+ * SessionServices re-renders whenever the config, the apps or the relay
+ * pool it mirrors change, and a host that reads none of them mustn't with
+ * it. (WindowSessionHost isn't here: the saved windows come back as soon as
+ * the desktop is up, not after this chunk, see DesktopSession.)
  */
-export default function SessionHosts() {
+export default memo(function SessionHosts() {
   return (
     <>
       <FilePickerBridgeHost />
@@ -67,8 +70,7 @@ export default function SessionHosts() {
       <VolumesHost />
       <PageFullscreenHost />
       <BootScreenSync />
-      <WindowSessionHost />
       <Announcer />
     </>
   );
-}
+});
