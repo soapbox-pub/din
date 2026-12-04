@@ -1046,9 +1046,9 @@ export function useWindows(
     // spawning a duplicate. `newWindow` is the app opening another window of
     // its own (a form, its settings), which always opens.
     if (app.singleInstance && !options?.newWindow) {
-      // Read through the ref, not `windows`: depending on the array would
-      // re-create open() - and with it every action consumers hold - on
-      // each focus, move and resize.
+      // Read from the store as it is now, so open() depends on no window
+      // list, which would re-create it (and every action consumers hold)
+      // on each focus, move and resize.
       // Its main window, not one it opened for a form (a `window` param).
       const mine = store.get().windows.filter((w) => w.appId === appId && !w.closing);
       const existing = mine.find((w) => w.params?.window === undefined) ?? mine[0];

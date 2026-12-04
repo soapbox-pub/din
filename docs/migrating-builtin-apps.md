@@ -32,7 +32,7 @@ replaced as below. `src/apps/calculator/` is the model.
 | `useOwnWindowHeader()` + `WindowDragRegion` + `WindowControls` | `frame: 'custom'` + the same pieces from `@/sdk/react` |
 | `useWindowChrome().beginMove/beginResize` | `din.window.beginMove(e)` / `beginResize(edge, e)` |
 | `useWindowIsTop()`, `useWindowVisible()` | `useWindowFocused()` / `useDocumentVisible()` (`document.hasFocus()`, `document.visibilityState`) |
-| `useWindowList()`, `useWindowSelector()` (the window store) | Not available. Ask for what's needed (`screen.availWidth`) |
+| `useWindowSelector()`, `useWindowStore()` (the window store) | Not available. Ask for what's needed (`screen.availWidth`) |
 | `useWorkAreas()`, `areaFor` | `screen.availLeft`, `availTop`, `availWidth`, `availHeight` |
 | `setCloseGuard(windowId, fn)` | `useCloseGuard(fn)` / a `beforeunload` listener that calls `preventDefault()` |
 | `<MenuBarMenus>` | `useMenuBar(menus, onAction)` |
