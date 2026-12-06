@@ -1024,6 +1024,9 @@ in
   services.avahi = {
     enable = true;
     nssmdns4 = true;
+    # The computer's name as it is, which Settings → About changes, not the
+    # "dinos" NixOS would write into avahi-daemon.conf: empty leaves it out.
+    hostName = "";
   };
   # Quick Share's port (PORT in electron/quickshare.mts), for a phone
   # sharing over Bluetooth that moves to the hotspot. Nothing listens on it

@@ -206,6 +206,7 @@
           # Boots the test machine's own disk image, as a USB stick.
           install = import ./tests/install.nix (args // { inherit makeImage; });
           lock = test ./tests/lock.nix;
+          hostname = test ./tests/hostname.nix;
         };
     };
 }
