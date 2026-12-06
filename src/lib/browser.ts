@@ -107,7 +107,7 @@ export type DownloadState =
   | 'cancelled'
   | 'interrupted';
 
-/** A progress report for a file a browser tab is downloading to ~/Downloads. */
+/** A progress report for a file a browser tab is downloading to where the user chose. */
 export interface DownloadInfo {
   /** Stable id for this download across its updates. */
   id: number;
@@ -117,7 +117,7 @@ export interface DownloadInfo {
   url: string;
   /** The final (de-duplicated) file name on disk. */
   filename: string;
-  /** Absolute path the file is being written to (under ~/Downloads). */
+  /** Absolute path the file is being saved to. */
   savePath: string;
   /** Current lifecycle state. */
   state: DownloadState;

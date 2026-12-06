@@ -3597,9 +3597,9 @@ expose('browser', {
   },
 
   /**
-   * Subscribe to download progress for browser tabs. Every download is saved
-   * to ~/Downloads; each update carries { id, wcId, url, filename, savePath,
-   * state, receivedBytes, totalBytes, paused }, where `state` is
+   * Subscribe to download progress for browser tabs. A download is reported
+   * once the user has picked where it goes; each update carries { id, wcId,
+   * url, filename, savePath, state, receivedBytes, totalBytes, paused }, where `state` is
    * 'progressing' | 'completed' | 'cancelled' | 'interrupted'. The app filters
    * by `wcId` to route the download to the window/tab that started it. Returns
    * an unsubscribe fn.

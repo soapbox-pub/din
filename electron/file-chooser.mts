@@ -21,8 +21,9 @@ let options: {
   /**
    * A dialog Din's own process opened, which the picker can't answer (see
    * ownRequest in file-chooser-portal.mts): the paths to answer with, or null
-   * to cancel. Din's pages go to the picker by other ways (downloads to
-   * ~/Downloads, uploads intercepted), so only what those miss gets here.
+   * to cancel. Din's pages go to the picker by other ways (browser downloads
+   * ask through main's own save picker, uploads are intercepted), so only
+   * what those miss gets here.
    */
   answerOwn: (request: PickRequest) => string[] | null;
 } | null = null;
