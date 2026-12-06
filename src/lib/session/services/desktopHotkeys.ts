@@ -16,6 +16,8 @@ import { focusedWindow } from '@/hooks/useWindows';
 import { wmCommandFor, wmShortcuts, type WmCommand } from '@/lib/wmBindings';
 import { cursorEffects } from '@/lib/cursorEffects';
 import { currentArea, leaveArea, runFocusKey, type FocusKey } from '@/lib/desktopFocus';
+import { isZoomableWindow, stepAppZoom } from '@/lib/appZoom';
+import { findGuest } from '@/platform/guest';
 import { watch, type SessionContext } from '@/lib/session/context';
 
 /** The built-in Web Browser's app id (see src/lib/apps.ts). */
@@ -36,6 +38,18 @@ function focusAreaFor(e: KeyboardEvent): FocusKey | null {
   if (!e.ctrlKey || e.altKey || e.metaKey) return null;
   if (e.shiftKey) return e.key === 'F6' ? 'previous' : null;
   return ({ F2: 'menu-bar', F3: 'dock', F6: 'next', F8: 'status' } as Record<string, FocusKey>)[e.key] ?? null;
+}
+
+/**
+ * Ctrl+= or Ctrl++ (1), Ctrl+- or Ctrl+_ (-1), Ctrl+0 (0): page zoom, with
+ * or without Shift (Ctrl+Shift+0 by its key's place: what it types varies).
+ * Keep in step with shellShortcutForInput in electron/main.mts.
+ */
+function zoomStepFor(e: KeyboardEvent): 1 | -1 | 0 | null {
+  if (!e.ctrlKey || e.altKey || e.metaKey) return null;
+  if (e.key === '=' || e.key === '+') return 1;
+  if (e.key === '-' || e.key === '_') return -1;
+  return (e.shiftKey ? e.code === 'Digit0' : e.key === '0') ? 0 : null;
 }
 
 let assistantHoldTimer: ReturnType<typeof setTimeout> | null = null;
@@ -124,6 +138,10 @@ function isAssistantKeyPressed(): boolean {
  *   Browser (open / close a tab), and Ctrl+L focuses its address bar.
  *   Deliberately scoped: other apps keep these keys (e.g. Ctrl+W is
  *   delete-word in a terminal shell).
+ * - Ctrl+Shift+= and Ctrl+Shift+- zoom the focused window's app, and
+ *   Ctrl+Shift+0 puts it back to 100%: every window but the Web Browser's
+ *   (they zoom its tab) and Linux apps' (see src/lib/appZoom.ts). An app
+ *   keeps Ctrl+=, Ctrl+- and Ctrl+0 for itself.
  * - Inside the Electron shell (webview mode), the rest of the browser's
  *   shortcut set is also scoped to a focused Web Browser window: Ctrl+F
  *   (find bar), Ctrl+R / F5 and Ctrl+Shift+R / Shift+F5 (reload),
@@ -362,9 +380,18 @@ export default function desktopHotkeys(ctx: SessionContext): () => void {
       return;
     }
 
+    // Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0: zoom the window's app.
+    const top = topWindow();
+    const zoomStep = zoomStepFor(e);
+    if (top && e.shiftKey && zoomStep !== null && isZoomableWindow(top.id)) {
+      e.preventDefault();
+      e.stopPropagation();
+      stepAppZoom(top.appId, zoomStep);
+      return;
+    }
+
     // Everything below acts on the focused window's browser tabs, so it
     // only applies when a Web Browser window is on top.
-    const top = topWindow();
     if (!top || top.appId !== WEB_BROWSER_APP_ID) return;
     const publish = (hotkey: Omit<BrowserHotkey, 'windowId'>) => {
       e.preventDefault();
@@ -436,21 +463,10 @@ export default function desktopHotkeys(ctx: SessionContext): () => void {
       publish({ action: 'cycle-tab', backward: e.key === 'PageUp' });
       return;
     }
-    // Page zoom: Ctrl+= or Ctrl++ (the latter usually needs Shift),
-    // Ctrl+-, and Ctrl+0.
-    if (e.ctrlKey && !e.altKey && !e.metaKey) {
-      if (e.key === '=' || e.key === '+') {
-        publish({ action: 'zoom-in' });
-        return;
-      }
-      if (e.key === '-' && !e.shiftKey) {
-        publish({ action: 'zoom-out' });
-        return;
-      }
-      if (e.key === '0' && !e.shiftKey) {
-        publish({ action: 'zoom-reset' });
-        return;
-      }
+    // Page zoom: Ctrl+= or Ctrl++, Ctrl+- and Ctrl+0, with Shift too.
+    if (zoomStep !== null) {
+      publish({ action: zoomStep === 1 ? 'zoom-in' : zoomStep === -1 ? 'zoom-out' : 'zoom-reset' });
+      return;
     }
     if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
       const key = e.key.toLowerCase();
@@ -528,6 +544,12 @@ export default function desktopHotkeys(ctx: SessionContext): () => void {
       showSecurityOptions();
     } else if (shortcut.action === 'system-monitor') {
       actions.open(SYSTEM_MONITOR_APP_ID);
+    } else if (shortcut.action === 'app-zoom') {
+      // The window the page is in. The Web Browser's isn't zoomable: it
+      // zooms the tab itself.
+      const id = findGuest(shortcut.wcId)?.closest('[data-window-id]')?.getAttribute('data-window-id');
+      const win = id ? ctx.windows.get().windows.find((w) => w.id === id) : undefined;
+      if (win && isZoomableWindow(win.id)) stepAppZoom(win.appId, shortcut.step);
     } else if (shortcut.action === 'screenshot' || shortcut.action === 'screenshot-area') {
       if (!isScreenshotSessionActive()) {
         requestScreenshot(shortcut.action === 'screenshot-area' ? 'area' : 'screen');

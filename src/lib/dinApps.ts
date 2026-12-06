@@ -358,6 +358,8 @@ export interface AppWindowEntry {
   push: (message: Push) => void;
   /** Where the window's page is in the desktop's viewport. */
   guestRect: () => DOMRect | undefined;
+  /** The app's own zoom: how many of the desktop's CSS pixels one of the page's is. */
+  zoom: () => number;
 }
 
 export const appWindows = new Map<string, AppWindowEntry>();

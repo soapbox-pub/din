@@ -20,6 +20,8 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
 import type { SnapZone } from '@/lib/monitors';
 import type { Direction } from '@/lib/wmBindings';
+import { appZoom, isZoomableWindow } from '@/lib/appZoom';
+import { AppZoomMenuItems } from '@/components/desktop/AppZoomMenuItems';
 
 const CORNERS: { zone: SnapZone; label: string }[] = [
   { zone: 'top-left', label: 'Top left' },
@@ -37,10 +39,11 @@ const DIRECTIONS: { dir: Direction; arrow: string }[] = [
 
 /**
  * A window title bar's right-click menu: minimize, maximize or restore, tile
- * to a half or a quarter, float or tile (while tiling is on), move to another workspace or
- * display, and close. `children` is the title bar itself. The title bar's
- * minimize and maximize buttons pass their handlers in, so both stop the
- * window wobbling the same way.
+ * to a half or a quarter, float or tile (while tiling is on), zoom its app
+ * in, out or back to 100% (as Ctrl+Shift+=, - and 0 do), move to another
+ * workspace or display, and close. `children` is the title bar itself. The
+ * title bar's minimize and maximize buttons pass their handlers in, so both
+ * stop the window wobbling the same way.
  */
 export function WindowContextMenu({
   win,
@@ -56,7 +59,7 @@ export function WindowContextMenu({
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="w-56">
+      <ContextMenuContent className="min-w-56">
         <WindowMenuItems win={win} onMinimize={onMinimize} onToggleMaximize={onToggleMaximize} />
       </ContextMenuContent>
     </ContextMenu>
@@ -79,6 +82,8 @@ export function WindowMenuItems({
   const { monitors } = useMonitors();
 
   const from = homeArea(areas, win);
+  // Read when the menu opens, which is when this mounts.
+  const zoom = isZoomableWindow(win.id) ? appZoom(win.appId) : null;
   const snappedTo = win.maximized ? null : win.snapped;
   const snap = (zone: SnapZone) => {
     if (!from) return;
@@ -158,6 +163,12 @@ export function WindowMenuItems({
       <ContextMenuCheckboxItem checked={win.pinned} onCheckedChange={() => togglePin(win.id)}>
         On every workspace
       </ContextMenuCheckboxItem>
+      {zoom !== null && (
+        <>
+          <ContextMenuSeparator />
+          <AppZoomMenuItems appId={win.appId} zoom={zoom} />
+        </>
+      )}
       <ContextMenuSeparator />
       <ContextMenuSub>
         <ContextMenuSubTrigger>Move to workspace</ContextMenuSubTrigger>

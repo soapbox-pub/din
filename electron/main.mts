@@ -4610,10 +4610,15 @@ const GUEST_WHEEL_INTERVAL_MS = 250;
  * but it never fires for <webview> guests (also verified), so the shell
  * treats a press as focusing the page instead.
  */
-/** The shell's own shortcuts, pressed in a built-in app or a widget, go to the shell. */
-function forwardShellShortcuts(contents: Electron.WebContents): void {
+/**
+ * The shell's own shortcuts, pressed in a built-in app or a widget, go to the
+ * shell, and in an app (`zoom`) Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0
+ * zoom it.
+ */
+function forwardShellShortcuts(contents: Electron.WebContents, zoom: boolean): void {
   contents.on('before-input-event', (event, input) => {
     const shortcut = shellShortcutForInput(input);
+    if (zoom && forwardAppZoom(contents, event, input, shortcut)) return;
     if (
       shortcut?.action === 'cycle-windows' ||
       shortcut?.action === 'assistant' ||
@@ -4630,6 +4635,26 @@ function forwardShellShortcuts(contents: Electron.WebContents): void {
       sendToShell('shortcut', shortcut);
     }
   });
+}
+
+/**
+ * Ctrl+Shift+=, Ctrl+Shift+- or Ctrl+Shift+0 in a page: the desktop zooms
+ * the window it's in (an app's, a pop-up's) in, out or back to 100%, or in
+ * the Web Browser the tab. An app keeps Ctrl+=, Ctrl+- and Ctrl+0 for
+ * itself (a canvas's zoom). Returns whether it was one.
+ */
+function forwardAppZoom(
+  contents: Electron.WebContents,
+  event: Electron.Event,
+  input: Electron.Input,
+  shortcut: ShellShortcut | null,
+): boolean {
+  if (!input.shift) return false;
+  const step = shortcut?.action === 'zoom-in' ? 1 : shortcut?.action === 'zoom-out' ? -1 : shortcut?.action === 'zoom-reset' ? 0 : null;
+  if (step === null) return false;
+  claimGuestKey(contents, event, input);
+  sendToShell('shortcut', { action: 'app-zoom', step, wcId: contents.id } satisfies ShellShortcut);
+  return true;
 }
 
 /**
@@ -6749,7 +6774,8 @@ type ShellShortcut =
     }
   | { action: 'reload'; force: boolean }
   | { action: 'cycle-tab'; backward: boolean }
-  | { action: 'goto-tab'; digit: number };
+  | { action: 'goto-tab'; digit: number }
+  | { action: 'app-zoom'; step: 1 | -1 | 0; wcId: number };
 
 // The desktop supplies the active chords, not just their physical keys, so
 // unbound combinations still reach the focused app.
@@ -6867,12 +6893,15 @@ function shellShortcutForInput(input: Electron.Input): ShellShortcut | null {
   ) {
     return { action: 'cycle-tab', backward: input.key === 'PageUp' };
   }
-  // Page zoom: Ctrl+= or Ctrl++ (the latter usually needs Shift), Ctrl+-,
-  // and Ctrl+0.
+  // Page zoom: Ctrl+= or Ctrl++, Ctrl+-, and Ctrl+0. With Shift (Ctrl+Shift+=
+  // is Ctrl++ on most keyboards, Ctrl+Shift+- is Ctrl+_, and Ctrl+Shift+0 is
+  // known by its key's place, since what it types varies) they zoom an app's
+  // window too (forwardAppZoom). Keep in step with zoomStepFor in
+  // DesktopHotkeys.tsx.
   if (input.control && !input.alt && !input.meta) {
     if (input.key === '=' || input.key === '+') return { action: 'zoom-in' };
-    if (input.key === '-' && !input.shift) return { action: 'zoom-out' };
-    if (input.key === '0' && !input.shift) return { action: 'zoom-reset' };
+    if (input.key === '-' || input.key === '_') return { action: 'zoom-out' };
+    if (input.shift ? input.code === 'Digit0' : input.key === '0') return { action: 'zoom-reset' };
   }
   if (input.control && input.shift && !input.alt && !input.meta) {
     const key = input.key.toLowerCase();
@@ -7933,7 +7962,7 @@ app.on('web-contents-created', (_event, contents) => {
     attachAppGuest(contents, attachingGuestSrc, sendToShell);
     attachLaunchedGuest(contents, attachingGuestSrc);
     attachingGuestSrc = '';
-    forwardShellShortcuts(contents);
+    forwardShellShortcuts(contents, true);
     // Its uploads, and those of pages framed in it (the Assistant's side pane).
     attachFileChooserInterception(contents, { origin: false });
     // Apps draw their own menus; text fields keep cut, copy and paste.
@@ -7945,7 +7974,7 @@ app.on('web-contents-created', (_event, contents) => {
   if (isWidgetGuest(contents)) {
     attachWidgetGuest(contents, attachingGuestSrc, sendToShell);
     attachingGuestSrc = '';
-    forwardShellShortcuts(contents);
+    forwardShellShortcuts(contents, false);
     attachFileChooserInterception(contents, { origin: false });
     contents.on('context-menu', (_e, params) => popupEditMenu(contents, params));
     return;
@@ -8176,6 +8205,7 @@ app.on('web-contents-created', (_event, contents) => {
         return;
       }
       const shortcut = shellShortcutForInput(input);
+      if (forwardAppZoom(contents, event, input, shortcut)) return;
       if (!shortcut) return;
       claimGuestKey(contents, event, input);
       sendToShell('shortcut', { ...shortcut, wcId: contents.id });
@@ -8211,6 +8241,7 @@ app.on('web-contents-created', (_event, contents) => {
         return;
       }
       const shortcut = shellShortcutForInput(input);
+      if (forwardAppZoom(contents, event, input, shortcut)) return;
       if (
         shortcut?.action === 'cycle-windows' ||
         shortcut?.action === 'assistant' ||
