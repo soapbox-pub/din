@@ -2330,7 +2330,7 @@ expose('nsitePublish', {
 // the window that shows one live. Types in src/lib/agentBrowser.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const agentBrowser = {};
-for (const method of ['list', 'open', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'press', 'scroll', 'wait', 'downloads', 'close', 'handOff', 'handBack', 'profiles', 'removeProfile', 'view', 'resize', 'input']) {
+for (const method of ['list', 'open', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'upload', 'press', 'scroll', 'wait', 'downloads', 'close', 'handOff', 'handBack', 'profiles', 'removeProfile', 'view', 'resize', 'input']) {
   agentBrowser[method] = (...args) => ipcRenderer.invoke(`agent-browser:${method}`, ...args);
 }
 expose('agentBrowser', {

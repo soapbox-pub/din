@@ -30,6 +30,8 @@ export interface AgentPage {
   handoff: { reason: string; at: number } | null;
   width: number;
   height: number;
+  /** Set while the page waits for files (`din web upload`): whether its field takes several. */
+  fileChooser: { multiple: boolean } | null;
 }
 
 export interface AgentProfile {
@@ -98,6 +100,8 @@ export interface AgentBrowserBridge {
   ): Promise<AgentPage | HandedOff>;
   type(id: string, ref: string, text: string, options?: { append?: boolean; submit?: boolean }): Promise<AgentPage | HandedOff>;
   select(id: string, ref: string, options: string[]): Promise<{ page: AgentPage; selected: string[] }>;
+  /** Into the file field `ref` is, or the one a click on it asks for; with no ref, the one the page asked for last. Whole paths. */
+  upload(id: string, ref: string | undefined, files: string[]): Promise<{ page: AgentPage; files: string[] } | HandedOff>;
   press(id: string, key: string): Promise<AgentPage | HandedOff>;
   scroll(id: string, options: { ref?: string; screens?: number }): Promise<AgentPage>;
   wait(id: string, options: { text?: string; gone?: string; seconds?: number }): Promise<{ page: AgentPage; found: boolean }>;

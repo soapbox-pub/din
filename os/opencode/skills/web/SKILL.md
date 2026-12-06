@@ -27,6 +27,7 @@ din web snapshot                    # what's on it, each control with [ref=N]
 din web type 214 "SFO" --page 1     # into ref 214, replacing what's there
 din web click 230                   # the suggestion
 din web select 301 "Economy"        # a <select>, by label or value
+din web upload ~/cv.pdf --ref 412   # into a file field, or the Upload button that opens one
 din web press Enter
 din web wait --text "Departing flights"
 din web snapshot --interactive      # just the controls, when the page is long
@@ -55,6 +56,11 @@ again before using more refs ("no element [ref=N]" means take a new one).
 - A link opened a new page (a pop-up sign-in, a payment provider): it's in
   `din web pages` with its own number.
 - Files a page downloads go to ~/Downloads (`din web downloads`).
+- Uploading: no file picker opens for you. `din web upload <file>… --ref N`
+  with the ref of the file field, its label, or the site's own Upload /
+  Choose file button (it's pressed and its picker answered). If a click
+  already asked for a file, the command's answer says so: `din web upload
+  <file>` with no ref answers it. Upload only files the user asked you to.
 
 ## Which profile
 

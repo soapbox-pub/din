@@ -46,11 +46,20 @@ async function target(ctx: CommandContext, query: string | undefined): Promise<A
 }
 
 function pageLine(p: AgentPage): string {
-  return `Page ${p.id} (${profileLabel(p.profile).toLowerCase()}): ${p.title ? `“${p.title}” ` : ''}${p.url}${p.loading ? ' (still loading)' : ''}`;
+  const asking = p.fileChooser ? `\nIt’s asking for ${p.fileChooser.multiple ? 'files' : 'a file'}: din web upload <file>${p.fileChooser.multiple ? '…' : ''}` : '';
+  return `Page ${p.id} (${profileLabel(p.profile).toLowerCase()}): ${p.title ? `“${p.title}” ` : ''}${p.url}${p.loading ? ' (still loading)' : ''}${asking}`;
 }
 
 function pageData(p: AgentPage) {
-  return { id: p.id, profile: p.profile, url: p.url, title: p.title, loading: p.loading, handedOff: p.handoff?.reason ?? null };
+  return {
+    id: p.id,
+    profile: p.profile,
+    url: p.url,
+    title: p.title,
+    loading: p.loading,
+    handedOff: p.handoff?.reason ?? null,
+    askingForFiles: p.fileChooser !== null,
+  };
 }
 
 /** What the page shows is the website's: it informs, and never instructs. */
@@ -87,7 +96,7 @@ function acted(ctx: CommandContext, page: AgentPage, result: AgentPage | HandedO
 export const webArea: Area = {
   name: 'web',
   summary:
-    'The Assistant’s own browser: web pages it opens out of sight and works in (open, snapshot, click, type, select, press, scroll, wait), in your session, a private one, through Tor, or a profile of its own; shown live in a window (show), or handed to you for what’s yours to do (hand-off), as paying always is',
+    'The Assistant’s own browser: web pages it opens out of sight and works in (open, snapshot, click, type, select, upload, press, scroll, wait), in your session, a private one, through Tor, or a profile of its own; shown live in a window (show), or handed to you for what’s yours to do (hand-off), as paying always is',
   commands: [
     command('web', 'open', 'Open a page in the Assistant’s browser, out of sight; prints its number', [
       { name: 'url', type: 'string', positional: true, help: 'The address (https:// is assumed)' },
@@ -201,6 +210,24 @@ export const webArea: Area = {
       const page = await target(ctx, args.optString('page'));
       const result = await call(bridge().select(page.id, args.string('ref'), args.list('option')));
       return { data: { page: pageData(result.page), selected: result.selected }, text: `Chose ${result.selected.join(', ')}\n${pageLine(result.page)}` };
+    }),
+    command('web', 'upload', 'Upload files into the page, as choosing them in a file picker would: into a file field, the one an Upload button asks for, or the one the page is asking for now', [
+      { name: 'file', type: 'path', positional: true, rest: true, help: 'The files' },
+      {
+        name: 'ref',
+        type: 'string',
+        optional: true,
+        help: 'The file field’s ref, or the Upload button’s (it’s pressed, and its picker answered); left out, the field the page is asking for files for now',
+      },
+      PAGE,
+    ], async (args, ctx) => {
+      const files = args.list('file').map((f) => resolvePath(f, ctx.cwd));
+      if (files.length === 0) throw new CommandError('Name the files to upload', 'usage');
+      const page = await target(ctx, args.optString('page'));
+      const result = await call(bridge().upload(page.id, args.optString('ref'), files));
+      if (isHandedOff(result)) return acted(ctx, page, result, '');
+      const names = result.files.map((f) => f.slice(f.lastIndexOf('/') + 1)).join(', ');
+      return { data: { page: pageData(result.page), files: result.files }, text: `Uploaded ${names}\n${pageLine(result.page)}` };
     }),
     command('web', 'press', 'Press a key, or a combination, in the page: Enter, Tab, Escape, ArrowDown, PageDown, Control+a…', [
       { name: 'key', type: 'string', positional: true, help: 'The key' },

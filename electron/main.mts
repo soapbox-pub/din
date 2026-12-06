@@ -5098,6 +5098,27 @@ function answerOwnFileDialog(request: PickRequest): string[] | null {
 }
 
 /**
+ * Ask the user, in Din's file picker, for files for the intercepted
+ * <input type=file> `backendNodeId` of `contents` (in the frame of
+ * `sessionId`, if one): the answer is set on it in filepicker:response.
+ */
+function requestFilePick(
+  contents: Electron.WebContents,
+  backendNodeId: number,
+  origin: string,
+  multiple: boolean,
+  sessionId?: string,
+): void {
+  if (!shellWindow || shellWindow.webContents.isDestroyed()) return;
+  const requestId = nextFilePickerRequestId++;
+  const timer = setTimeout(() => {
+    pendingFilePicks.delete(requestId);
+  }, FILE_PICKER_REQUEST_TIMEOUT_MS);
+  pendingFilePicks.set(requestId, { contents, backendNodeId, sessionId, timer });
+  sendToShell('filepicker:request', { requestId, origin, multiple });
+}
+
+/**
  * Attach CDP file-chooser interception to a page Din draws in its window,
  * holding its shared debugger (guest-debugger.mts). Idempotent per
  * WebContents: re-runs (after a reset, or the debugger detaching) simply
@@ -5151,15 +5172,8 @@ function attachFileChooserInterception(
       return;
     }
     if (method !== 'Page.fileChooserOpened') return;
-    if (!shellWindow || shellWindow.webContents.isDestroyed()) return;
     const { backendNodeId, mode } = params as { backendNodeId?: unknown; mode?: unknown };
     if (typeof backendNodeId !== 'number') return;
-
-    const requestId = nextFilePickerRequestId++;
-    const timer = setTimeout(() => {
-      pendingFilePicks.delete(requestId);
-    }, FILE_PICKER_REQUEST_TIMEOUT_MS);
-    pendingFilePicks.set(requestId, { contents, backendNodeId, sessionId: sessionId || undefined, timer });
 
     let origin = '';
     try {
@@ -5167,7 +5181,7 @@ function attachFileChooserInterception(
     } catch {
       // Opaque/blank URL - the picker just omits the origin in its title.
     }
-    sendToShell('filepicker:request', { requestId, origin, multiple: mode === 'selectMultiple' });
+    requestFilePick(contents, backendNodeId, origin, mode === 'selectMultiple', sessionId || undefined);
   };
 
   // Detached from outside (a crash's recovery), every hold went with it:
@@ -7083,7 +7097,13 @@ app.whenReady().then(async () => {
     const result = acceptSite({ manifest: manifest as NsiteEvents['manifest'], serverList: null, servers: Array.isArray(servers) ? servers.filter((s): s is string => typeof s === 'string') : [] }, storedSite(host, true) !== null);
     return 'site' in result;
   });
-  registerAgentBrowserHandlers({ assertShellSender, sendToShell, browserSession, torSession: torBrowserSession });
+  registerAgentBrowserHandlers({
+    assertShellSender,
+    sendToShell,
+    browserSession,
+    torSession: torBrowserSession,
+    pickFiles: (contents, backendNodeId, origin, multiple) => requestFilePick(contents, backendNodeId, origin, multiple),
+  });
   registerDriveHandlers({ assertShellSender });
   registerGrammarHandlers({ assertShellSender });
   registerPrintingHandlers({

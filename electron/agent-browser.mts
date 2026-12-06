@@ -31,9 +31,12 @@
 //   screen, to finish (paymentGuard). There's no way around that here.
 // - A page can't reach the user's identity or computer: no NIP-07 (main's
 //   Nostr bridge answers browser tabs alone), no permission prompts (camera,
-//   notifications, location are refused), no links into other apps, no file
-//   pickers or print dialogs, and JavaScript dialogs don't open (alert does
-//   nothing, confirm answers no).
+//   notifications, location are refused), no links into other apps, no print
+//   dialogs, and JavaScript dialogs don't open (alert does nothing, confirm
+//   answers no). A page asking for a file gets only what `din web upload`
+//   names, or what the user picks in Din's file picker when they asked for
+//   it themselves (their click or key in the window showing it, or a page
+//   handed to them).
 // - Pages close themselves after a while unused, unless shown or handed over.
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
@@ -79,6 +82,16 @@ interface Page {
   /** When it last sent the viewer a frame. */
   frameAt: number;
   frameTimer: NodeJS.Timeout | null;
+  /**
+   * The <input type=file> the page last asked for files for
+   * (Page.fileChooserOpened), waiting on `din web upload`; gone when the
+   * page navigates.
+   */
+  chooser: { backendNodeId: number; multiple: boolean } | null;
+  /** Told when the page asks for files. */
+  chooserWaiters: (() => void)[];
+  /** When the user last pressed a button or key in the window showing it. */
+  viewerInputAt: number;
 }
 
 /** What the desktop is told about a page. */
@@ -96,6 +109,8 @@ export interface AgentPageInfo {
   handoff: { reason: string; at: number } | null;
   width: number;
   height: number;
+  /** It asked for files, which `din web upload` can give it. */
+  fileChooser: { multiple: boolean } | null;
 }
 
 const PAGE_WIDTH = 1280;
@@ -115,6 +130,8 @@ const RESERVED_PROFILES = new Set(['you', 'private', 'tor']);
 let browserSession: () => Electron.Session = () => session.defaultSession;
 let torSession: () => Electron.Session = () => session.defaultSession;
 let sendToShell: (channel: string, payload?: unknown) => void = () => {};
+/** Ask the user for files in Din's picker, for an <input type=file> of these contents (main.mts). */
+let pickFiles: ((contents: Electron.WebContents, backendNodeId: number, origin: string, multiple: boolean) => void) | null = null;
 
 const pages = new Map<string, Page>();
 /** Pages by their contents' id, for main's permission handlers. */
@@ -288,6 +305,7 @@ function info(page: Page): AgentPageInfo {
     handoff: page.handoff ? { reason: page.handoff.reason, at: page.handoff.at } : null,
     width,
     height,
+    fileChooser: page.chooser ? { multiple: page.chooser.multiple } : null,
   };
 }
 
@@ -360,6 +378,9 @@ function adopt(win: BrowserWindow, profile: Profile, conversation: string | null
     size: { width: PAGE_WIDTH, height: PAGE_HEIGHT },
     frameAt: 0,
     frameTimer: null,
+    chooser: null,
+    chooserWaiters: [],
+    viewerInputAt: 0,
   };
   pages.set(page.id, page);
   pagesByContents.set(contents.id, page);
@@ -390,8 +411,14 @@ function adopt(win: BrowserWindow, profile: Profile, conversation: string | null
   contents.on('did-start-loading', changed);
   contents.on('did-stop-loading', changed);
   contents.on('page-title-updated', changed);
-  contents.on('did-navigate', changed);
+  contents.on('did-navigate', () => {
+    page.chooser = null;
+    changed();
+  });
   contents.on('did-navigate-in-page', changed);
+  contents.debugger.on('message', (_event, method, params) => {
+    if (method === 'Page.fileChooserOpened') onFileChooser(page, params as { backendNodeId?: unknown; mode?: unknown });
+  });
   contents.on('cursor-changed', (_event, type) => {
     if (page.viewers > 0) sendToShell('agent-browser:cursor', { id: page.id, cursor: type });
   });
@@ -414,6 +441,39 @@ function onDownload(_event: Electron.Event, item: Electron.DownloadItem, content
     entry.file = item.getSavePath();
     entry.state = state;
   });
+}
+
+/** How soon after the user's own click or key a page's request for files is theirs. */
+const USER_CHOOSER_MS = 2000;
+
+/**
+ * The page asked for files. If the user did that (their click or key in the
+ * window showing it, or anything while it's handed to them), it's theirs to
+ * answer, in Din's file picker; otherwise it waits for `din web upload`.
+ */
+function onFileChooser(page: Page, params: { backendNodeId?: unknown; mode?: unknown }): void {
+  const { backendNodeId } = params;
+  if (typeof backendNodeId !== 'number') return;
+  const multiple = params.mode === 'selectMultiple';
+  // `din web upload` waiting on its own click makes it the Assistant's.
+  const theirs =
+    page.chooserWaiters.length === 0 &&
+    page.viewers > 0 &&
+    (page.handoff !== null || Date.now() - page.viewerInputAt < USER_CHOOSER_MS);
+  if (theirs && pickFiles) {
+    let origin = '';
+    try {
+      origin = new URL(page.contents.getURL()).host;
+    } catch {
+      /* a blank page: the picker's title leaves it out */
+    }
+    pickFiles(page.contents, backendNodeId, origin, multiple);
+    return;
+  }
+  page.chooser = { backendNodeId, multiple };
+  const waiters = page.chooserWaiters.splice(0);
+  for (const waiter of waiters) waiter();
+  changed();
 }
 
 function forget(page: Page): void {
@@ -457,7 +517,8 @@ function cdp(page: Page): Promise<Electron.Debugger> {
       // A hidden offscreen view has no size of its own to hit-test against:
       // clicks land nowhere until the page is told its viewport.
       await setViewport(page);
-      // No file picker over the desktop: a page asking for a file gets none.
+      // No native file dialog over the desktop: a page asking for files
+      // waits for `din web upload`, or for the user's pick (onFileChooser).
       await dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
       // Nor a print dialog.
       await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
@@ -1108,6 +1169,125 @@ async function selectOption(id: unknown, ref: unknown, choices: unknown): Promis
   return { page: info(page), selected: value.selected };
 }
 
+/** Files to give a page: whole paths (~ for home) to readable files. */
+async function checkFiles(raw: unknown): Promise<string[]> {
+  const list = Array.isArray(raw) ? raw.filter((f): f is string => typeof f === 'string' && f !== '') : [];
+  if (list.length === 0) throw new Error('Name the files to upload');
+  if (list.length > 100) throw new Error('That’s more than 100 files');
+  return Promise.all(
+    list.map(async (raw) => {
+      const file = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw;
+      if (!path.isAbsolute(file)) throw new Error(`Give the file’s path in full: ${raw}`);
+      let stat: fs.Stats;
+      try {
+        stat = await fsp.stat(file);
+        await fsp.access(file, fs.constants.R_OK);
+      } catch {
+        throw new Error(`There’s no file ${raw} to read`);
+      }
+      if (!stat.isFile()) throw new Error(`${raw} isn’t a file`);
+      return path.resolve(file);
+    }),
+  );
+}
+
+/**
+ * The <input type=file> an element is or stands for: itself, the field a
+ * <label> is for, or the one file field inside it. Null if none.
+ */
+const FILE_INPUT_FUNCTION = `function () {
+  const isFile = (el) => el instanceof HTMLInputElement && el.type === 'file';
+  if (isFile(this)) return this;
+  if (this instanceof HTMLLabelElement && isFile(this.control)) return this.control;
+  const inside = this.querySelectorAll ? this.querySelectorAll('input[type=file]') : [];
+  return inside.length === 1 ? inside[0] : null;
+}`;
+
+async function fileInput(dbg: Electron.Debugger, objectId: string): Promise<{ backendNodeId: number; multiple: boolean } | null> {
+  const found = await send<{ result: { objectId?: string; subtype?: string } }>(dbg, 'Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: FILE_INPUT_FUNCTION,
+  });
+  const inputId = found.result.objectId;
+  if (!inputId) return null;
+  try {
+    const { node } = await send<{ node: { backendNodeId: number } }>(dbg, 'DOM.describeNode', { objectId: inputId });
+    const multiple = await send<{ result: { value?: boolean } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId: inputId,
+      functionDeclaration: 'function () { return this.multiple; }',
+      returnByValue: true,
+    });
+    return { backendNodeId: node.backendNodeId, multiple: multiple.result.value === true };
+  } finally {
+    await send(dbg, 'Runtime.releaseObject', { objectId: inputId }).catch(() => {});
+  }
+}
+
+/** Wait (up to `ms`) for the page to ask for files. */
+function chooserOpened(page: Page, ms: number): Promise<boolean> {
+  if (page.chooser) return Promise.resolve(true);
+  return new Promise((resolveWait) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolveWait(page.chooser !== null);
+    };
+    const timer = setTimeout(() => {
+      page.chooserWaiters = page.chooserWaiters.filter((w) => w !== done);
+      resolveWait(false);
+    }, ms);
+    page.chooserWaiters.push(done);
+  });
+}
+
+/**
+ * Give a page files, as the user choosing them in a file dialog would: into
+ * the file field `ref` is (or a <label> for one, or what holds one), into
+ * the one a click on `ref` asks for (a site's own Upload button), or with no
+ * ref into the one the page last asked for.
+ */
+async function upload(id: unknown, ref: unknown, files: unknown): Promise<{ page: AgentPageInfo; files: string[] }> {
+  const page = pageOf(id);
+  const chosen = await checkFiles(files);
+  const dbg = await cdp(page);
+  let target: { backendNodeId: number; multiple: boolean } | null;
+  if (ref === undefined || ref === null || ref === '') {
+    target = page.chooser;
+    if (!target) {
+      throw new Error('The page hasn’t asked for a file: give the ref of its file field or Upload button (din web snapshot), or click that first');
+    }
+  } else {
+    const { objectId } = await resolve(dbg, ref);
+    target = await fileInput(dbg, objectId);
+    if (!target) {
+      // A button that opens the page's own hidden file field: press it, and
+      // answer the request for files it makes.
+      const f = await facts(dbg, objectId);
+      if (paysForSomething(f)) guard(page, `Pressing “${f.label || 'this'}” would pay for something: that’s for you to do`);
+      const at = await locate(dbg, ref);
+      page.chooser = null;
+      const opened = chooserOpened(page, 5000);
+      await clickAt(dbg, at.x, at.y, {});
+      if (!(await opened)) {
+        throw new Error(`Pressing [ref=${String(ref)}] didn’t ask for a file. Give the ref of the file field, or of what opens the file picker`);
+      }
+      target = page.chooser;
+    }
+  }
+  if (!target) throw new Error('The page’s file field is gone');
+  if (chosen.length > 1 && !target.multiple) throw new Error('That file field takes one file');
+  try {
+    await send(dbg, 'DOM.setFileInputFiles', { files: chosen, backendNodeId: target.backendNodeId });
+  } catch {
+    page.chooser = null;
+    changed();
+    throw new Error('The page’s file field is gone: take a new snapshot');
+  }
+  page.chooser = null;
+  changed();
+  await settle(page);
+  return { page: info(page), files: chosen };
+}
+
 async function press(id: unknown, combo: unknown): Promise<AgentPageInfo> {
   const page = pageOf(id);
   if (typeof combo !== 'string') throw new Error('Name a key, like Enter or Control+a');
@@ -1286,6 +1466,7 @@ async function input(id: unknown, raw: unknown): Promise<void> {
   const e = (raw ?? {}) as Record<string, unknown>;
   const dbg = await cdp(page);
   const modifiers = typeof e.modifiers === 'number' ? e.modifiers & 15 : 0;
+  if ((e.type === 'mouse' && e.kind === 'mousePressed') || (e.type === 'key' && e.kind === 'keyDown')) page.viewerInputAt = Date.now();
   if (e.type === 'mouse') {
     const kind = e.kind;
     if (kind !== 'mousePressed' && kind !== 'mouseReleased' && kind !== 'mouseMoved' && kind !== 'mouseWheel') return;
@@ -1342,9 +1523,11 @@ export function registerAgentBrowserHandlers(options: {
   sendToShell: (channel: string, payload?: unknown) => void;
   browserSession: () => Electron.Session;
   torSession: () => Electron.Session;
+  pickFiles: (contents: Electron.WebContents, backendNodeId: number, origin: string, multiple: boolean) => void;
 }): void {
   const { assertShellSender } = options;
   sendToShell = options.sendToShell;
+  pickFiles = options.pickFiles;
   browserSession = options.browserSession;
   torSession = options.torSession;
 
@@ -1369,6 +1552,7 @@ export function registerAgentBrowserHandlers(options: {
   handle('click', (id, ref, o) => click(id, ref, o));
   handle('type', (id, ref, value, o) => typeText(id, ref, value, o));
   handle('select', (id, ref, choices) => selectOption(id, ref, choices));
+  handle('upload', (id, ref, files) => upload(id, ref, files));
   handle('press', (id, combo) => press(id, combo));
   handle('scroll', (id, o) => scroll(id, o));
   handle('wait', (id, o) => waitFor(id, o));

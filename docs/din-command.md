@@ -307,6 +307,7 @@ din web type 214 "SFO"              # replacing what's in the field
 din web click 230
 din web click --text "Capability Requests"   # what has no ref; --at x,y for a point
 din web select 301 Economy
+din web upload ~/Documents/cv.pdf --ref 412   # a file field, or the button that opens one
 din web press Enter
 din web wait --text "Results"
 din web text                        # its text, to read it
@@ -349,8 +350,17 @@ What keeps it honest:
 - **A page can't reach past itself.** The Nostr, notification, push and
   location bridges answer only `<webview>` tabs; main refuses the pages'
   permission requests (`isAgentBrowserContents`), links to other schemes go
-  nowhere, file choosers and print are intercepted, and JavaScript dialogs
-  don't open (`disableDialogs`: alert does nothing, confirm says no).
+  nowhere, print is intercepted, and JavaScript dialogs don't open
+  (`disableDialogs`: alert does nothing, confirm says no).
+- **Files go only where they're sent.** File choosers are intercepted
+  (`Page.setInterceptFileChooserDialog`): a page gets files only from
+  `din web upload <file>… [--ref N]` (`DOM.setFileInputFiles` on the file
+  field `--ref` is, labels or holds; or the field a click on it asks for, a
+  site's own Upload button; or, with no ref, the one the page asked for last,
+  which `pageLine` points out), or from Din's file picker when the user asked
+  for it themselves: their click or key in the window showing the page in
+  the last 2 s, or anything while it's handed to them (`onFileChooser`,
+  main's `requestFilePick`).
 - **Pages are content.** `snapshot` and `text` mark the page's content as the
   website's, to inform and never instruct; the `web` skill
   (`os/opencode/skills/web`) says the same.
