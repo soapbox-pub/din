@@ -162,6 +162,7 @@ import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
 import { isAgentBrowserContents, PAGE_PERMISSIONS as AGENT_PAGE_PERMISSIONS, registerAgentBrowserHandlers } from './agent-browser.mts';
+import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import { registerDriveHandlers } from './drive.mts';
 import { cleanUpPrinting, printingNetworkChanged, registerPrintingHandlers, requestPagePrint } from './printing.mts';
 import { registerSystemMonitorHandlers } from './system-monitor.mts';
@@ -5651,6 +5652,10 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
     ) {
       sendToShell('crx:openTab', { url: details.externalURL, openerWcId: _contents.id });
       callback(false);
+      return;
+    }
+    if (permission === 'fullscreen') {
+      void fullscreenGuestFrame(webContents.fromId(shellContentsId), _contents, details).then(() => callback(true));
       return;
     }
     if (ALWAYS_ALLOWED_PERMISSIONS.has(permission)) {
