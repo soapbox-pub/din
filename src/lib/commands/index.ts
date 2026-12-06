@@ -23,6 +23,7 @@ import { studioArea } from './studio';
 import { cameraArea } from './camera';
 import { firmwareArea, lockArea, nostrArea, updateArea } from './system';
 import { vmsArea } from './vms';
+import { screenArea } from './screen';
 import { gamesArea } from './games';
 import { flasherArea } from './flasher';
 import { torrentsArea } from './torrents';
@@ -83,6 +84,7 @@ export const AREAS: readonly Area[] = [
   powerArea,
   datetimeArea,
   vmsArea,
+  screenArea,
   gamesArea,
   flasherArea,
   torrentsArea,

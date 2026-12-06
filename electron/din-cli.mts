@@ -10,7 +10,8 @@
 // console printed here) and `din widgets add-folder`.
 //
 // And `din vms ssh`, whose command line the desktop gives and which runs
-// ssh here, on this terminal.
+// ssh here, on this terminal; and `din screen run`, likewise the program it
+// puts on the Assistant's screen or the user's.
 //
 // Run by Electron's own binary as Node (ELECTRON_RUN_AS_NODE=1, see
 // os/configuration.nix), so it needs nothing else installed; in
@@ -222,6 +223,71 @@ async function vmsSsh(argv: string[]): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
+// din screen run
+// ---------------------------------------------------------------------------
+
+/**
+ * Its flags go before the program, whose own arguments are its own: a `--`
+ * is put before the first word that isn't a flag, unless there is one.
+ */
+function screenRunArgv(argv: string[]): string[] {
+  if (argv.includes('--')) return argv;
+  const at = argv.findIndex((arg, i) => i >= 2 && !arg.startsWith('-'));
+  return at < 0 ? argv : [...argv.slice(0, at), '--', ...argv.slice(at)];
+}
+
+/** Whether this runs as one of the Assistant's commands (os/din-agent-cpu.sh). */
+function inAgentSlice(): boolean {
+  try {
+    return fs.readFileSync('/proc/self/cgroup', 'utf8').includes('/din-agent.slice/');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The desktop says where the program goes (the Assistant's screen, or the
+ * user's) as variables to set and clear, and it runs here, with this
+ * terminal, its output and exit code its own. One of the Assistant's that's
+ * for the user's screen runs in din-agent-visible.slice, still in its share
+ * of the computer, which is how Din's compositors know to show its windows
+ * (native/din-compositor/src/agent.rs).
+ */
+async function screenRun(argv: string[]): Promise<number> {
+  let data: unknown = null;
+  const code = await request({ command: argv, cwd: process.cwd(), session: process.env.OPENCODE_SESSION_ID }, (message) => {
+    if (message.type !== 'answer') return;
+    if (message.ok !== true) {
+      process.stderr.write(`din: ${String(message.error ?? 'failed')}\n`);
+      return message.usage === true ? 2 : 1;
+    }
+    data = message.data;
+    return 0;
+  });
+  if (code !== 0) return code;
+  const answer = data as { env?: unknown; unset?: unknown; visible?: unknown; argv?: unknown } | null;
+  const program = answer?.argv;
+  if (!Array.isArray(program) || program.length === 0 || !program.every((a) => typeof a === 'string')) return fail('Din didn’t say what to run');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (Array.isArray(answer?.unset)) for (const name of answer.unset) if (typeof name === 'string') delete env[name];
+  if (answer?.env && typeof answer.env === 'object') {
+    for (const [name, value] of Object.entries(answer.env)) if (typeof value === 'string') env[name] = value;
+  }
+  let command = program as string[];
+  if (answer?.visible === true && inAgentSlice()) {
+    // A scope runs the program in this process tree, with this environment.
+    command = ['systemd-run', '--user', '--scope', '--slice=din-agent-visible.slice', '--quiet', '--collect', '--', ...command];
+  }
+  return new Promise((resolve) => {
+    const child = spawn(command[0], command.slice(1), { stdio: 'inherit', env });
+    const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, forward(signal));
+    child.once('error', (error) => fail(`can’t run ${command[0]}: ${error.message}`));
+    child.once('exit', (status, signal) => resolve(status ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1)));
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Everything else: the desktop's
 // ---------------------------------------------------------------------------
 
@@ -267,7 +333,9 @@ function progressLine() {
 }
 
 async function main(): Promise<number> {
-  const argv = process.argv.slice(2);
+  const raw = process.argv.slice(2);
+  // The program's own arguments aren't din's (a --help or --json of its).
+  const argv = raw[0] === 'screen' && raw[1] === 'run' ? screenRunArgv(raw) : raw;
   // Options of the command itself, wherever they are on the line (before a `--`).
   const end = argv.includes('--') ? argv.indexOf('--') : argv.length;
   const own = (flag: string) => {
@@ -283,6 +351,7 @@ async function main(): Promise<number> {
   if (argv[0] === 'widgets' && argv[1] === 'add-folder') return widgetsAddFolder(argv.slice(2));
   const helpAsked = argv.slice(0, end).some((a) => a === '--help' || a === '-h');
   if (argv[0] === 'vms' && argv[1] === 'ssh' && !json && !helpAsked) return vmsSsh(argv);
+  if (argv[0] === 'screen' && argv[1] === 'run' && !json && !helpAsked) return screenRun(argv);
 
   // The Assistant's conversation, if it ran this, for sudo to ask there.
   const progress = progressLine();

@@ -293,6 +293,15 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Never the Assistant's programs, which would take Din's place
+        // (agent.rs); `din screen run --visible` puts them in Din instead.
+        if let Some(client) = surface.wl_surface().client() {
+            if crate::agent::refused(&self.dh, &client, false) {
+                info!("refused a window of one of the Assistant's programs");
+                surface.xdg_toplevel().post_error(0u32, crate::agent::REFUSAL);
+                return;
+            }
+        }
         self.pending.windows.push(Window::new_wayland_window(surface));
     }
 

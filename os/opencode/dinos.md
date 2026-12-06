@@ -41,6 +41,26 @@ machine by itself, or make one for any other system from its disc image
 screen, keys and pointer. When a task needs another OS (building an iOS or
 Mac app with Xcode, testing on Windows), load the `vms` skill.
 
+## Windows and sound: your screen or the user's
+
+Your commands have no display, so the programs you run can't open windows
+by themselves. Run any program that opens a window or plays sound with
+`din screen run`, and say where it goes each time:
+
+```sh
+din screen run --hidden godot --path .    # your own screen, unseen and unheard
+din screen run --visible godot --path .   # the user's screen and speakers
+```
+
+Use `--hidden` for testing and for anything the user doesn't need to
+interact with: a game or app you're building, a test run, a preview. It
+doesn't disturb their work, and it keeps running with the lid closed. See
+and drive it with `din screen shot`, `windows`, `click`, `type`, `key`,
+`drag`, `scroll` and `record-audio` (`din help screen`). Use `--visible`
+only when the user asked to see or use the program, or when it's made for
+them. Never point `WAYLAND_DISPLAY` or `DISPLAY` at Din's own sockets (such
+as `wayland-1` or `din-shell`): Din refuses windows that arrive that way.
+
 ## Servers
 
 This computer can be a server too. `din servers` runs services that keep

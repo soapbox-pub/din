@@ -733,6 +733,15 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // The Assistant's programs come here only through `din screen run
+        // --visible` (agent.rs).
+        if let Some(client) = surface.wl_surface().client() {
+            if crate::agent::refused(&self.dh, &client, true) {
+                eprintln!("din-compositor: refused a window of one of the Assistant's programs");
+                surface.xdg_toplevel().post_error(0u32, crate::agent::REFUSAL);
+                return;
+            }
+        }
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::TiledLeft);
             state.states.set(xdg_toplevel::State::TiledRight);

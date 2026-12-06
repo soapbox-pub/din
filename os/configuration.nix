@@ -651,6 +651,14 @@ let
     # Screen recording (electron/screen-recorder.mts), through din-shell's
     # screencopy, encoded with VA-API.
     export DIN_WF_RECORDER=${pkgs.wf-recorder}/bin/wf-recorder
+    # The Assistant's own screen (electron/agent-screen.mts): a headless
+    # sway the programs it tests run on, out of sight, its screenshots
+    # grim's, its keys sent with libxkbcommon's US keymap
+    # (electron/virtual-keyboard.py), and text that isn't ASCII wtype's.
+    export DIN_SWAY=${pkgs.sway}/bin/sway
+    export DIN_WTYPE=${pkgs.wtype}/bin/wtype
+    export DIN_LIBXKBCOMMON=${pkgs.libxkbcommon}/lib/libxkbcommon.so.0
+    export DIN_GRIM=${pkgs.grim}/bin/grim
     # Studio (electron/capture.mts): FFmpeg finishes its takes into MP4s and
     # carries its live streams to RTMP, and whisper.cpp's command-line tool
     # transcribes the takes, with dictation's model.

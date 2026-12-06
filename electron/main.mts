@@ -121,6 +121,7 @@ import { registerMailHandlers } from './mail.mts';
 import { registerPhoneHandlers } from './phone.mts';
 import { registerQuickShareHandlers } from './quickshare.mts';
 import { registerVmsHandlers } from './vms.mts';
+import { AGENT_SCREEN_SINK, registerAgentScreenHandlers } from './agent-screen.mts';
 import { registerGamesHandlers } from './games.mts';
 import {
   ensureNightLightTool,
@@ -3218,9 +3219,13 @@ async function audioDevices(): Promise<AudioDevices> {
     const unplugged = unpluggedNodeIds([...pactlSinks, ...pactlSources]);
     // The default stays listed even unplugged, so the panel shows what's in use.
     const plugged = (device: AudioDevice) => device.isDefault || !unplugged.has(device.id);
+    // The Assistant's screen's sink plays nowhere, and isn't the user's to choose.
+    const assistants = new Set(
+      pactlSinks.filter((n) => n.name === AGENT_SCREEN_SINK).map((n) => Number(n.properties?.['object.id'])),
+    );
     return {
       available: true,
-      sinks: sinks.filter(plugged),
+      sinks: sinks.filter((device) => plugged(device) && !assistants.has(device.id)),
       sources: sources.filter(plugged),
       inactiveSinks: inactive.output,
       inactiveSources: inactive.input,
@@ -6997,6 +7002,7 @@ app.whenReady().then(async () => {
   registerPhoneHandlers({ assertShellSender, sendToShell });
   registerQuickShareHandlers({ assertShellSender, sendToShell });
   registerVmsHandlers({ assertShellSender, sendToShell });
+  registerAgentScreenHandlers({ assertShellSender });
   registerGamesHandlers({ assertShellSender, sendToShell });
   registerTrayHandlers({ assertShellSender, sendToShell });
   registerMenuHandlers({ assertShellSender, sendToShell, shellWindow: () => shellWindow });

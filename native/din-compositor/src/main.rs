@@ -18,6 +18,7 @@
 //!
 //! Spawned by electron/wayland-bridge.mts; exits when stdin closes.
 
+mod agent;
 mod canvas;
 mod clipboard;
 mod constraints;

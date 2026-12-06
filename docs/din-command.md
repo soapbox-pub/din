@@ -66,6 +66,7 @@ a missing or bad argument).
 | `studio` | Studio: its projects in ~/Videos/Studio (list, show, start, rename) and their takes and clips (list, arrange: in or left out, order, the part to use, a note; bring files in as clips), recording into one (start, stop, mark a highlight or a retake), transcribing a take again, and going live (asks on screen first) or ending the stream |
 | `camera` | Camera: the photos and videos in ~/Pictures/Camera (list), its effects (list), and taking a photo or four as one picture, or recording a video (start, stop), with an effect and with or without the countdown, printing where it was saved |
 | `vms` | Virtual machines: list them, install Windows, macOS, Ubuntu or Fedora on a new one (downloaded and set up by itself, as the Virtual Machines app's gallery does), start and stop them, change their memory, processors and graphics, forward ports to them, take, restore and delete snapshots, move one to the Trash (restoring, deleting and removing ask on screen first); and see and drive one as a person at its window would (`shot`, `key`, `type`, `click`, `move`, `drag`, `scroll`), or over SSH with Din's key for it (`ssh`; below) |
+| `screen` | The Assistant's own screen, out of the user's sight and hearing, for the programs it tests: `run` puts a program there (`--hidden`) or on the user's screen (`--visible`), one or the other always said; and it's seen and driven as a person would (`shot`, `windows`, `key`, `type`, `click`, `move`, `drag`, `scroll`, `focus`, `close`), resized (`size`), its silent sound recorded (`record-audio`) and turned off (`stop`) (below) |
 | `servers` | Servers: apps that keep running on this computer, run by rootless Podman under the user's systemd, starting with the computer and reachable from this computer only: compose files published on Nostr (NIP-82 apps with a compose file asset), Umbrel apps from app stores, or a compose file of your own. Search the apps on Nostr (by Din's publishers, you and who you follow; an `npub1…` for all of a publisher's) and in the stores (`search`, `app`), install one (`install naddr1…`, `install immich`, `--copy` for another copy), run a compose file of your own where it is (`add ~/Projects/my-relay/compose.yaml`; the file, not its folder), publish one on Nostr as a server app (`publish ~/Projects/my-relay/compose.yaml --version 1.0.0`, asks on screen first), list and show them (their address, sign-in, settings, where they came from and updates waiting), set a compose file's settings (`setting hello GREETING Hi --start`), update one (its publisher's newer release or the store's new version, `--replace-changes` over local edits; or its images pulled again), detach one from its store or publisher, start, stop and restart them, their logs and what they use, rename one or start it with the computer or not (`set`), approve what one asks for beyond its own folder (asks on screen first), open its page, remove one (asks on screen first), and the app stores themselves (`stores`, `add-store` an https:// or nostr:// address, `remove-store`, `refresh`) |
 | `games` | Games in `~/roms`: the systems and games, play one full screen (where it was left, or from the start), quit it, favorites, start one over |
 | `torrents` | Torrents: the transfers (`din torrents list`, `show`), adding a magnet link or .torrent file (`add … --to ~/Videos`), pausing, resuming, checking, moving and removing them (`remove … --trash` asks on screen first), Turtle speed, and its settings (`din torrents set download-limit 500`) |
@@ -293,6 +294,75 @@ folders the desktop opened since it started (`dinos.apps.folder`,
 starts, and a window (`FileAppFrame`) does before it loads. Removing the
 app (from the App Store or the Dock) stops serving its folder, and leaves
 the files and the origin's storage alone.
+
+## The Assistant's screen: `din screen`
+
+A program the Assistant runs to test (a game it's making, an app it's
+building) mustn't pop up in front of what the user is doing, or play
+sounds at them. So it has a screen of its own (`electron/agent-screen.mts`):
+a headless sway, drawing to no monitor, its own clock pacing what's on it
+at 60 Hz with nobody watching and with the lid closed, with an Xwayland for
+X11 programs and a PipeWire sink, "Assistant's screen", that plays
+nowhere. Windows float there at the size they ask for. Sway runs in a
+transient unit of the user's systemd (`din-assistant-screen`) in
+`din-agent.slice`, from the Assistant's share of the computer, and lasts
+through a restart of Din.
+
+Every graphical program the Assistant starts goes through `din screen run`,
+which has to be told where:
+
+```sh
+din screen run --hidden godot --path .     # the Assistant's screen: for testing
+din screen run --visible godot --path .    # the user's screen and speakers: when they asked
+```
+
+Leaving both out is a usage error that says when to use which. The din
+client runs the program itself (as it runs ssh for `din vms ssh`), with
+this terminal, its output and exit code its own; the desktop gives only the
+display and sound variables to set and clear. Its own flags come before the
+program: the first word that isn't one starts it (a `--` may say so).
+`--visible` gives Din's embedded display, as the Terminal's programs get,
+and runs one of the Assistant's programs in `din-agent-visible.slice`,
+inside its slice.
+
+A program the Assistant starts any other way has no display
+(`electron/assistant.mts`), and one that finds Din's own sockets can't open
+a window on them: both compositors refuse a toplevel from a client in
+`din-agent.slice` (the embedded one unless it's also in
+`din-agent-visible.slice`) with a protocol error whose message, printed by
+libwayland on the program's stderr, says to use `din screen run`
+(`native/din-compositor/src/agent.rs`). It's a guard against accidents,
+not a boundary: the Assistant runs as the user. X11 programs on the
+embedded display's Xwayland aren't checked.
+
+The screen is seen and driven as `din vms` drives a machine: its pixels
+are the points the pointer commands take.
+
+```sh
+din screen shot                     # a PNG of it; prints where, and its size
+din screen shot --window godot      # one window (by id or name)
+din screen windows                  # id, app, title, size and place
+din screen click 960 540            # --button right, --double
+din screen key ctrl+s return f5     # combinations in turn, in the focused window
+din screen type 'hello'             # any text; \n is return
+din screen drag 100 100 400 300
+din screen scroll 960 540 3         # notches: down positive, up negative
+din screen focus godot              # to the front, for keys
+din screen size 1280x720            # kept for the next time
+din screen record-audio --seconds 5 # what played, as a WAV
+din screen stop
+```
+
+Keys and text go through the virtual keyboard protocol
+(`electron/virtual-keyboard.py`) with an ordinary US keymap and its usual
+keycodes: wtype's keymap of its own each run, holding only the keys it
+needs, reads as Escape, 1, 2… to an X11 program, which keeps the keymap it
+started with. Text that isn't ASCII still goes through wtype, which Wayland
+programs read right; an X11 program takes only ASCII. Screenshots are
+grim's. A headless sway has no mouse, so its seat has no
+pointer and windows would hear no clicks: main holds a virtual pointer
+(`electron/virtual-pointer.mts`, a minimal Wayland client) while the screen
+runs. The sink is left out of Din's sound settings.
 
 ## The Assistant's browser: `din web`
 

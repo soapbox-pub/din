@@ -119,6 +119,8 @@
 //     extension installs (see PromptHost)
 //   - window.dinos.agentBrowser: the Assistant's own hidden browser pages, for
 //     `din web`, the menu bar and the window that shows one
+//   - window.dinos.agentScreen: the Assistant's own hidden screen, for
+//     `din screen` (see electron/agent-screen.mts)
 //   - window.dinos.screenShare: pages asking to share the screen, and the shares
 //     running (see ScreenShareHost.tsx / electron/screen-share.mts)
 //   - window.dinos.eyeDropper: pages picking a color from the screen (see
@@ -2346,6 +2348,16 @@ expose('agentBrowser', {
   /** @param {(cursor: unknown) => void} callback */
   onCursor: (callback) => listen('agent-browser:cursor', callback),
 });
+
+// The Assistant's own screen (window.dinos.agentScreen), backed by
+// electron/agent-screen.mts: a hidden display for the programs it tests,
+// which `din screen` sees and drives. Types in src/lib/agentScreen.ts.
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const agentScreen = {};
+for (const method of ['status', 'environment', 'windows', 'screenshot', 'pressKeys', 'typeText', 'pointer', 'focus', 'close', 'resize', 'recordAudio', 'stop']) {
+  agentScreen[method] = (...args) => ipcRenderer.invoke(`agent-screen:${method}`, ...args);
+}
+expose('agentScreen', agentScreen);
 
 // System Monitor bridge (window.dinos.systemMonitor), backed by
 // electron/system-monitor.mts: snapshots of what's running, pushed every few

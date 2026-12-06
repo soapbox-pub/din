@@ -90,6 +90,8 @@ let
       # USB Flasher's helper, run with `sudo -A` off DinOS (electron/usb-flasher.mts).
       install -m555 electron/din-flash.sh $out/share/din/din-flash.sh
       install -m555 electron/quickshare-bt.py $out/share/din/quickshare-bt.py
+      # The Assistant's screen's keyboard (electron/agent-screen.mts).
+      install -m555 electron/virtual-keyboard.py $out/share/din/virtual-keyboard.py
       # Publisher's INDD reader (electron/indd.mts), committed prebuilt.
       install -m444 electron/indd.wasm $out/share/din/indd.wasm
       # The ad blocker's extension, with its engine bundle built above.

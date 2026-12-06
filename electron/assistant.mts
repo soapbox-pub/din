@@ -155,7 +155,9 @@ function findBinary(): string | null {
  * What OpenCode and the agent's commands run with: Din's own environment,
  * minus the displays. Under din-shell, a window opened on Din's display takes
  * its place, fullscreen; the server outlives the embedded display apps get,
- * so it gets neither. Chromium's own edits come out too (see
+ * so it gets neither. A program of the agent's that opens windows is run
+ * with `din screen run`, which says each time whether on the Assistant's own
+ * screen or the user's (agent-screen.mts). Chromium's own edits come out too (see
  * native-display.mts's launchEnvironment), and the session bus goes back.
  *
  * DISPLAY names an X display that isn't there instead, though: with no
