@@ -187,8 +187,10 @@ export function localFileUrl(input: string): string | null {
  * it to a search engine instead. Bare loopback
  * addresses (`localhost:8080`, `127.0.0.1:3000`, `[::1]:8080`) default to
  * `http:` since that's what dev servers speak, and so do `.onion` addresses
- * since that's what most onion services speak; every other schemeless input
- * defaults to `https:`.
+ * since that's what most onion services speak. As in Chrome, a single word
+ * ending in `/` (`router/`, `nas:5000/`) is a host to visit, not a search, and
+ * a dotless one, an intranet name, defaults to `http:` too; every other
+ * schemeless input defaults to `https:`.
  */
 export function resolveNavigation(input: string): string | null {
   const trimmed = input.trim();
@@ -233,14 +235,17 @@ export function resolveNavigation(input: string): string | null {
   const isLoopback =
     /^(localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?)(:\d+)?(\/.*)?$/i.test(trimmed);
   const looksLikeDomain = /^[^\s]+\.[^\s]{2,}(\/.*)?$/i.test(trimmed);
+  // A trailing `/` says it's an address, as it does in Chrome's omnibox.
+  const endsInSlash = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d+)?\/(?:\S*\/)?$/i.test(trimmed);
+  const isIntranet = endsInSlash && /^[a-z0-9-]+(?::\d+)?\//i.test(trimmed);
   // Onion services are mostly plain http: Tor already encrypts and
   // authenticates the connection end to end.
   const isOnion = /^[^\s/:]+\.onion\.?(:\d+)?([/?#].*)?$/i.test(trimmed);
 
-  if (hasScheme || isLoopback || looksLikeDomain) {
+  if (hasScheme || isLoopback || looksLikeDomain || endsInSlash) {
     const candidate = hasScheme
       ? trimmed
-      : `${isLoopback || isOnion ? 'http' : 'https'}://${trimmed}`;
+      : `${isLoopback || isOnion || isIntranet ? 'http' : 'https'}://${trimmed}`;
     const sanitized = sanitizeNavigationUrl(candidate);
     if (sanitized) return sanitized;
   }
