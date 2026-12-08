@@ -24,8 +24,10 @@ set_name() {
   # Din allows 63 characters; at four bytes each that's 252, whether bash
   # counts characters or bytes under sudo's locale.
   [[ -n $name && ${#name} -le 252 && $name != *[[:cntrl:]]* ]] || die "Not a name: $name"
-  hostnamectl hostname --static "$host"
-  hostnamectl hostname --pretty "$name"
+  # After --, a name starting with - is a name, not an option of hostnamectl's
+  # (run as root: -H would have it ssh to another machine).
+  hostnamectl hostname --static -- "$host"
+  hostnamectl hostname --pretty -- "$name"
   # Avahi announces the name it started with until it's told another.
   avahi-set-host-name "$host" || echo "Couldn't give the network the new name until the next restart." >&2
 }

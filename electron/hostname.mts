@@ -103,8 +103,8 @@ async function setName(name: string): Promise<void> {
     if (HELPER) {
       await runCommand('sudo', ['-n', HELPER, 'set', hostname, name], { timeout: 15_000 });
     } else {
-      await runCommand('hostnamectl', ['hostname', '--static', hostname], { timeout: POLKIT_TIMEOUT_MS });
-      await runCommand('hostnamectl', ['hostname', '--pretty', name], { timeout: POLKIT_TIMEOUT_MS });
+      await runCommand('hostnamectl', ['hostname', '--static', '--', hostname], { timeout: POLKIT_TIMEOUT_MS });
+      await runCommand('hostnamectl', ['hostname', '--pretty', '--', name], { timeout: POLKIT_TIMEOUT_MS });
     }
   } catch (error) {
     // The helper, and hostnamectl, say what went wrong on its last line.
