@@ -631,6 +631,47 @@ let
     exec ${din-agent-cpu}/bin/din-agent-cpu run "$@"
   '';
 
+  # Din's layout switcher owns Ctrl+Space. Keep the dedicated IME's profile
+  # separate from any Fcitx settings for other desktops.
+  japanese-ime-defaults = pkgs.runCommand "din-japanese-ime-defaults" { } ''
+    mkdir -p "$out/fcitx5"
+    cat > "$out/fcitx5/profile" <<'EOF'
+    [Groups/0]
+    Name=Japanese
+    Default Layout=jp
+    DefaultIM=mozc
+
+    [Groups/0/Items/0]
+    Name=keyboard-jp
+
+    [Groups/0/Items/1]
+    Name=mozc
+
+    [GroupOrder]
+    0=Japanese
+    EOF
+    cat > "$out/fcitx5/config" <<'EOF'
+    [Behavior]
+    ActiveByDefault=True
+    ShowInputMethodInformation=False
+
+    [Hotkey/TriggerKeys]
+    0=Zenkaku_Hankaku
+
+    [Hotkey/AltTriggerKeys]
+    0=
+    EOF
+  '';
+  japanese-ime = pkgs.writeShellScript "din-japanese-ime" ''
+    ${pkgs.coreutils}/bin/mkdir -p -- "''${XDG_CONFIG_HOME:-$HOME/.config}" || exit
+    export XDG_CONFIG_DIRS=${japanese-ime-defaults}
+    export SKIP_FCITX_USER_PATH=1
+    export FCITX_ADDON_DIRS=${pkgs.fcitx5-mozc}/lib/fcitx5:${pkgs.fcitx5}/lib/fcitx5
+    export XDG_DATA_DIRS=${pkgs.fcitx5-mozc}/share:${pkgs.fcitx5}/share:''${XDG_DATA_DIRS:-/run/current-system/sw/share}
+    exec ${pkgs.util-linux}/bin/setpriv --inh-caps=-all --ambient-caps=-all \
+      ${pkgs.fcitx5}/bin/fcitx5 --ui classicui --disable=dbus,dbusfrontend,xim
+  '';
+
   makeDinLauncher = extraFlags: pkgs.writeShellScriptBin "din" ''
     export PATH=${pkgs.python3}/bin:${pkgs.networkmanager}/bin:${pkgs.brightnessctl}/bin:${pkgs.gammastep}/bin:${pkgs.wireplumber}/bin:${pkgs.pipewire}/bin:${pkgs.pulseaudio}/bin:${pkgs.wlr-randr}/bin:${pkgs.xwayland}/bin:${pkgs.xvfb}/bin:${pkgs.setxkbmap}/bin:${pkgs.glib.bin}/bin:${pkgs.xsettingsd}/bin:${lib.makeBinPath [ pkgs.libarchive pkgs._7zz pkgs.unar pkgs.bubblewrap pkgs.gzip pkgs.xz pkgs.bzip2 pkgs.zstd config.services.printing.package pkgs.poppler-utils pkgs.jmtpfs pkgs.ifuse pkgs.libimobiledevice ]}:/run/wrappers/bin:$PATH:${featuresPath}
     export XKB_CONFIG_ROOT=${pkgs.xkeyboard_config}/share/X11/xkb
@@ -824,7 +865,7 @@ let
     exec ${pkgs.util-linux}/bin/setpriv --inh-caps=-all --ambient-caps=-all \
       ${electron-hardened}/bin/electron \
       ${din-app}/share/din/main.mjs \
-      --ozone-platform=wayland "''${gpuFlags[@]}" ${extraFlags}
+      --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 "''${gpuFlags[@]}" ${extraFlags}
   '';
   din-launcher = makeDinLauncher "";
 
@@ -881,6 +922,7 @@ let
       ""|*[!0-9]*) ;;
       *) export XCURSOR_SIZE="$size" ;;
     esac
+    export DIN_JAPANESE_IME=${japanese-ime}
     exec ${din-compositor}/bin/din-compositor session -- ${launcher}/bin/din
   '';
 in

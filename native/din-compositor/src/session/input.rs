@@ -16,7 +16,7 @@ use smithay::{
     backend::session::Session,
     desktop::WindowSurfaceType,
     input::{
-        keyboard::{FilterResult, Keysym, keysyms},
+        keyboard::{FilterResult, KeyboardTarget, Keysym, keysyms},
         pointer::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
             GesturePinchEndEvent, GesturePinchUpdateEvent as PinchUpdate, GestureSwipeBeginEvent,
@@ -41,6 +41,8 @@ use super::{
     mouse::TouchpadSwipeUpdate,
     state::State,
 };
+
+const XKB_SPACE: u32 = 57 + 8;
 
 impl State {
     pub fn process_input(&mut self, event: InputEvent<LibinputInputBackend>) {
@@ -232,23 +234,47 @@ impl State {
         let serial = SERIAL_COUNTER.next_serial();
         let zoom_keys = self.accessibility.settings.zoom_keys;
         let mut suppressed = std::mem::take(&mut self.suppressed_keys);
-        let taken = keyboard.input(self, code, state, serial, time, |_, modifiers, handle| {
+        let taken = keyboard.input(self, code, state, serial, time, |shell, modifiers, handle| {
             let keysym = handle.modified_sym();
             if state == KeyState::Pressed {
+                // Mozc binds Ctrl+Space during composition. Take the layout
+                // shortcuts before the input method gets the key.
+                if shell.input_method_enabled && shell.keymap[2].contains(',')
+                    && code.raw() == XKB_SPACE && modifiers.ctrl && !modifiers.shift && !modifiers.logo
+                {
+                    if shell.send_hotkey(if modifiers.alt { "layout-next" } else { "layout-previous" }) {
+                        suppressed.push(code);
+                        return FilterResult::Intercept(None);
+                    }
+                    if shell.release_input_method_for_switch() {
+                        // The Ctrl or Alt press might still have been queued
+                        // in the IME when it disconnected.
+                        if let Some(focus) = keyboard.current_focus() {
+                            focus.modifiers(&shell.seat.clone(), shell, *modifiers, serial);
+                        }
+                    }
+                }
                 if let Some(vt) = vt_for(keysym) {
-                    suppressed.push(keysym);
+                    suppressed.push(code);
                     return FilterResult::Intercept(Some(Taken::Vt(vt)));
                 }
                 if let Some(zoom) = accessibility::zoom_key(modifiers, keysym).filter(|_| zoom_keys) {
-                    suppressed.push(keysym);
+                    suppressed.push(code);
                     return FilterResult::Intercept(Some(Taken::Zoom(zoom)));
                 }
                 FilterResult::Forward
-            } else if let Some(i) = suppressed.iter().position(|k| *k == keysym) {
-                suppressed.remove(i);
-                FilterResult::Intercept(None)
             } else {
-                FilterResult::Forward
+                if shell.input_method_enabled && shell.keymap[2].contains(',')
+                    && matches!(keysym.raw(), keysyms::KEY_Control_L | keysyms::KEY_Control_R)
+                {
+                    shell.send_hotkey("layout-end");
+                }
+                if let Some(i) = suppressed.iter().position(|k| *k == code) {
+                    suppressed.remove(i);
+                    FilterResult::Intercept(None)
+                } else {
+                    FilterResult::Forward
+                }
             }
         });
         self.suppressed_keys = suppressed;
@@ -439,6 +465,13 @@ impl State {
 
     /// The surface at LOCATION on the layout, and where its origin is.
     pub fn surface_under(&self, location: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if let Some((surface, at)) = self.input_popup() {
+            if let Some((surface, offset)) = smithay::desktop::utils::under_from_surface_tree(
+                &surface, location, at, WindowSurfaceType::ALL,
+            ) {
+                return Some((surface, offset.to_f64()));
+            }
+        }
         let (window, origin) = self.space.element_under(location)?;
         window
             .surface_under(location - origin.to_f64(), WindowSurfaceType::ALL)

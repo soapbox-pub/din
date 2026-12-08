@@ -19,6 +19,7 @@ use smithay::{
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     utils::{Logical, Point, Rectangle, Scale},
     wayland::compositor::with_states,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
 };
 
 use super::{cursor::Cursors, state::DndIcon};
@@ -51,6 +52,7 @@ pub struct Scene<'a> {
     /// the pointer draws the theme's arrow that big in place of any other.
     pub magnify: f64,
     pub dnd_icon: Option<&'a DndIcon>,
+    pub input_popup: Option<(WlSurface, Point<i32, Logical>)>,
     /// How many times the screen's magnified about the pointer; 1 isn't.
     pub zoom: f64,
     /// A full-screen game's frame over Din's window, and where (direct.rs).
@@ -154,6 +156,12 @@ pub fn elements(
                 }
             }
         }
+    }
+
+    if let Some((surface, at)) = &scene.input_popup {
+        elements.extend(render_elements_from_surface_tree(
+            renderer, surface, (*at - origin).to_physical_precise_round(scale_xy), scale_xy, 1.0, Kind::Unspecified,
+        ));
     }
 
     if let Some((buffer, rect)) = scene.direct.filter(|(_, rect)| rect.overlaps(area)) {
