@@ -1,8 +1,7 @@
 // The assistant's skills, for Settings → Assistant and `din assistant`:
 // which folders OpenCode looks for them in, and which of them are on.
 //
-// Both are OpenCode's own configuration, in the user's global config file
-// (~/.config/opencode/opencode.jsonc, or opencode.json), so what's set here
+// Both are OpenCode's own configuration, so what's set here
 // holds in a Terminal's `opencode` too, and what was written there by hand
 // shows here. Folders are its `skills` list. A skill that's off is a
 // `permissions` rule denying it by its id, which hides it from the model and
@@ -129,27 +128,53 @@ function parseDoc(file: string, text: string): Doc {
   return { file, text, config };
 }
 
-/** The global config files there are, the one that wins last. */
-function readDocs(): Doc[] {
+/** The config files in one directory, the one that wins last. */
+function readDocs(directory = CONFIG_DIR): Doc[] {
   const docs: Doc[] = [];
   for (const name of CONFIG_FILES) {
-    const file = path.join(CONFIG_DIR, name);
-    let text: string;
+    const file = path.join(directory, name);
     try {
       if (fs.statSync(file).size > MAX_CONFIG_BYTES) throw new Error(`${tildify(file)} is too large`);
-      text = fs.readFileSync(file, 'utf8');
+      docs.push(parseDoc(file, fs.readFileSync(file, 'utf8')));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    docs.push(parseDoc(file, text));
   }
   return docs;
 }
 
+/** OpenCode loads all direct configs before the ones under .opencode. */
+function readSkillDocs(project?: string): Doc[] {
+  const docs = readDocs();
+  if (!project) return docs;
+  const directories = [project];
+  while (path.dirname(directories[0]) !== directories[0]) {
+    directories.unshift(path.dirname(directories[0]));
+  }
+  return [
+    ...docs,
+    ...[...directories, ...directories.map(dir => path.join(dir, '.opencode'))]
+      .filter(dir => dir !== CONFIG_DIR)
+      .flatMap(dir => readDocs(dir)),
+  ];
+}
+
+export function skillProject(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'string' && (value === '~' || value.startsWith('~/'))) {
+    value = resolveEntry(value);
+  }
+  if (typeof value !== 'string' || !path.isAbsolute(value) || !exists(value)) {
+    throw new Error('Choose an existing project folder');
+  }
+  return fs.realpathSync(value);
+}
+
 /** The file changes go to: the one that wins, or a new opencode.json. */
-function primaryFile(docs: Doc[]): string {
-  return docs.at(-1)?.file ?? path.join(CONFIG_DIR, CONFIG_FILES[0]);
+function primaryFile(docs: Doc[], project?: string): string {
+  const directory = project ? path.join(project, '.opencode') : CONFIG_DIR;
+  return docs.findLast(doc => path.dirname(doc.file) === directory)?.file
+    ?? path.join(directory, project ? CONFIG_FILES[1] : CONFIG_FILES[0]);
 }
 
 function tildify(file: string): string {
@@ -161,10 +186,10 @@ function isUrl(entry: string): boolean {
 }
 
 /** Where a `skills` entry is: `~/` from home, and a relative one too (OpenCode takes it from wherever it's working). */
-function resolveEntry(entry: string): string {
+function resolveEntry(entry: string, directory = HOME): string {
   if (entry === '~') return HOME;
   if (entry.startsWith('~/')) return path.join(HOME, entry.slice(2));
-  return path.resolve(HOME, entry);
+  return path.resolve(directory, entry);
 }
 
 /** Where a config's `skills` lists are: the list itself, or an older config's `paths` and `urls`. */
@@ -238,8 +263,8 @@ function matches(pattern: string, id: string): boolean {
   return new RegExp(`^(?:${expression})$`, 's').test(id);
 }
 
-function isDenied(rules: Rule[], id: string): boolean {
-  return rules.findLast((rule) => matches(rule.resource, id))?.effect === 'deny';
+function matchingRule(rules: Rule[], id: string): Rule | undefined {
+  return rules.findLast(rule => matches(rule.resource, id));
 }
 
 /** How a file is laid out, for what's added to it: its indent (two spaces where it doesn't say) and line ends. */
@@ -451,31 +476,47 @@ function oneLine(value: unknown): string {
   return `{ ${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}: ${JSON.stringify(item)}`).join(', ')} }`;
 }
 
-function setEnabled(ids: string[], enabled: boolean): void {
-  const docs = readDocs();
+function setEnabled(ids: Set<string>, enabled: boolean, project?: string): void {
+  const docs = readSkillDocs(project);
   const edits = new Edits(docs);
-  const primary = primaryFile(docs);
-  if (enabled) {
-    const wanted = new Set(ids);
+  const primary = primaryFile(docs, project);
+  if (project) {
+    if (!isUnder(realFile(primary), project)) throw new Error('The skill config links outside this project');
+    const inherited = skillRules(docs.filter(doc => doc.file !== primary));
+    for (const id of ids) {
+      const local = skillRules([edits.doc(primary)]);
+      const current = matchingRule(local, id);
+      const defaults = [...inherited, ...local.filter(rule => rule.resource !== id || rule.effect === 'ask')];
+      const defaultEffect = matchingRule(defaults, id)?.effect;
+      const effect = enabled ? (defaultEffect === 'ask' || defaultEffect === 'deny' ? 'ask' : 'allow') : 'deny';
+      if (current?.resource === id && current.effect === effect) continue;
+      edits.remove(primary, ['permissions'], item =>
+        isObject(item) && item.action === 'skill' && item.resource === id && (item.effect === 'allow' || item.effect === 'deny'));
+      const remaining = matchingRule(skillRules([edits.doc(primary)]), id);
+      if (remaining?.resource !== id || remaining.effect !== effect) {
+        edits.append(primary, ['permissions'], rule(id, effect));
+      }
+    }
+  } else if (enabled) {
     const exactDeny = (item: unknown) =>
-      isObject(item) && item.action === 'skill' && typeof item.resource === 'string' && wanted.has(item.resource) && item.effect === 'deny';
+      isObject(item) && item.action === 'skill' && typeof item.resource === 'string' && ids.has(item.resource) && item.effect === 'deny';
     for (const doc of docs) edits.remove(doc.file, ['permissions'], exactDeny);
     // Still off by a rule for more than these (or an older config's): ask
     // before loading them.
     const rules = skillRules([...edits.docs.values()]);
     for (const id of ids) {
-      if (isDenied(rules, id)) edits.append(primary, ['permissions'], rule(id, 'ask'));
+      if (matchingRule(rules, id)?.effect === 'deny') edits.append(primary, ['permissions'], rule(id, 'ask'));
     }
   } else {
     const rules = skillRules(docs);
     for (const id of ids) {
-      if (!isDenied(rules, id)) edits.append(primary, ['permissions'], rule(id, 'deny'));
+      if (matchingRule(rules, id)?.effect !== 'deny') edits.append(primary, ['permissions'], rule(id, 'deny'));
     }
   }
   edits.save();
 }
 
-function rule(id: string, effect: 'ask' | 'deny'): Rule & { action: 'skill' } {
+function rule(id: string, effect: 'allow' | 'ask' | 'deny'): Rule & { action: 'skill' } {
   return { action: 'skill', resource: id, effect };
 }
 
@@ -524,11 +565,20 @@ interface ServerSkill {
   path: string;
 }
 
-async function serverSkills(get: Get): Promise<ServerSkill[]> {
-  const reply = await get(`/api/skill?location%5Bdirectory%5D=${encodeURIComponent(HOME)}`);
-  if (!reply.ok) throw new Error(reply.message);
-  const data = (reply.data as { data?: unknown } | null)?.data;
-  if (!Array.isArray(data)) throw new Error('OpenCode didn’t list its skills');
+async function serverSkills(get: Get, project?: string): Promise<ServerSkill[]> {
+  const url = `/api/skill?location%5Bdirectory%5D=${encodeURIComponent(project ?? HOME)}`;
+  const until = Date.now() + RELOAD_MS;
+  let data: unknown[];
+  for (;;) {
+    const reply = await get(url);
+    if (!reply.ok) throw new Error(reply.message);
+    const found = (reply.data as { data?: unknown } | null)?.data;
+    if (!Array.isArray(found)) throw new Error('OpenCode didn’t list its skills');
+    data = found;
+    // A cold project can return an empty list while OpenCode loads its skills.
+    if (data.length || !project || Date.now() >= until) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
   const skills: ServerSkill[] = [];
   for (const item of data as Record<string, unknown>[]) {
     if (typeof item?.id !== 'string' || typeof item.path !== 'string') continue;
@@ -543,7 +593,8 @@ async function serverSkills(get: Get): Promise<ServerSkill[]> {
 }
 
 function isUnder(file: string, folder: string): boolean {
-  return file.startsWith(folder.endsWith('/') ? folder : `${folder}/`);
+  const relative = path.relative(folder, file);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function exists(folder: string): boolean {
@@ -555,17 +606,17 @@ function exists(folder: string): boolean {
 }
 
 /** The folders and the skills in each, and whether each is on. */
-export async function skillSettings(get: Get): Promise<SkillSettings> {
+export async function skillSettings(get: Get, project?: string): Promise<SkillSettings> {
   let docs: Doc[] = [];
   let error: string | null = null;
   try {
-    docs = readDocs();
+    docs = readSkillDocs(project);
   } catch (e) {
     error = messageOf(e);
   }
   const rules = skillRules(docs);
   const sources: SkillSource[] = folderEntries(docs).map((entry) => {
-    const folder = isUrl(entry) ? null : resolveEntry(entry);
+    const folder = isUrl(entry) ? null : resolveEntry(entry, project);
     return { kind: folder ? 'folder' : 'catalog', entry, path: folder, missing: folder !== null && !exists(folder), skills: [] };
   });
   const fixed = (kind: SkillSource['kind'], folder: string | null): SkillSource => ({ kind, entry: null, path: folder, missing: false, skills: [] });
@@ -574,8 +625,7 @@ export async function skillSettings(get: Get): Promise<SkillSettings> {
   const din = fixed('din', DIN_SKILLS);
   const opencode = fixed('opencode', null);
 
-  for (const skill of await serverSkills(get)) {
-    const info: SkillInfo = { ...skill, enabled: !isDenied(rules, skill.id) };
+  for (const skill of await serverSkills(get, project)) {
     const source = skill.path.startsWith('skill://')
       ? opencode
       : isUnder(skill.path, DIN_SKILLS)
@@ -584,26 +634,27 @@ export async function skillSettings(get: Get): Promise<SkillSettings> {
           ([...sources, ...defaults]
             .filter((s) => s.path !== null && isUnder(skill.path, s.path))
             .sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0] ?? other);
-    source.skills.push(info);
+    source.skills.push({ ...skill, enabled: matchingRule(rules, skill.id)?.effect !== 'deny' });
   }
   const all = [...sources, ...[...defaults, other, din, opencode].filter((source) => source.skills.length > 0)];
   for (const source of all) source.skills.sort((a, b) => a.name.localeCompare(b.name));
-  return { file: primaryFile(docs), error, sources: all };
+  return { file: primaryFile(docs, project), error, sources: all };
 }
 
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Make a change to the config, one at a time, and answer with how things stand after. */
-export function changeSkills(get: Get, change: unknown): Promise<SkillSettings> {
+export function changeSkills(get: Get, change: unknown, project?: string): Promise<SkillSettings> {
   const run = queue.then(async () => {
     const c = change as SkillChange | null;
     if (c?.op === 'setEnabled' && typeof c.enabled === 'boolean' && Array.isArray(c.ids) && c.ids.length > 0 &&
       c.ids.every((id) => typeof id === 'string' && id.length > 0 && !/[*?\\]/.test(id))) {
-      const known = new Set((await serverSkills(get)).map((skill) => skill.id));
+      const known = new Set((await serverSkills(get, project)).map((skill) => skill.id));
       if (c.ids.some((id) => !known.has(id))) throw new Error('OpenCode no longer lists one of these skills');
-      setEnabled([...new Set(c.ids)], c.enabled);
-      return skillSettings(get);
+      setEnabled(new Set(c.ids), c.enabled, project);
+      return skillSettings(get, project);
     }
+    if (project) throw new Error('Skill folders are managed under All projects');
     if (c?.op !== 'addFolder' && c?.op !== 'removeFolder') throw new Error('Not a change to the skills');
     // OpenCode notices the file change in its own time: wait for its list to
     // say something else, though it won't for a folder with no skills in it.

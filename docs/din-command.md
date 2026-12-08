@@ -83,6 +83,11 @@ a missing or bad argument).
 The system's own settings (the time zone, the keyboard layout) are their
 areas' commands rather than `settings` keys, since they act on the system.
 
+To view or change a project's skill preset, pass `--project <folder>` to
+`din assistant skills`, `enable-skill`, or `disable-skill`. Din saves the
+preset in the project's `.opencode/opencode.jsonc` or its existing
+`.opencode/opencode.json`, so it also applies in a Terminal's `opencode`.
+
 ### What it asks first
 
 Commands act at once, as the user's own clicks would, except where Din

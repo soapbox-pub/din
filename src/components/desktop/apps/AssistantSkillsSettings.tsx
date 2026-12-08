@@ -69,14 +69,9 @@ function withEnabled(settings: SkillSettings, ids: string[], enabled: boolean): 
   };
 }
 
-/**
- * The assistant's skills: the folders OpenCode finds them in, each opening
- * to its skills, with a switch for every one. Folders can be added and
- * taken away; what Din and OpenCode come with, and the folders OpenCode
- * looks in anyway, are listed after them. All of it is OpenCode's own
- * config (electron/assistant-skills.mts), so it's the same in a Terminal.
- */
 export function SkillsSettings() {
+  const [project, setProject] = useState<string>();
+  const key = [...SKILLS_QUERY_KEY, project];
   const { data: status } = useAssistantStatus();
   const ready = Boolean(status?.running);
   const bridge = getAssistantBridge();
@@ -91,8 +86,8 @@ export function SkillsSettings() {
   const switchIds = useId();
 
   const { data: settings, error, isFetching, refetch } = useQuery({
-    queryKey: SKILLS_QUERY_KEY,
-    queryFn: () => bridge!.skills(),
+    queryKey: key,
+    queryFn: () => bridge!.skills(project),
     enabled: ready && bridge !== undefined,
     staleTime: 10_000,
   });
@@ -108,13 +103,17 @@ export function SkillsSettings() {
   );
 
   const change = useMutation({
-    mutationFn: (c: SkillChange) => bridge!.changeSkills(c),
-    onMutate: (c) => {
+    mutationFn: ({ change, project }: { change: SkillChange; project?: string; key: typeof key }) =>
+      bridge!.changeSkills(change, project),
+    onMutate: ({ change: c, key }) => {
       if (c.op !== 'setEnabled') return;
-      queryClient.setQueryData<SkillSettings>(SKILLS_QUERY_KEY, (current) => current && withEnabled(current, c.ids, c.enabled));
+      queryClient.setQueryData<SkillSettings>(key, (current) => current && withEnabled(current, c.ids, c.enabled));
     },
-    onSuccess: (next) => queryClient.setQueryData(SKILLS_QUERY_KEY, next),
-    onError: (e, c) => {
+    onSuccess: (next, { change: c, key }) => {
+      queryClient.setQueryData(key, next);
+      if (c.op === 'addFolder') setOpened(current => new Set(current).add(`folder:${tildify(c.path, home)}`));
+    },
+    onError: (e, { change: c }) => {
       toast({
         title: c.op === 'addFolder' ? 'Couldn’t add the folder' : c.op === 'removeFolder' ? 'Couldn’t remove it' : 'Couldn’t change the skill',
         description: cleanAssistantError(e),
@@ -123,19 +122,24 @@ export function SkillsSettings() {
       void queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY });
     },
   });
+  const changeScope = (c: SkillChange) => change.mutate({ change: c, key, project });
 
   const locked = Boolean(settings?.error);
   const busy = change.isPending;
 
+  const chooseProject = async () => {
+    const picked = await pickFile({
+      title: 'Choose a project for skill settings', confirmLabel: 'Choose', directory: true, initialPath: project ?? home,
+    }).catch(() => null);
+    if (picked) setProject(picked);
+  };
+
   const addFolder = async () => {
     const picked = await pickFile({ title: 'Add a folder of skills', confirmLabel: 'Add', directory: true, initialPath: home }).catch(() => null);
     if (!picked) return;
-    change.mutate(
-      { op: 'addFolder', path: picked },
-      { onSuccess: () => setOpened((current) => new Set(current).add(`folder:${tildify(picked, home)}`)) },
-    );
+    changeScope({ op: 'addFolder', path: picked });
   };
-  const setEnabled = (ids: string[], enabled: boolean) => change.mutate({ op: 'setEnabled', ids, enabled });
+  const setEnabled = (ids: string[], enabled: boolean) => changeScope({ op: 'setEnabled', ids, enabled });
   const showInFiles = (folder: string, select?: string) => open('file-browser', select ? { path: folder, select } : { path: folder });
   const toggle = (key: string) =>
     setOpened((current) => {
@@ -157,7 +161,7 @@ export function SkillsSettings() {
         { key: 'off', label: 'Turn All Off', icon: PowerOff, disabled: locked || busy || source.skills.every((s) => !s.enabled), run: () => setEnabled(ids, false) },
       );
     }
-    if (isRemovableSource(source)) {
+    if (!project && isRemovableSource(source)) {
       if (actions.length > 0) actions.push('separator');
       actions.push({
         key: 'remove',
@@ -195,9 +199,26 @@ export function SkillsSettings() {
             Instructions the assistant picks up when a task calls for them, kept in folders. One that’s off is hidden from it.
           </p>
         </div>
-        <Button variant="outline" size="sm" disabled={!settings || locked || busy} onClick={() => void addFolder()}>
-          <Plus className="size-4.5" strokeWidth={1.75} aria-hidden /> Add folder
-        </Button>
+        {!project && (
+          <Button variant="outline" size="sm" className="shrink-0" disabled={!settings || locked || busy} onClick={() => void addFolder()}>
+            <Plus className="size-4.5" strokeWidth={1.75} aria-hidden /> Add folder
+          </Button>
+        )}
+      </div>
+      <div className={cn(settingsGroup, 'flex flex-wrap items-center justify-between gap-2 px-4 py-3')}>
+        <div className="min-w-0">
+          <p className="text-sm font-medium" title={project}>{project ? 'Project skill preset' : 'All projects'}</p>
+          {project && <p className="break-all text-xs text-muted-foreground">{tildify(project, home)}</p>}
+          <p className="text-xs text-muted-foreground">
+            {project ? 'Skill changes apply in this folder and its subfolders.' : 'These defaults apply unless a project has its own choices.'}
+          </p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          {project && (
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setProject(undefined)}>All projects</Button>
+          )}
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void chooseProject()}>Choose project…</Button>
+        </div>
       </div>
 
       {settings?.error && (
@@ -222,7 +243,10 @@ export function SkillsSettings() {
         <p className="px-6 py-4 text-sm text-muted-foreground">OpenCode needs to be running to manage skills.</p>
       ) : !settings ? (
         error ? (
-          <p className="px-6 py-8 text-center text-sm text-muted-foreground">Couldn’t list the skills: {cleanAssistantError(error)}</p>
+          <div role="alert" className="px-6 py-8 text-center text-sm text-muted-foreground">
+            <p>Couldn’t list the skills: {cleanAssistantError(error)}</p>
+            <Button variant="ghost" size="sm" disabled={isFetching} onClick={() => void refetch()}>Try again</Button>
+          </div>
         ) : (
           <div className="space-y-2">
             <Skeleton className="h-14 w-full rounded-xl" />
@@ -230,7 +254,9 @@ export function SkillsSettings() {
           </div>
         )
       ) : settings.sources.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-muted-foreground">No skills yet. Add a folder that has some.</p>
+        <p className="px-6 py-8 text-center text-sm text-muted-foreground">
+          {project ? 'OpenCode found no skills in this project.' : 'No skills yet. Add a folder that has some.'}
+        </p>
       ) : (
         settings.sources.map((source, sourceIndex) => {
           const key = sourceKey(source);
@@ -308,7 +334,7 @@ export function SkillsSettings() {
                   // Unique even where two sources list the same id.
                   const switchId = `${switchIds}-${sourceIndex}-${skillIndex}`;
                   return (
-                    <ContextMenu key={skill.id}>
+                    <ContextMenu key={skill.path}>
                       <ContextMenuTrigger asChild>
                         <li className="flex items-center gap-3 py-2.5 pr-4 pl-3" data-skill={skill.id}>
                           {/* As wide as the folder's chevron and icon, so the name lines up with the folder's. */}
@@ -354,7 +380,7 @@ export function SkillsSettings() {
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction variant="destructive" onClick={() => change.mutate({ op: 'removeFolder', entry: removing.entry! })}>
+                <AlertDialogAction variant="destructive" onClick={() => changeScope({ op: 'removeFolder', entry: removing.entry! })}>
                   {removeSourceWording(removing).action}
                 </AlertDialogAction>
               </AlertDialogFooter>

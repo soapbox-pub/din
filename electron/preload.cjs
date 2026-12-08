@@ -3059,15 +3059,19 @@ expose('assistant', {
   /** The models OpenCode's own interface used last. */
   recentModels: () => ipcRenderer.invoke('assistant:recentModels'),
 
-  /** The folders OpenCode finds skills in, their skills, and which are on (electron/assistant-skills.mts). */
-  skills: () => ipcRenderer.invoke('assistant:skills'),
+  /**
+   * List global or project skills and their switches.
+   * @param {string} [project]
+   */
+  skills: (project) => ipcRenderer.invoke('assistant:skills', project),
 
   /**
    * Add or remove a folder of skills, or turn skills on or off, in OpenCode's
    * config: resolves with how things stand after.
    * @param {{ op: 'addFolder', path: string } | { op: 'removeFolder', entry: string } | { op: 'setEnabled', ids: string[], enabled: boolean }} change
+   * @param {string} [project]
    */
-  changeSkills: (change) => ipcRenderer.invoke('assistant:skillsChange', change),
+  changeSkills: (change, project) => ipcRenderer.invoke('assistant:skillsChange', change, project),
 
   /** How much of the computer the agent's commands get (electron/agent-cpu.mts). */
   cpu: () => ipcRenderer.invoke('assistant:cpu'),

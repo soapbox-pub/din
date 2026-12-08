@@ -47,13 +47,15 @@ function pickSkills(settings: SkillSettings, names: string[]): SkillInfo[] {
   return names.map((name) => pick(all, name, (skill) => [skill.id, skill.name], 'skill'));
 }
 
-async function setSkillsEnabled(names: string[], enabled: boolean) {
+const skillProjectArg = { name: 'project', type: 'path', optional: true, help: 'Use this project folder instead of global skill settings' } as const;
+
+async function setSkillsEnabled(names: string[], enabled: boolean, project?: string) {
   const bridge = assistant();
-  const skills = pickSkills(await call(bridge.skills()), names);
-  const settings = await call(bridge.changeSkills({ op: 'setEnabled', ids: skills.map((skill) => skill.id), enabled }));
+  const skills = pickSkills(await call(bridge.skills(project)), names);
+  const settings = await call(bridge.changeSkills({ op: 'setEnabled', ids: skills.map((skill) => skill.id), enabled }, project));
   return {
     data: settings,
-    text: `${skills.map((skill) => skill.id).join(', ')}: ${enabled ? 'on' : 'off'}`,
+    text: `${skills.map((skill) => skill.id).join(', ')}: ${enabled ? 'on' : 'off'}${project ? ` in ${project}` : ''}`,
   };
 }
 
@@ -182,12 +184,14 @@ export const assistantArea: Area = {
         return { data: { connected: true }, text: 'Shakespeare AI is connected' };
       },
     ),
-    command('assistant', 'skills', 'The assistant’s skills, as Settings → Assistant lists them: the folders OpenCode finds them in, the skills in each, and which are off', [], async () => {
-      const settings = await call(assistant().skills());
+    command('assistant', 'skills', 'List OpenCode skills by folder, including which are off', [skillProjectArg], async (args) => {
+      const project = args.optString('project');
+      const settings = await call(assistant().skills(project));
       const home = await getFsBridge()?.homedir().catch(() => undefined);
       return {
         data: settings,
         text: [
+          project ? `Project: ${project}` : '',
           settings.error ? `error: ${settings.error}` : '',
           ...settings.sources.flatMap((source) => [
             `${skillSourceName(source, home)}${isRemovableSource(source) ? '' : ' (always there)'}: ${skillSourceDetail(source)}`,
@@ -235,15 +239,15 @@ export const assistantArea: Area = {
       'assistant',
       'enable-skill',
       'Turn skills back on, as their switches do in Settings → Assistant',
-      [{ name: 'skill', type: 'string', positional: true, rest: true, help: 'Their ids (din assistant skills)' }],
-      (args) => setSkillsEnabled(args.list('skill'), true),
+      [{ name: 'skill', type: 'string', positional: true, rest: true, help: 'Their ids (din assistant skills)' }, skillProjectArg],
+      (args) => setSkillsEnabled(args.list('skill'), true, args.optString('project')),
     ),
     command(
       'assistant',
       'disable-skill',
       'Turn skills off: hidden from the agent, which can’t load them, in Din and in a Terminal’s opencode alike (a rule in OpenCode’s config; the files stay)',
-      [{ name: 'skill', type: 'string', positional: true, rest: true, help: 'Their ids (din assistant skills)' }],
-      (args) => setSkillsEnabled(args.list('skill'), false),
+      [{ name: 'skill', type: 'string', positional: true, rest: true, help: 'Their ids (din assistant skills)' }, skillProjectArg],
+      (args) => setSkillsEnabled(args.list('skill'), false, args.optString('project')),
     ),
     command(
       'assistant',
