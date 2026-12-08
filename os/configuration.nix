@@ -632,7 +632,10 @@ let
   '';
 
   # Din's layout switcher owns Ctrl+Space. Keep the dedicated IME's profile
-  # separate from any Fcitx settings for other desktops.
+  # separate from any Fcitx settings for other desktops. A password field
+  # (text-input-v3's purpose, a sudo or nostrd prompt) gets the plain jp
+  # layout, never Mozc, so no password lands in Mozc's learned history:
+  # fcitx5's default, said here so it stays so.
   japanese-ime-defaults = pkgs.runCommand "din-japanese-ime-defaults" { } ''
     mkdir -p "$out/fcitx5"
     cat > "$out/fcitx5/profile" <<'EOF'
@@ -654,6 +657,7 @@ let
     [Behavior]
     ActiveByDefault=True
     ShowInputMethodInformation=False
+    AllowInputMethodForPassword=False
 
     [Hotkey/TriggerKeys]
     0=Zenkaku_Hankaku
