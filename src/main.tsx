@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { installWebNotification } from './lib/webNotification.ts';
 import { installCapturePointer } from './lib/capturePointer.ts';
 import { installLiquidGlass } from '@/shared/liquidGlass';
+import { installSearchEngine } from '@/lib/searchEngine';
 
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import App from './App.tsx';
@@ -21,6 +22,7 @@ import '@fontsource-variable/inter/index.css';
 installWebNotification();
 installCapturePointer();
 installLiquidGlass();
+installSearchEngine();
 
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>

@@ -184,13 +184,15 @@ export function localFileUrl(input: string): string | null {
 /**
  * Turn a query-or-URL string into a navigable http/https/nsite URL, or one of
  * the browser's own internal pages. If it looks like a bare search term, hand
- * it to a search engine instead. Bare loopback
+ * it to the search engine, whose results page `searchEngineUrl` is, with `%s`
+ * where the query goes (`getSearchEngine().url`, src/lib/searchEngine.ts).
+ * Bare loopback
  * addresses (`localhost:8080`, `127.0.0.1:3000`, `[::1]:8080`) default to
  * `http:` since that's what dev servers speak, and so do `.onion` addresses
  * since that's what most onion services speak; every other schemeless input
  * defaults to `https:`.
  */
-export function resolveNavigation(input: string): string | null {
+export function resolveNavigation(input: string, searchEngineUrl: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
@@ -204,7 +206,7 @@ export function resolveNavigation(input: string): string | null {
   // `view-source:<url>` shows a page's source, as in Chrome. The inner
   // address resolves like any other, so `view-source:example.com` works.
   if (isViewSourceUrl(trimmed)) {
-    const inner = resolveNavigation(trimmed.slice(VIEW_SOURCE_PREFIX.length));
+    const inner = resolveNavigation(trimmed.slice(VIEW_SOURCE_PREFIX.length), searchEngineUrl);
     return inner ? viewSourceUrl(inner) : null;
   }
 
@@ -245,5 +247,5 @@ export function resolveNavigation(input: string): string | null {
     if (sanitized) return sanitized;
   }
 
-  return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
+  return searchEngineUrl.replace('%s', encodeURIComponent(trimmed));
 }

@@ -3469,6 +3469,15 @@ expose('browser', {
   preconnect: (url) => ipcRenderer.send('browser:preconnect', url),
 
   /**
+   * The search engine the user chose for the Web Browser, for a page's
+   * right-click "Search … for": its name, and its results page with `%s`
+   * where the query goes.
+   * @param {string} name
+   * @param {string} url
+   */
+  setSearchEngine: (name, url) => ipcRenderer.send('browser:setSearchEngine', name, url),
+
+  /**
    * Let a tab show a local file the user asked for, and the folder it's in,
    * in the persistent session or (`isPrivate`) the private one. Sent, not
    * invoked: it reaches main before the tab's load that follows it.

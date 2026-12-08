@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { getAdblockBridge } from '@/lib/adblock';
 import { useAdblockSettings } from '@/hooks/useAdblock';
@@ -15,6 +15,13 @@ import {
   type SiteLimit,
 } from '@/lib/siteLimits';
 import { useSiteLimitSettings } from '@/hooks/useSiteLimits';
+import {
+  getSearchEngine,
+  SEARCH_ENGINES,
+  setSearchEngine,
+  subscribeSearchEngine,
+  type SearchEngineId,
+} from '@/lib/searchEngine';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useBookmarksBarShown } from '@/hooks/useBrowserBookmarks';
@@ -56,8 +63,8 @@ export interface PreferencesProps {
  * The browser's settings page, rendered over a blank tab's surface when the
  * tab's URL is `about:preferences` (see `src/lib/internalPages.ts`).
  *
- * This is where the bulky, infrequent controls live — tab layout, ad and
- * pop-up blocking, privacy; extensions and userscripts are on
+ * This is where the bulky, infrequent controls live — the search engine, tab
+ * layout, ad and pop-up blocking, privacy; extensions and userscripts are on
  * about:extensions. The overflow menu keeps only what you reach for
  * mid-browse, so it can't outgrow a short window and get clipped.
  */
@@ -72,6 +79,7 @@ export function PreferencesPage(props: PreferencesProps) {
     onExportBookmarks,
   } = props;
   const [barShown, setBarShown] = useBookmarksBarShown();
+  const engine = useSyncExternalStore(subscribeSearchEngine, getSearchEngine);
 
   return (
     // Opaque: the surface underneath is a white about:blank.
@@ -81,6 +89,26 @@ export function PreferencesPage(props: PreferencesProps) {
           <h1 className="font-[family-name:var(--font-title)] text-2xl font-semibold tracking-tight">Browser Settings</h1>
           <p className="text-sm text-muted-foreground">Preferences for the Web Browser, saved on this device.</p>
         </header>
+
+        <PreferencesSection
+          title="Search"
+          description="Where the address bar sends what isn’t an address, and where a page’s right-click Search goes."
+        >
+          <SettingRow htmlFor="prefs-search-engine" label="Search engine" description="Used in every window, private and Tor ones included.">
+            <Select value={engine.id} onValueChange={(id) => setSearchEngine(id as SearchEngineId)}>
+              <SelectTrigger id="prefs-search-engine" size="sm" className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SEARCH_ENGINES.map((e) => (
+                  <SelectItem key={e.id} value={e.id}>
+                    {e.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+        </PreferencesSection>
 
         <PreferencesSection
           title="Tabs"
