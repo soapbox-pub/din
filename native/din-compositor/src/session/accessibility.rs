@@ -101,6 +101,9 @@ fn daltonize(simulated: &[f64; 9], shift: &[f64; 9]) -> [f64; 9] {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Settings {
     pub wobbly_pip: bool,
+    /// The desktop's Security Options is up, and PiP mustn't float over it.
+    /// The lock screen needs no such flag: it's a Plymouth on a terminal of
+    /// its own (os/din-lock.py), where din-shell draws nothing at all.
     pub hide_pip: bool,
     pub zoom_keys: bool,
     pub filter: Filter,

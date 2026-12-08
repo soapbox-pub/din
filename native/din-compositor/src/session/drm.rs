@@ -957,6 +957,10 @@ impl State {
                     Ok(frame) => {
                         // Without a KMS fence the driver can read the old
                         // pixels from the swapchain before GLES repaints them.
+                        // needs_sync() is only true where it has none to take
+                        // (no IN_FENCE_FD or syncobj: legacy KMS, bochs in
+                        // QEMU, older NVIDIA), and smithay leaves the wait to
+                        // its caller there; amdgpu and i915 never wait here.
                         if !frame.is_empty && frame.needs_sync()
                             && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
                             && let Err(err) = primary.sync.wait()

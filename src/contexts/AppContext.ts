@@ -99,6 +99,10 @@ export interface AppConfig {
    * the system prefers reduced motion.
    */
   wobblyWindows: boolean;
+  /**
+   * Picture-in-Picture's window wobbles as it's dragged and springs as it's
+   * let go (din-shell's, DinOS only), unless the system prefers reduced motion.
+   */
   wobblyPip: boolean;
   /**
    * When true (default), the computer runs in the performance power mode

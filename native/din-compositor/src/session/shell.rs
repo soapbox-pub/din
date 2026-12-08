@@ -190,7 +190,9 @@ impl State {
     /// Chromium's native video overlay shares Din's Wayland connection.
     /// Electron 43 sends an empty app ID and the overlay's initial minimum
     /// size (kMinWindowSize in video_overlay_window_views.cc). Its title is
-    /// translated, so don't use it to identify the window.
+    /// translated, so don't use it to identify the window. A page's Document
+    /// Picture-in-Picture can't pass for one: Electron 43 opens its page with
+    /// no window of its own, and no toplevel reaches us.
     fn is_pip(&self, toplevel: &ToplevelSurface) -> bool {
         let surface = toplevel.wl_surface();
         let Some(din) = self.din().and_then(Window::toplevel) else { return false };
