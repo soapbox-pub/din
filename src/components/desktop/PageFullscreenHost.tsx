@@ -61,7 +61,8 @@ function modifiersOf(event: MouseEvent): string[] {
  * Keeps a fullscreen web page on its own monitor.
  *
  * A page in a <webview> that goes fullscreen (a video's fullscreen button)
- * makes the webview's frame fullscreen in the shell's page, and the shell's
+ * makes the webview's frame fullscreen in the shell's page (a frame inside
+ * the page too: electron/guest-fullscreen.mts), and the shell's
  * page spans every monitor. Chromium pins that frame to the whole page with
  * styles nothing can override but `translate` and `clip-path`, so with
  * several monitors this moves the frame onto the monitor its window is on
@@ -220,10 +221,13 @@ export function PageFullscreenHost() {
           style.textContent = 'iframe::backdrop { background: transparent; }';
           host.shadowRoot?.append(style);
         }
-        frame.style.translate = `${monitor.x}px ${monitor.y}px`;
+        // The frame takes its window's zoom (an app zoomed with Ctrl+Shift+=)
+        // into the top layer, which scales these lengths, so it's undone.
+        const zoom = frame.currentCSSZoom || 1;
+        frame.style.translate = `${monitor.x / zoom}px ${monitor.y / zoom}px`;
         // The frame still has the page's size; past the monitor's edge is the
         // rest of the page's view, which isn't drawn.
-        frame.style.clipPath = `inset(0px ${Math.max(0, window.innerWidth - monitor.width)}px ${Math.max(0, window.innerHeight - monitor.height)}px 0px)`;
+        frame.style.clipPath = `inset(0px ${Math.max(0, window.innerWidth - monitor.width) / zoom}px ${Math.max(0, window.innerHeight - monitor.height) / zoom}px 0px)`;
         fitted.add(frame);
         if (!covered.includes(monitor)) covered.push(monitor);
 

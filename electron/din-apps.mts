@@ -27,6 +27,7 @@ import { argsForDin, argsFromDin, valueForDin } from './windows-paths.mts';
 import { fetchAbort, fetchAbortAll, fetchRead, fetchStart, type NappFetchRequest } from './napp-fetch.mts';
 import { ptyRoutes } from './pty-routes.mts';
 import type { VolumesState } from './volumes.mts';
+import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import type { MessagePortMain } from 'electron';
 
 export const DIN_SCHEME = 'din';
@@ -220,6 +221,10 @@ export function registerDinApps(opts: Options, preloadPath: string): void {
   s.setPermissionRequestHandler((contents, permission, callback, details) => {
     const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
     if (previewedPage(details.requestingUrl)) return callback(false);
+    if (permission === 'fullscreen') {
+      void fullscreenGuestFrame(opts.shell(), contents, details).then(() => callback(true));
+      return;
+    }
     callback(
       allowed.has(permission) ||
         ((permission === 'media' || permission === 'display-capture') && captures(contents)) ||
