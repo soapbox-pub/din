@@ -390,6 +390,14 @@ let
     text = builtins.readFile ./din-tor.sh;
   };
 
+  # The privileged half of Settings → Firewall → Remote Login, which turns
+  # the SSH server on and off (see the script, and electron/firewall.mts).
+  din-ssh = pkgs.writeShellApplication {
+    name = "din-ssh";
+    runtimeInputs = with pkgs; [ coreutils systemd ];
+    text = builtins.readFile ./din-ssh.sh;
+  };
+
   # The privileged half of Settings → Wi-Fi's reset, which starts the WiFi
   # cards over when their drivers stop working (see the script, and
   # electron/network.mts).
@@ -633,6 +641,7 @@ let
     export DIN_LID=${din-lid}/bin/din-lid
     export DIN_AGENT_CPU=${din-agent-cpu}/bin/din-agent-cpu
     export DIN_TOR=${din-tor}/bin/din-tor
+    export DIN_SSH=${din-ssh}/bin/din-ssh
     export DIN_WIFI=${din-wifi}/bin/din-wifi
     export DIN_HOTSPOT=${din-hotspot}/bin/din-hotspot
     export DIN_FIREWALL=${din-firewall}/bin/din-firewall
@@ -1005,6 +1014,23 @@ in
     enable = true;
     nssmdns4 = true;
   };
+  # Remote login over SSH, on port 22 (the firewall lets it in, but not from
+  # Quick Share's hotspot, whose table drops it first). Off until the user
+  # turns it on in Settings → Firewall, which leaves a file behind
+  # (os/din-ssh.sh): Tor's switch the other way round, since NixOS's
+  # read-only /etc can't enable a unit either. Keys only: a password
+  # guessed over the network would sign as the user through nostrd, and an
+  # install without encryption has no password at all. Log in as `din` with
+  # a key in ~/.ssh/authorized_keys; never as root.
+  services.openssh = {
+    enable = true;
+    settings = {
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitRootLogin = "no";
+    };
+  };
+  systemd.services.sshd.unitConfig.ConditionPathExists = "/var/lib/din/ssh-on";
   # Quick Share's port (PORT in electron/quickshare.mts), for a phone
   # sharing over Bluetooth that moves to the hotspot. Nothing listens on it
   # unless one of the user's phones has opened its share sheet.
@@ -1149,6 +1175,9 @@ in
       # Only whether closing the lid sleeps; Din locks the screen either way.
       "${din-lid}/bin/din-lid set *"
       "${din-tor}/bin/din-tor"
+      # Settings → Firewall → Remote Login: keys only, which only `din` (or
+      # root) can put in its authorized_keys.
+      "${din-ssh}/bin/din-ssh"
       "${din-wifi}/bin/din-wifi reset"
       "${din-hotspot}/bin/din-hotspot up"
       "${din-hotspot}/bin/din-hotspot down"
