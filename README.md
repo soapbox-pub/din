@@ -1125,6 +1125,15 @@ and Print in Files and Preview. Whatever is printed goes to CUPS as a PDF
 laid out by Chromium, and the dialog previews that PDF's pages, drawn by
 poppler (`electron/printing.mts`). Save as PDF needs no printer at all.
 
+A page's `alert()`, `confirm()` and `prompt()` are Din's too, for the same
+reason: Electron's open a GTK message box (and `prompt()` nothing at all).
+`electron/page-dialogs-preload.cjs` swaps in ones that ask the main process
+over synchronous IPC, so the page waits as it would behind a real dialog,
+and the dialog is drawn over that tab or web app window alone
+(`src/components/desktop/apps/PageDialog.tsx`, `electron/page-dialogs.mts`).
+Leaving the page answers Cancel, and after a page's first dialog the next
+offer to stop it showing more.
+
 ### Assistant
 
 The Assistant app, the menu bar's robot, and Super+A (a prompt from

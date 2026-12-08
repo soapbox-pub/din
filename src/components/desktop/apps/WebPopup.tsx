@@ -10,6 +10,7 @@ import {
   type LoadErrorInfo,
 } from '@/components/desktop/apps/BrowserView';
 import { LoadErrorPage } from '@/components/desktop/apps/WebBrowser';
+import { PageDialog } from '@/components/desktop/apps/PageDialog';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { consumeTabCommands, publishTabCommand } from '@/lib/browserTabBus';
@@ -164,6 +165,8 @@ export function WebPopup({ windowId, params }: AppComponentProps) {
             }}
           />
         )}
+        {/* The page's alert(), confirm() or prompt(). */}
+        <PageDialog wcId={wcId} onDone={() => viewRef.current?.focus()} />
       </div>
     </div>
   );

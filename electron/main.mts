@@ -70,6 +70,7 @@ import { attachAdblock, ensureAdblockEngine, isAdblockExtension, prepareAdblock,
 import { sendNavigationClientHints } from './client-hints.mts';
 import { attachSiteLimits, setupSiteLimits } from './site-limits.mts';
 import { setupHttpAuth } from './http-auth.mts';
+import { setupPageDialogs } from './page-dialogs.mts';
 import {
   attachPopups,
   justPressed,
@@ -4260,6 +4261,13 @@ const CHROME_APP_PRELOAD = path.join(import.meta.dirname, 'chrome-app-preload.cj
 const PRINT_PRELOAD = path.join(import.meta.dirname, 'print-preload.cjs');
 
 /**
+ * Absolute path to the session preload that has web pages' alert(),
+ * confirm() and prompt() asked over the tab, not in a native message box
+ * (see electron/page-dialogs.mts). Every page gets it, in every frame.
+ */
+const PAGE_DIALOGS_PRELOAD = path.join(import.meta.dirname, 'page-dialogs-preload.cjs');
+
+/**
  * Absolute path to the session preload that tells main when a frame takes
  * or lets go of the pointer (DOM Pointer Lock), so forwardGuestInput stops
  * forwarding its made-up position. Pages and built-in apps get it, in every
@@ -6847,6 +6855,7 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-permissions', type: 'frame', filePath: PERMISSIONS_PRELOAD });
     s.registerPreloadScript({ id: 'din-chrome-app', type: 'frame', filePath: CHROME_APP_PRELOAD });
     s.registerPreloadScript({ id: 'din-print', type: 'frame', filePath: PRINT_PRELOAD });
+    s.registerPreloadScript({ id: 'din-page-dialogs', type: 'frame', filePath: PAGE_DIALOGS_PRELOAD });
     s.registerPreloadScript({ id: 'din-screen-share', type: 'frame', filePath: SCREEN_SHARE_PRELOAD });
     s.registerPreloadScript({ id: 'din-eyedropper', type: 'frame', filePath: EYEDROPPER_PRELOAD });
     s.registerPreloadScript({ id: 'din-media', type: 'frame', filePath: MEDIA_PRELOAD });
@@ -7300,6 +7309,15 @@ app.whenReady().then(async () => {
   // A site asking for a username and password (HTTP Basic or Digest), asked
   // in the tab or web app's window it's for (electron/http-auth.mts).
   setupHttpAuth({
+    isGuest: (contents) =>
+      contents.getType() === 'webview' && isBrowserTabSession(contents.session) && !isAgentBrowserContents(contents),
+    assertShellSender,
+    sendToShell,
+  });
+
+  // A page's alert(), confirm() and prompt(), asked over the tab or web app
+  // window it's in (electron/page-dialogs.mts).
+  setupPageDialogs({
     isGuest: (contents) =>
       contents.getType() === 'webview' && isBrowserTabSession(contents.session) && !isAgentBrowserContents(contents),
     assertShellSender,

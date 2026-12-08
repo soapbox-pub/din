@@ -67,6 +67,27 @@ export interface HttpAuthPrompt {
   retry: boolean;
 }
 
+/**
+ * A page's alert(), confirm() or prompt() (electron/page-dialogs.mts). The
+ * page waits until the user answers, or the tab goes elsewhere.
+ */
+export interface PageDialog {
+  id: number;
+  /** The guest's WebContents id (matches Tab.wcId). */
+  wcId: number;
+  type: 'alert' | 'confirm' | 'prompt';
+  /** The page's text: untrusted, shown as plain text. */
+  message: string;
+  /** prompt()'s default answer. */
+  defaultValue: string;
+  /** The address of the frame that asked. */
+  url: string;
+  /** A frame of another origin than the page asked. */
+  embedded: boolean;
+  /** The page has shown a dialog before, so this one may stop it showing more. */
+  canSuppress: boolean;
+}
+
 /** A find-in-page match report for a browser tab. */
 export interface FindResult {
   /** The searched tab guest's WebContents id (matches Tab.wcId). */
@@ -162,6 +183,15 @@ export interface BrowserBridge {
   httpAuthOf(wcId: number): Promise<HttpAuthPrompt | null>;
   /** Sign in to a waiting prompt; its request goes on with these. */
   answerHttpAuth(id: number, username: string, password: string): Promise<void>;
+  /**
+   * Subscribe to pages' alert(), confirm() and prompt(); `dialog` is null
+   * once one is answered or dropped. Returns an unsubscribe fn.
+   */
+  onPageDialog(callback: (update: { wcId: number; dialog: PageDialog | null }) => void): () => void;
+  /** The dialog a guest is showing now, or null. */
+  pageDialogOf(wcId: number): Promise<PageDialog | null>;
+  /** Answer a page's dialog; `suppress` stops the page showing more until it's left. */
+  answerPageDialog(id: number, ok: boolean, value: string | null, suppress: boolean): Promise<void>;
   /**
    * Clear Chromium-side browsing data for the persistent browser session.
    * `cache` wipes the HTTP cache; `cookies` wipes cookies plus all site

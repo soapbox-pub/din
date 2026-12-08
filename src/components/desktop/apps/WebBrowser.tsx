@@ -205,6 +205,7 @@ import { SiteInfoButton } from '@/components/desktop/apps/SiteInfoButton';
 import { Host, Interstitial } from '@/components/desktop/apps/BrowserInterstitial';
 import { SiteLimitPage } from '@/components/desktop/apps/SiteLimitPage';
 import { SignInPage } from '@/components/desktop/apps/SignInPage';
+import { PageDialog } from '@/components/desktop/apps/PageDialog';
 import { useUserscripts } from '@/hooks/useUserscripts';
 import { USERSCRIPT_INSTALL_APP_ID, userscriptInstallParams } from '@/lib/webPopup';
 import {
@@ -4482,8 +4483,12 @@ const TabSurface = memo(function TabSurface({
     (wcId: number) => onEvent(id, { kind: 'webContentsId', value: wcId }),
     [id, onEvent],
   );
+  const viewHandle = useRef<BrowserViewHandle | null>(null);
   const ref = useCallback(
-    (handle: BrowserViewHandle | null) => onRegister(id, handle),
+    (handle: BrowserViewHandle | null) => {
+      viewHandle.current = handle;
+      onRegister(id, handle);
+    },
     [id, onRegister],
   );
   const onReady = useCallback(() => onDevtoolsReady(id), [id, onDevtoolsReady]);
@@ -4597,6 +4602,8 @@ const TabSurface = memo(function TabSurface({
         {/* A site asking for a username and password (HTTP authentication),
             in this tab alone, so the others stay a click away. */}
         <SignInPage wcId={devtoolsWcId} active={active} />
+        {/* The page's alert(), confirm() or prompt(), over this tab alone. */}
+        <PageDialog wcId={devtoolsWcId} active={active} onDone={() => viewHandle.current?.focus()} />
         {/* A site the user limited, over whatever the tab was on before it
             tried to go there (electron/site-limits.mts). */}
         <SiteLimitPage wcId={devtoolsWcId} closeLabel="Close tab" onClose={() => onCloseTab(id)} />

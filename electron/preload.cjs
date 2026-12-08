@@ -3484,6 +3484,40 @@ expose('browser', {
     ipcRenderer.invoke('browser:httpAuthAnswer', id, username, password),
 
   /**
+   * Subscribe to pages' alert(), confirm() and prompt() in tabs and web app
+   * windows (electron/page-dialogs.mts). The callback receives
+   * { wcId, dialog }, dialog null once it's answered or dropped.
+   * Returns an unsubscribe fn.
+   * @param {(update: { wcId: number, dialog: unknown }) => void} callback
+   */
+  onPageDialog: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ wcId: number, dialog: unknown }} update
+     */
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('browser:pageDialog', listener);
+    return () => ipcRenderer.removeListener('browser:pageDialog', listener);
+  },
+
+  /**
+   * The dialog a guest is showing now, or null.
+   * @param {number} wcId
+   */
+  pageDialogOf: (wcId) => ipcRenderer.invoke('browser:pageDialogOf', wcId),
+
+  /**
+   * Answer a page's dialog: OK (with prompt()'s text) or Cancel, and whether
+   * the page may show more.
+   * @param {number} id
+   * @param {boolean} ok
+   * @param {string | null} value
+   * @param {boolean} suppress
+   */
+  answerPageDialog: (id, ok, value, suppress) =>
+    ipcRenderer.invoke('browser:pageDialogAnswer', id, ok, value, suppress),
+
+  /**
    * Clear Chromium-side browsing data for the persistent browser session.
    * `cache` wipes the HTTP cache; `cookies` wipes cookies plus all site
    * storage (localStorage, IndexedDB, service workers, ...). Resolves when
