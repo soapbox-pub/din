@@ -255,3 +255,19 @@ over 512 MiB (it's read whole, to hash it), or no server taking it.
 Files' Upload to Blossom… (and the desktop icons') is a window of Files
 (`{ window: 'upload' }`, the files its launch's) built on it, and `din nostr upload <file>`
 does the same from the command line.
+
+## OpenPGP signatures in Files
+
+On Linux, right-click a regular file and choose **Sign File…**. Choose a key
+from your GnuPG keyring and confirm. Din writes a detached `.sig` next to
+the file without altering the original or replacing an existing signature.
+
+Choose **Verify Signature…** on a file or its signature, then select its
+counterpart. Din uses the local GnuPG keyring and distinguishes a valid
+signature from a trusted key, a valid signature from an untrusted key, a
+missing public key, and a signature that fails verification. It does not
+fetch or import public keys while verifying.
+
+The signing window belongs to the desktop. Files opens it with a file
+handle. The desktop writes a signature only for the approved bytes. The
+bridge does not expose the signer or export private keys to the Files app.

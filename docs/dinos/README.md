@@ -33,6 +33,7 @@ interface Dinos {
 
   // Files and terminals
   fs: FsBridge;
+  fileSignatures: FileSignaturesBridge; // Linux only; not granted to app ports
   volumes: VolumesBridge;
   pty: PtyBridge;
   indd: InddBridge;

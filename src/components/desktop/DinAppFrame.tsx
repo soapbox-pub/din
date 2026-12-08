@@ -481,7 +481,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         // which the window manager hands on as paths (and the new window's
         // frame turns back into handles). Nor can an app pass a launch off
         // as a share (`shareNonce`): only the share sheet gives one.
-        const clean = appLaunchParams(installed?.getApp(target), decodeLaunchParams(String(url)), permissions);
+        const clean = appLaunchParams(installed?.getApp(target), decodeLaunchParams(String(url)), permissions, appId);
         if (!clean) {
           const error = new Error(`${appName} can’t open that`);
           error.name = 'NotAllowedError';

@@ -166,6 +166,7 @@ import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
 import { isAgentBrowserContents, PAGE_PERMISSIONS as AGENT_PAGE_PERMISSIONS, registerAgentBrowserHandlers } from './agent-browser.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
+import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
 import { cleanUpPrinting, printingNetworkChanged, registerPrintingHandlers, requestPagePrint } from './printing.mts';
 import { registerSystemMonitorHandlers } from './system-monitor.mts';
@@ -6951,6 +6952,9 @@ app.whenReady().then(async () => {
 
   registerFsHandlers();
   registerFileOpsHandlers({ assertShellSender, sendToShell });
+  if (process.platform === 'linux') {
+    registerSignatureHandlers({ assertShellSender, profilePath: app.getPath('userData') });
+  }
   registerProjectHandlers({ assertShellSender });
   registerLocalFileProtocol(SHELL_ORIGIN);
   registerPtyHandlers();
