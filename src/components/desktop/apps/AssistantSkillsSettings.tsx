@@ -69,6 +69,15 @@ function withEnabled(settings: SkillSettings, ids: string[], enabled: boolean): 
   };
 }
 
+/**
+ * The assistant's skills: the folders OpenCode finds them in, each opening
+ * to its skills, with a switch for every one. Folders can be added and
+ * taken away; what Din and OpenCode come with, and the folders OpenCode
+ * looks in anyway, are listed after them. All of it is OpenCode's own
+ * config (electron/assistant-skills.mts), so it's the same in a Terminal;
+ * with a project folder chosen, the switches are that project's, written to
+ * its .opencode/opencode.jsonc.
+ */
 export function SkillsSettings() {
   const [project, setProject] = useState<string>();
   const key = [...SKILLS_QUERY_KEY, project];

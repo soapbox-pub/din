@@ -3072,7 +3072,8 @@ expose('assistant', {
   recentModels: () => ipcRenderer.invoke('assistant:recentModels'),
 
   /**
-   * List global or project skills and their switches.
+   * The folders OpenCode finds skills in, their skills, and which are on,
+   * globally or in a project folder (electron/assistant-skills.mts).
    * @param {string} [project]
    */
   skills: (project) => ipcRenderer.invoke('assistant:skills', project),

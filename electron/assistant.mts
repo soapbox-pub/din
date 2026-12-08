@@ -672,7 +672,9 @@ export function registerAssistantHandlers(options: {
     return assistantGit(await serverEnvironment(), op, directory, arg);
   });
 
-  // Skill settings are shared by Settings and `din assistant`, and kept off app ports.
+  // Skills: the folders OpenCode finds them in and which are on, both in its
+  // config file (assistant-skills.mts), globally or for a project folder.
+  // Settings' and `din assistant`'s; no app reaches these (din-apps.mts).
   ipcMain.handle('assistant:skills', (event, directory: unknown) => {
     assertShellSender(event);
     const project = skillProject(directory);

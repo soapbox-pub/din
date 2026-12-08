@@ -143,12 +143,19 @@ function readDocs(directory = CONFIG_DIR): Doc[] {
   return docs;
 }
 
-/** OpenCode loads all direct configs before the ones under .opencode. */
+/**
+ * The config a session in PROJECT gets: the global one, then each folder's
+ * own from the top down, as OpenCode loads them, all the direct configs
+ * before the ones under .opencode. OpenCode looks no higher than the git
+ * repository's top (its worktree), or / outside one, so neither does this:
+ * an opencode.json above the repository isn't one the agent ever reads.
+ */
 function readSkillDocs(project?: string): Doc[] {
   const docs = readDocs();
   if (!project) return docs;
+  const top = repositoryTop(project);
   const directories = [project];
-  while (path.dirname(directories[0]) !== directories[0]) {
+  while (directories[0] !== top && path.dirname(directories[0]) !== directories[0]) {
     directories.unshift(path.dirname(directories[0]));
   }
   return [
@@ -157,6 +164,15 @@ function readSkillDocs(project?: string): Doc[] {
       .filter(dir => dir !== CONFIG_DIR)
       .flatMap(dir => readDocs(dir)),
   ];
+}
+
+/** The top of the git repository FOLDER is in (where its .git is), or / if it's in none. */
+function repositoryTop(folder: string): string {
+  for (let dir = folder; ; dir = path.dirname(dir)) {
+    // A worktree's .git is a file.
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    if (path.dirname(dir) === dir) return dir;
+  }
 }
 
 export function skillProject(value: unknown): string | undefined {
