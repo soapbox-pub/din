@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { open, realpath, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { mkdir, open, realpath, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 import type { SignatureResult, SigningKey } from '../src/shared/fileSignatures.ts';
+import { embeddedDisplay, embeddedDisplayEnv } from './native-display.mts';
 
 const FINGERPRINT = /^(?:[A-F0-9]{40}|[A-F0-9]{64})$/;
 const GPG_TIMEOUT_MS = 5 * 60_000;
@@ -36,8 +38,42 @@ async function digestFile(file: FileHandle, destination?: Writable): Promise<str
   return hash.digest('hex');
 }
 
-async function runGpg(args: string[], input?: FileHandle, signature?: FileHandle) {
+interface GpgOptions {
+  input?: FileHandle;
+  signature?: FileHandle;
+  /** It may ask for the key's passphrase, in pinentry's window. */
+  pinentry?: 'graphical';
+}
+
+/**
+ * Where pinentry can show its window: gpg-agent starts it with gpg's
+ * environment, and Electron's names no display. GNOME's pinentry asks the
+ * session bus to start GCR, so the bus needs the display too, even before
+ * any native app has opened one.
+ */
+async function pinentryEnv(): Promise<NodeJS.ProcessEnv | undefined> {
+  const display = await embeddedDisplay();
+  // Signing with a cached passphrase needs no prompt.
+  if (!display) return undefined;
+  const env = await embeddedDisplayEnv(display);
+  return {
+    ...process.env,
+    DISPLAY: env.DISPLAY,
+    XAUTHORITY: env.XAUTHORITY,
+    WAYLAND_DISPLAY: env.WAYLAND_DISPLAY,
+    XDG_SESSION_TYPE: env.XDG_SESSION_TYPE,
+    QT_QPA_PLATFORM: env.QT_QPA_PLATFORM,
+    DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
+  };
+}
+
+async function runGpg(args: string[], { input, signature, pinentry }: GpgOptions = {}) {
+  // --no-options also stops GnuPG from making its home when there's none.
+  if (!process.env.GNUPGHOME) {
+    await mkdir(path.join(homedir(), '.gnupg'), { recursive: true, mode: 0o700 });
+  }
   const child = spawn('gpg', ['--no-options', '--batch', '--no-tty', ...args], {
+    env: pinentry === 'graphical' && process.env.DIN_DESKTOP_SESSION === '1' ? await pinentryEnv() : undefined,
     stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe', signature ? 'pipe' : 'ignore'],
   });
   const exited = new Promise<{ code: number | null; output: Buffer; error: string }>((resolve, reject) => {
@@ -185,7 +221,10 @@ async function signFile(file: unknown, fingerprint: unknown, approval: unknown, 
       if (fileVersion(byDirectory, opened.actual) !== opened.version) {
         throw new Error(SIGNING_FILE_CHANGED);
       }
-      const { code, output, error, digest } = await runGpg(['--local-user', `${fingerprint}!`, '--output', '-', '--detach-sign'], opened.handle);
+      const { code, output, error, digest } = await runGpg(
+        ['--local-user', `${fingerprint}!`, '--output', '-', '--detach-sign'],
+        { input: opened.handle, pinentry: 'graphical' },
+      );
       if (code !== 0 || output.length === 0 || !digest) {
         throw new Error(error || 'GnuPG could not sign the file.');
       }
@@ -220,7 +259,7 @@ async function verifyFile(file: unknown, signature: unknown, profile: string): P
       const { code, output, error, digest, signatureDigest } = await runGpg([
         '--no-auto-key-retrieve', '--no-auto-key-import', '--pinentry-mode', 'error',
         '--enable-special-filenames', '--status-fd', '1', '--verify', '--', '-&3', '-',
-      ], data.handle, detached.handle);
+      ], { input: data.handle, signature: detached.handle });
       const statuses = output.toString().split('\n')
         .filter((line) => line.startsWith('[GNUPG:] '))
         .map((line) => line.slice(9).split(' '));
