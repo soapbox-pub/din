@@ -30,7 +30,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType, VrrSupport,
-            compositor::FrameFlags,
+            compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
@@ -911,6 +911,7 @@ impl State {
             self.pointer_visible().then(|| self.seat.get_pointer().map(|p| p.current_location())).flatten();
         let Some(index) = self.backend.heads.iter().position(|h| h.id == id) else { return };
         let input_popup = self.input_popup();
+        let pip_wobble = self.pip_wobble_frame();
         let Backend { heads, renderer, .. } = &mut self.backend;
         let head = &mut heads[index];
         let Some(screen) = head.screen.as_mut() else { return };
@@ -931,10 +932,15 @@ impl State {
                 }
             }
         }
-        // A pointer growing or shrinking on this display wants the next frame too.
-        let growing = self.shake.step(self.clock.now().into()) && pointer.is_some_and(|p| area.to_f64().contains(p));
+        // A changing pointer or PiP spring needs another frame.
+        let now: Duration = self.clock.now().into();
+        let growing = (self.shake.step(now) && pointer.is_some_and(|p| area.to_f64().contains(p))) || pip_wobble.is_some();
+        let virtual_wobble = pip_wobble.is_some() && is_virtual(&output);
         let mut scene = Scene {
             space: &self.space,
+            pip: self.pip.as_ref(),
+            hide_pip: self.accessibility.settings.hide_pip,
+            pip_wobble,
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,
@@ -945,11 +951,22 @@ impl State {
             direct: self.direct.element(),
         };
         let elements = render::elements(&mut scene, renderer, area, scale, true);
-        let now: Duration = self.clock.now().into();
         let (damaged, states) = match &mut screen.target {
             Target::Drm(surface) => {
                 let (damaged, states) = match surface.render_frame(renderer, &elements, BACKDROP, FrameFlags::DEFAULT) {
-                    Ok(frame) => (!frame.is_empty, frame.states),
+                    Ok(frame) => {
+                        // Without a KMS fence the driver can read the old
+                        // pixels from the swapchain before GLES repaints them.
+                        if !frame.is_empty && frame.needs_sync()
+                            && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+                            && let Err(err) = primary.sync.wait()
+                        {
+                            warn!("{}: waiting for the rendered frame: {err}", head.name);
+                            surface.reset_buffers();
+                            return;
+                        }
+                        (!frame.is_empty, frame.states)
+                    }
                     Err(err) => {
                         warn!("{}: rendering: {err}", head.name);
                         return;
@@ -1011,6 +1028,9 @@ impl State {
         }
         self.direct_rendered(area);
         self.after_render(id, damaged);
+        if virtual_wobble {
+            self.queue_redraw(id);
+        }
     }
 
     fn on_estimated_vblank(&mut self, id: u64) {
@@ -1083,7 +1103,8 @@ impl State {
         let hidden = self.direct_covers_everything();
         for window in self.space.elements() {
             if self.space.outputs_for_element(window).contains(output) {
-                if hidden {
+                let pip = Some(window) == self.pip.as_ref();
+                if (pip && self.accessibility.settings.hide_pip) || (!pip && hidden) {
                     window.send_frame(output, now, throttle, |_, _| None);
                 } else {
                     window.send_frame(output, now, throttle, surface_primary_scanout_output);

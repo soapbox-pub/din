@@ -6,7 +6,7 @@
 use smithay::{
     backend::renderer::{
         element::{
-            Kind,
+            AsRenderElements, Kind,
             memory::MemoryRenderBufferRenderElement,
             render_elements,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -22,7 +22,7 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
 };
 
-use super::{cursor::Cursors, state::DndIcon};
+use super::{cursor::Cursors, pip_wobble::{PipDeformation, PipShader, WobblySurface}, state::DndIcon};
 
 /// The boot screen's background, under everything, so the screen goes from
 /// the boot screen to Din without a black frame between.
@@ -31,6 +31,7 @@ pub const BACKDROP: [f32; 4] = [0.043, 0.059, 0.078, 1.0];
 render_elements! {
     pub SceneElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Wobbly=WobblySurface,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Texture=TextureRenderElement<GlesTexture>,
 }
@@ -44,6 +45,9 @@ render_elements! {
 /// What a frame is drawn from.
 pub struct Scene<'a> {
     pub space: &'a Space<Window>,
+    pub pip: Option<&'a Window>,
+    pub hide_pip: bool,
+    pub pip_wobble: Option<(PipDeformation, PipShader)>,
     /// Where the pointer is, if it's drawn at all.
     pub pointer: Option<Point<f64, Logical>>,
     pub cursor_status: &'a CursorImageStatus,
@@ -164,6 +168,22 @@ pub fn elements(
         ));
     }
 
+    let window_elements = |window: &Window, renderer: &mut GlesRenderer| {
+        let Some(location) = scene.space.element_location(window) else { return Vec::new() };
+        let location = (location - window.geometry().loc - origin).to_physical_precise_round(scale_xy);
+        AsRenderElements::<GlesRenderer>::render_elements::<SceneElement>(window, renderer, location, scale_xy, 1.0)
+    };
+    if let Some(pip) = scene.pip.filter(|_| !scene.hide_pip) {
+        if let (Some((deformation, shader)), Some(location)) = (&scene.pip_wobble, scene.space.element_location(pip)) {
+            let bounds = Rectangle::new(location - origin, pip.geometry().size).to_physical_precise_round(scale_xy);
+            elements.extend(window_elements(pip, renderer).into_iter().map(|element| match element {
+                SceneElement::Surface(surface) => SceneElement::Wobbly(WobblySurface::new(surface, scale_xy, bounds, *deformation, shader)),
+                element => element,
+            }));
+        } else {
+            elements.extend(window_elements(pip, renderer));
+        }
+    }
     if let Some((buffer, rect)) = scene.direct.filter(|(_, rect)| rect.overlaps(area)) {
         let location = (rect.loc - origin).to_f64().to_physical(scale_xy);
         elements.push(SceneElement::Texture(TextureRenderElement::from_texture_buffer(
@@ -176,14 +196,8 @@ pub fn elements(
         )));
     }
 
-    for window in scene.space.elements() {
-        let Some(location) = scene.space.element_location(window) else { continue };
-        let location = (location - window.geometry().loc - origin).to_physical_precise_round(scale_xy);
-        elements.extend(
-            smithay::backend::renderer::element::AsRenderElements::<GlesRenderer>::render_elements::<SceneElement>(
-                window, renderer, location, scale_xy, 1.0,
-            ),
-        );
+    for window in scene.space.elements().rev().filter(|window| Some(*window) != scene.pip) {
+        elements.extend(window_elements(window, renderer));
     }
 
     // Zoomed about the pointer, which so stays over what it's pointing at:

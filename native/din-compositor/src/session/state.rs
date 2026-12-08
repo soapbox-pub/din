@@ -127,8 +127,14 @@ pub struct State {
     pub pointer_constraints_state: PointerConstraintsState,
 
     pub seat: Seat<State>,
-    /// Din's window (the only one) and the displays, in layout coordinates.
+    /// Din's desktop, the video overlay, and the displays in layout coordinates.
     pub space: Space<Window>,
+    pub pip: Option<Window>,
+    pub pip_grab: Option<shell::PipGrab>,
+    pub pip_resize_anchor: Option<shell::PipResizeAnchor>,
+    pub pip_wobble: Option<super::pip_wobble::PipWobble>,
+    pub pip_ratio: Option<f64>,
+    pub pip_wobble_shader: Option<Option<super::pip_wobble::PipShader>>,
     pub popups: PopupManager,
     pub input_method_enabled: bool,
     pub ime_engine: Option<ime::Engine>,
@@ -251,6 +257,12 @@ impl State {
             pointer_constraints_state,
             seat,
             space: Space::default(),
+            pip: None,
+            pip_grab: None,
+            pip_resize_anchor: None,
+            pip_wobble: None,
+            pip_ratio: None,
+            pip_wobble_shader: None,
             popups: PopupManager::default(),
             input_method_enabled,
             ime_engine: None,
@@ -322,15 +334,16 @@ impl State {
 
     /// Where on the layout a surface of Din's (the window or a popup) is.
     pub fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
-        let window = self.space.elements().next()?;
-        let root = window.toplevel()?.wl_surface().clone();
-        let location = self.space.element_location(window)?;
-        if &root == surface {
-            return Some(location - window.geometry().loc);
-        }
-        PopupManager::popups_for_surface(&root)
-            .find(|(popup, _)| popup.wl_surface() == surface)
-            .map(|(popup, offset)| location + offset - popup.geometry().loc)
+        self.space.elements().find_map(|window| {
+            let root = window.toplevel()?.wl_surface();
+            let location = self.space.element_location(window)?;
+            if root == surface {
+                return Some(location - window.geometry().loc);
+            }
+            PopupManager::popups_for_surface(root)
+                .find(|(popup, _)| popup.wl_surface() == surface)
+                .map(|(popup, offset)| location + offset - popup.geometry().loc)
+        })
     }
 }
 

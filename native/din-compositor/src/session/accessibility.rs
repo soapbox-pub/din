@@ -100,6 +100,8 @@ fn daltonize(simulated: &[f64; 9], shift: &[f64; 9]) -> [f64; 9] {
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Settings {
+    pub wobbly_pip: bool,
+    pub hide_pip: bool,
     pub zoom_keys: bool,
     pub filter: Filter,
     pub sticky_keys: bool,
@@ -114,6 +116,8 @@ impl Settings {
         let mut settings = Settings::default();
         for line in text.lines() {
             match line.split_once('=') {
+                Some(("wobbly-pip", value)) => settings.wobbly_pip = value == "1",
+                Some(("hide-pip", value)) => settings.hide_pip = value == "1",
                 Some(("zoom-keys", value)) => settings.zoom_keys = value == "1",
                 Some(("filter", value)) => settings.filter = Filter::parse(value),
                 Some(("sticky-keys", value)) => settings.sticky_keys = value == "1",
@@ -186,7 +190,21 @@ impl State {
         }
         info!("accessibility: {settings:?}");
         let filter_changed = settings.filter != self.accessibility.settings.filter;
+        let pip_visibility_changed = settings.hide_pip != self.accessibility.settings.hide_pip;
         self.accessibility.settings = settings;
+        let stop_wobble = (!settings.wobbly_pip || settings.hide_pip) && self.pip_wobble.take().is_some();
+        if pip_visibility_changed && self.pip.is_some() {
+            if settings.hide_pip {
+                self.cancel_pip_grab();
+            }
+            if let Some(pointer) = self.seat.get_pointer() {
+                let now = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                self.move_pointer(pointer.current_location(), now);
+            }
+        }
+        if pip_visibility_changed || stop_wobble {
+            self.queue_redraw_all();
+        }
         // Modifiers sticky keys was holding go back up as it goes off.
         let released = self.accessibility.keys.configure(settings.sticky_keys, settings.slow_keys, settings.bounce_keys);
         let now = std::time::Duration::from(self.clock.now()).as_millis() as u32;

@@ -60,6 +60,7 @@ import { setupChromeWebStore } from './chrome-web-store.mts';
 import { registerBrowserExtensionHandlers } from './browser-extensions.mts';
 import { DevtoolsBridge } from './devtools-bridge.mts';
 import { allowLocalFile, allowLocalFileNavigation, serveLocalFile } from './local-files.mts';
+import { setTabPictureInPicture } from './picture-in-picture.mts';
 import {
   registerUserscriptHandlers,
   attachUserscripts,
@@ -4264,6 +4265,7 @@ const PRINT_PRELOAD = path.join(import.meta.dirname, 'print-preload.cjs');
  * frame.
  */
 const POINTER_LOCK_PRELOAD = path.join(import.meta.dirname, 'pointer-lock-preload.cjs');
+const PICTURE_IN_PICTURE_PRELOAD = path.join(import.meta.dirname, 'picture-in-picture-preload.cjs');
 
 /**
  * Absolute path to the session preload that tells Din when a web page is
@@ -6851,8 +6853,14 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-passkeys', type: 'frame', filePath: PASSKEYS_PRELOAD });
     s.registerPreloadScript({ id: 'din-power-mode', type: 'frame', filePath: POWER_MODE_PRELOAD });
     s.registerPreloadScript({ id: 'din-pointer-lock', type: 'frame', filePath: POINTER_LOCK_PRELOAD });
+    s.registerPreloadScript({ id: 'din-picture-in-picture', type: 'frame', filePath: PICTURE_IN_PICTURE_PRELOAD });
     allowScreenSharing(s);
   }
+  ipcMain.handle('browser:setPictureInPicture', (event, wcId: unknown, exit: unknown) => {
+    assertShellSender(event);
+    const tab = anyBrowserTabFromId(wcId);
+    return tab && typeof exit === 'boolean' ? setTabPictureInPicture(tab, exit) : false;
+  });
   registerScreenShareHandlers({
     assertShellSender,
     isShellSender,
@@ -8108,6 +8116,21 @@ app.on('web-contents-created', (_event, contents) => {
           : [new MenuItem({ label: 'Download Audio', click: download('audio') })];
       items.forEach((item, index) => menu.insert(index, item));
       menu.insert(items.length, new MenuItem({ type: 'separator' }));
+    }
+    if (isAnyBrowserTab && params.mediaType === 'video') {
+      const { canShowPictureInPicture, isShowingPictureInPicture } = params.mediaFlags;
+      const frame = params.frame;
+      if (frame && (canShowPictureInPicture || isShowingPictureInPicture)) {
+        menu.insert(0, new MenuItem({
+          label: isShowingPictureInPicture ? 'Exit Picture-in-Picture' : 'Picture-in-Picture',
+          click: () => {
+            if (!contents.isDestroyed() && !frame.detached) {
+              frame.send('browser:picture-in-picture', isShowingPictureInPicture, params.srcURL);
+            }
+          },
+        }));
+        menu.insert(1, new MenuItem({ type: 'separator' }));
+      }
     }
     // Chrome's "Search Google for “…”" on selected text, after "Copy". The
     // search opens in a new foreground tab with the engine the address bar

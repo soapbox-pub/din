@@ -1317,7 +1317,7 @@ expose('accessibility', {
   status: () => ipcRenderer.invoke('accessibility:status'),
 
   /**
-   * @param {{ zoomKeys: boolean, colorFilter: string, stickyKeys: boolean, slowKeys: boolean, bounceKeys: boolean }} settings
+   * @param {{ zoomKeys: boolean, colorFilter: string, stickyKeys: boolean, slowKeys: boolean, bounceKeys: boolean, wobblyPip: boolean, hidePip: boolean }} settings
    */
   setScreen: (settings) => ipcRenderer.invoke('accessibility:screen', settings),
 });
@@ -3602,6 +3602,9 @@ expose('browser', {
    * @param {string} url
    */
   isVideoPage: (url) => ipcRenderer.invoke('browser:isVideoPage', url),
+
+  /** @param {number} wcId @param {boolean} exit */
+  setPictureInPicture: (wcId, exit) => ipcRenderer.invoke('browser:setPictureInPicture', wcId, exit),
 
   /**
    * What a site (`origin`) has been allowed or blocked, and whether the user

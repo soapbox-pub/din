@@ -3,9 +3,9 @@
 //! It drives the GPU's displays through DRM/KMS (drm.rs) and the keyboard,
 //! pointer and touchscreen through libinput (input.rs), from a seat session
 //! (libseat, through logind), and runs one program: Din. Din's one window
-//! spans every display, at the top-left of their layout, and anything else
-//! that opens a window is asked to close (shell.rs); its menus and the like
-//! show as popups over it.
+//! spans every display, at the top-left of their layout. Menus and the
+//! browser's Picture-in-Picture window float above it. Other toplevels
+//! are asked to close (shell.rs).
 //!
 //! Frames are paced the way a game's are: Din hears that its last frame is on
 //! screen right after the refresh, and the compositor commits the next one
@@ -47,6 +47,7 @@ mod layouts;
 mod magic_mouse;
 mod mouse;
 mod output_management;
+mod pip_wobble;
 mod render;
 mod screencopy;
 mod shake;

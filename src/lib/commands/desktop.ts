@@ -676,7 +676,7 @@ function siteOrigin(site: string): string {
 
 export const browserArea: Area = {
   name: 'browser',
-  summary: 'The Web Browser: its bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
+  summary: 'The Web Browser: its bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, Picture-in-Picture, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
   commands: [
     ...bookmarkCommands,
     ...pageCommentCommands,
@@ -731,6 +731,17 @@ export const browserArea: Area = {
       } finally {
         unsubscribe();
       }
+    }),
+    command('browser', 'pip', 'Float a tab’s playing video above every workspace, or return it to the page', [
+      { name: 'tab', type: 'number', positional: true, help: 'The tab’s id (din browser audio lists tabs making sound)' },
+      { name: 'off', type: 'boolean', optional: true, help: 'Return the video to the page' },
+    ], async (args) => {
+      const browser = need(getBrowserBridge(), 'The Web Browser');
+      const exit = !!args.optBool('off');
+      if (!(await call(browser.setPictureInPicture(args.number('tab'), exit)))) {
+        throw new CommandError(exit ? 'That tab has no Picture-in-Picture video' : 'No playing video in that tab could enter Picture-in-Picture');
+      }
+      return { text: exit ? 'Returned the video to its tab' : 'Opened the video in Picture-in-Picture' };
     }),
     command('browser', 'audio', 'The tabs making sound, and those muted, as the speakers on their tabs show', [], async () => {
       const states = await call(listTabAudio());

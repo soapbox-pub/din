@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, Power, RotateCcw } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -36,8 +36,9 @@ export function SecurityOptions() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => onShowSecurityOptions(() => setOpen(true)), []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setSecurityOptionsActive(open);
+    return () => setSecurityOptionsActive(false);
   }, [open]);
 
   if (!open) return null;

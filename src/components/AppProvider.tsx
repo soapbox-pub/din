@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { AppContext, type AppConfig, type AppContextType, type Theme } from '@/contexts/AppContext';
 import { AppConfigSchema } from '@/lib/appConfigSchema';
@@ -10,6 +10,8 @@ import { getDisplayBridge } from '@/lib/display';
 import { getMonitorsBridge } from '@/lib/monitors';
 import { applyAccessibility, getAccessibilityBridge } from '@/lib/accessibility';
 import { setConfiguredTheme } from '@/lib/rootScheme';
+import { useReducedMotion } from '@/shared/reducedMotion';
+import { isSecurityOptionsActive, onSecurityOptionsActiveChange } from '@/lib/securityOptions';
 
 interface AppProviderProps {
   children: ReactNode;
@@ -200,9 +202,12 @@ function useAutoZoom(enabled: boolean): number | null {
 function useApplyAccessibility(config: AppConfig) {
   const { reduceMotion, reduceTransparency, increaseContrast, textSize, glass } = config;
   const { screenZoomKeys: zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys } = config;
+  const reduced = useReducedMotion();
+  const wobblyPip = config.wobblyPip && !reduceMotion && !reduced;
+  const hidePip = useSyncExternalStore(onSecurityOptionsActiveChange, isSecurityOptionsActive);
   useEffect(() => {
-    void getAccessibilityBridge()?.setScreen({ zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys }).catch(() => {});
-  }, [zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys]);
+    void getAccessibilityBridge()?.setScreen({ zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys, wobblyPip, hidePip }).catch(() => {});
+  }, [zoomKeys, colorFilter, stickyKeys, slowKeys, bounceKeys, wobblyPip, hidePip]);
   useEffect(() => {
     applyAccessibility({ reduceMotion, reduceTransparency, increaseContrast, textSize, glass });
   }, [reduceMotion, reduceTransparency, increaseContrast, textSize, glass]);

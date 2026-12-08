@@ -322,6 +322,7 @@ import {
   SettingSwitchRow,
   WindowEffectPickers,
   WobblyWindowsRow,
+  WobblyPipRow,
 } from '@/components/desktop/apps/appearanceControls';
 
 /**
@@ -4055,6 +4056,7 @@ function EffectsSection({ windowId }: { windowId: string }) {
       <SubHeading>Windows</SubHeading>
       <MotionGate>
         <WobblyWindowsRow />
+        <WobblyPipRow />
         <WindowEffectPickers windowId={windowId} />
       </MotionGate>
 
