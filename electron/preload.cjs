@@ -21,6 +21,7 @@
 //   - window.dinos.theme: the light/dark mode pages see through prefers-color-scheme
 //   - window.dinos.keyboard: the system's keyboard layout, for Settings
 //   - window.dinos.datetime: the system's time zone and clock, for Settings
+//   - window.dinos.hostname: the computer's name, for Settings
 //   - window.dinos.cursor: the pointer's theme and size, for Settings
 //   - window.dinos.mouse: Settings → Mouse, for din-shell
 //   - window.dinos.accessibility: Settings → Accessibility, passed on to Linux apps
@@ -1285,6 +1286,20 @@ expose('datetime', {
    * @param {string} time
    */
   setTime: (time) => ipcRenderer.invoke('datetime:set-time', time),
+});
+
+// Computer name bridge (window.dinos.hostname), backed by the hostname:*
+// handlers in electron/hostname.mts: the name nearby devices and the network
+// see, which Settings → About shows and changes.
+expose('hostname', {
+  /** { name, hostname, canChange }. */
+  status: () => ipcRenderer.invoke('hostname:status'),
+
+  /**
+   * Rename the computer; its network name is made from the name.
+   * @param {string} name
+   */
+  setName: (name) => ipcRenderer.invoke('hostname:set-name', name),
 });
 
 // Accessibility bridge (window.dinos.accessibility), backed by

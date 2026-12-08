@@ -94,6 +94,7 @@ import { registerNativeDisplayHandlers, sessionBusAddress } from './native-displ
 import { attachLayoutKeys, registerKeyboardHandlers } from './keyboard.mts';
 import { registerDateTimeHandlers } from './datetime.mts';
 import { captivePortalNetworkChanged, registerCaptivePortal } from './captive-portal.mts';
+import { registerHostnameHandlers } from './hostname.mts';
 import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers } from './network.mts';
 import { isOnionProxyCertificate } from './onion-proxy.mts';
 import { registerFirewallHandlers } from './firewall.mts';
@@ -7006,6 +7007,7 @@ app.whenReady().then(async () => {
   });
   registerKeyboardHandlers({ assertShellSender, send: sendToShell });
   registerDateTimeHandlers({ assertShellSender });
+  registerHostnameHandlers({ assertShellSender });
   registerCursorHandlers({ assertShellSender });
   registerMouseHandlers({ assertShellSender, sendToShell });
   registerAccessibilityHandlers({ assertShellSender });

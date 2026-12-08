@@ -286,6 +286,8 @@ import {
   UPDATE_STEP_LABELS,
 } from '@/lib/updater';
 import type { UpdateState } from '@/lib/updater';
+import { getHostnameBridge, MAX_COMPUTER_NAME, type HostnameStatus } from '@/lib/hostname';
+import { useHostnameStatus, useSetComputerName } from '@/hooks/useHostname';
 import { dismissUpdateNotice, useUpdateNoticePending } from '@/lib/updateNotice';
 import { useWindowIsTop } from '@/contexts/WindowFocusContext';
 import { cleanInstallerError } from '@/lib/installer';
@@ -5343,6 +5345,8 @@ function AboutSection({ eraseRequest }: { eraseRequest?: number }) {
         <p className="text-xs text-muted-foreground">A social computer.</p>
       </div>
 
+      <ComputerNameSection />
+
       <SubHeading>Updates</SubHeading>
       {!dinos ? (
         <FallbackCard icon={CircleArrowUp}>
@@ -5378,6 +5382,77 @@ function AboutSection({ eraseRequest }: { eraseRequest?: number }) {
 
       {dinos && state && !state.live && <EraseSection request={eraseRequest} />}
     </SectionShell>
+  );
+}
+
+/**
+ * The computer's name (window.dinos.hostname): what nearby devices are shown,
+ * and what the network calls it, made from it.
+ */
+function ComputerNameSection() {
+  const status = useHostnameStatus();
+  if (!getHostnameBridge() || status.isError) return null;
+
+  return (
+    <>
+      <SubHeading>Name</SubHeading>
+      {!status.data ? (
+        <div className={cn(settingsCard, 'space-y-2 p-4')} aria-hidden>
+          <Skeleton className="h-9 w-64 bg-foreground/10" />
+          <Skeleton className="h-3 w-56 bg-foreground/10" />
+        </div>
+      ) : (
+        // A new name from elsewhere (din name set) starts the field over.
+        <ComputerNameForm key={status.data.name} status={status.data} />
+      )}
+    </>
+  );
+}
+
+function ComputerNameForm({ status }: { status: HostnameStatus }) {
+  const setName = useSetComputerName();
+  const [name, setNameText] = useState(status.name);
+  const trimmed = name.trim();
+  const changed = trimmed !== '' && trimmed !== status.name;
+
+  return (
+    <form
+      className={cn(settingsCard, 'flex flex-col gap-3 px-4 py-3')}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (changed) setName.mutate(trimmed);
+      }}
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <Label htmlFor="computer-name" className="text-xs text-muted-foreground">Computer name</Label>
+          <Input
+            id="computer-name"
+            value={name}
+            maxLength={MAX_COMPUTER_NAME}
+            readOnly={!status.canChange}
+            spellCheck={false}
+            onChange={(event) => setNameText(event.target.value)}
+          />
+        </div>
+        {status.canChange && (
+          <Button type="submit" size="sm" className="h-9" disabled={!changed || setName.isPending}>
+            {setName.isPending && <Loader2 className="size-4 motion-safe:animate-spin" />}
+            Rename
+          </Button>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Nearby devices see this name. On the network, this computer is{' '}
+        <span className="font-mono">{status.hostname}</span>.
+        {!status.canChange && ' Change it in your system’s settings.'}
+      </p>
+      {setName.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          {setName.error instanceof Error ? setName.error.message : 'Could not rename the computer.'}
+        </p>
+      )}
+    </form>
   );
 }
 

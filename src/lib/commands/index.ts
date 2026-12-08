@@ -21,7 +21,7 @@ import { shortcutsArea } from './shortcuts';
 import { shareArea } from './share';
 import { studioArea } from './studio';
 import { cameraArea } from './camera';
-import { firmwareArea, lockArea, nostrArea, updateArea } from './system';
+import { firmwareArea, lockArea, nameArea, nostrArea, updateArea } from './system';
 import { vmsArea } from './vms';
 import { screenArea } from './screen';
 import { gamesArea } from './games';
@@ -94,6 +94,7 @@ export const AREAS: readonly Area[] = [
   nostrArea,
   nsiteArea,
   featuresArea,
+  nameArea,
   updateArea,
   installerArea,
   firmwareArea,

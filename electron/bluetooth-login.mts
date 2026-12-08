@@ -41,9 +41,9 @@
 // syntax only, like the rest of electron/.
 
 import crypto from 'node:crypto';
-import os from 'node:os';
 import { ipcMain } from 'electron';
 import { DBusConnection, DBusError, unwrap, Variant, type MethodCall, type Message } from './dbus.mts';
+import { computerName } from './hostname.mts';
 
 /** The service, and its characteristics. Tenna's NearbyLogin.java has the same ones. */
 const SERVICE_UUID = '52687ca1-3eb0-4325-a3dc-cd3738f77499';
@@ -367,7 +367,10 @@ async function start(din: string, emit: (event: LoginEvent) => void): Promise<vo
         });
     }
 
-    const name = Buffer.from(os.hostname(), 'utf8').subarray(0, 64);
+    // At most 64 bytes, cut between characters.
+    let computer = computerName();
+    while (Buffer.byteLength(computer) > 64) computer = computer.slice(0, -1);
+    const name = Buffer.from(computer, 'utf8');
     const dinKey = Buffer.from(din, 'hex');
     const current: Session = {
       bus,

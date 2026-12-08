@@ -68,6 +68,7 @@ interface Dinos {
 
   // System
   datetime: DateTimeBridge;
+  hostname: HostnameBridge;
   theme: ColorSchemeBridge;
   systemEvents: SystemEventsBridge;   // typed inline in src/lib/session/services/systemEvents.ts today
   systemMonitor: SystemMonitorBridge;
@@ -153,7 +154,7 @@ directly by components.
 | Network | `wifi`, `vpn`, `tor`, `siteLocations`, `bluetooth`, `bluetoothLogin`, `phone`, `airplay` |
 | Displays and input | `display`, `monitors`, `zoom`, `brightness`, `keyboard`, `mouse`, `cursor`, `iconTheme`, `screenshot`, `dictation`, `shellShortcuts` |
 | Sound and media | `audio`, `media`, `capture` (Studio's takes and live streams) |
-| System | `datetime`, `theme`, `systemEvents`, `systemMonitor`, `systemNotifications`, `tray`, `printing`, `servers` |
+| System | `datetime`, `hostname`, `theme`, `systemEvents`, `systemMonitor`, `systemNotifications`, `tray`, `printing`, `servers` |
 | Native apps | `nativeApps`, `nativeDisplay` |
 | Nostr | `nostrd`, `nostrHost`, `bunkerHost` |
 | The browser | `browser`, `crx`, `userscripts`, `adblock`, `popups`, `siteLimits`, `devtools`, `screenShare`, `eyeDropper` |

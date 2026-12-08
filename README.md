@@ -574,6 +574,13 @@ through `os/din-time.sh`, which runs timedatectl as root. Chromium follows
 12/24-hour format, and whether the menu bar shows the date and seconds, are
 Din's own settings; the boot and lock screens follow the format too.
 
+Settings → About names the computer (`electron/hostname.mts`): the name as
+written ("Din's Laptop") is what Quick Share and Bluetooth login show nearby
+devices, and the network name made from it (`dins-laptop`) is the hostname,
+and `dins-laptop.local` over mDNS. Both are systemd-hostnamed's, which DinOS
+keeps in `/var/lib/din/name` rather than NixOS's read-only `/etc`, so they
+last across restarts; `os/din-hostname.sh` sets them as root and tells Avahi.
+
 Build both crates with `npm run build:native`. Without the compositor, every
 app runs on Xvfb; without din-fd, the compositor stays on the CPU path.
 `DIN_NATIVE_DISPLAY=x11` forces X, `DIN_COMPOSITOR_GPU=0` the CPU path and
