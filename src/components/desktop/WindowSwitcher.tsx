@@ -22,15 +22,6 @@ interface SwitchSession {
   ids: string[];
   /** Index into `ids` of the highlighted window. */
   index: number;
-  /**
-   * How the gesture is being driven, which decides how it ends:
-   *  - `held`: opened from a shell-DOM Alt+Tab, so we hold the overlay open
-   *    while Alt is down and commit on its keyup.
-   *  - `bridge`: opened from a guest-forwarded cycle (focus was inside a
-   *    <webview>), which commits on the forwarded `alt-released`, or on an
-   *    idle timer if that never comes.
-   */
-  mode: 'held' | 'bridge';
 }
 
 /**
@@ -78,7 +69,7 @@ export function WindowSwitcher() {
    * tap-and-release performs the classic flip to the last-used window.
    */
   const step = useCallback(
-    (backward: boolean, mode: 'held' | 'bridge') => {
+    (backward: boolean) => {
       const prev = sessionRef.current;
       if (prev) {
         const n = prev.ids.length;
@@ -95,7 +86,7 @@ export function WindowSwitcher() {
         .map((w) => w.id);
       // Nothing to switch between.
       if (ids.length < 2) return;
-      commitState({ ids, index: backward ? ids.length - 1 : 1, mode });
+      commitState({ ids, index: backward ? ids.length - 1 : 1 });
     },
     [store, commitState],
   );
@@ -115,10 +106,13 @@ export function WindowSwitcher() {
     commitState(null);
   }, [commitState]);
 
-  /** Point the selection at a specific window id (pointer hover/click). */
+  /**
+   * Point the selection at a specific window id (pointer hover). The backstop
+   * timer keeps running: the switcher opens under the pointer, so the least
+   * nudge lands here, and clearing it left a lost Alt release nothing to end it.
+   */
   const select = useCallback(
     (id: string) => {
-      window.clearTimeout(bridgeTimer.current);
       const current = sessionRef.current;
       if (!current) return;
       const index = current.ids.indexOf(id);
@@ -143,7 +137,7 @@ export function WindowSwitcher() {
       if (e.key === 'Tab' && e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        step(e.shiftKey, 'held');
+        step(e.shiftKey);
         return;
       }
       // While the overlay is open, own the navigation/commit keys so neither
@@ -159,13 +153,13 @@ export function WindowSwitcher() {
         case 'ArrowDown':
           e.preventDefault();
           e.stopImmediatePropagation();
-          step(false, 'held');
+          step(false);
           break;
         case 'ArrowLeft':
         case 'ArrowUp':
           e.preventDefault();
           e.stopImmediatePropagation();
-          step(true, 'held');
+          step(true);
           break;
         case 'Enter':
         case ' ':
@@ -176,9 +170,9 @@ export function WindowSwitcher() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      const current = sessionRef.current;
-      if (!current || current.mode !== 'held') return;
-      // Releasing Alt ends a held gesture.
+      // Releasing Alt ends the gesture, however it began: one opened from a
+      // page ends here too if the keyboard has come back to the desktop.
+      if (!sessionRef.current) return;
       if (e.key === 'Alt' || !e.altKey) commit();
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -200,7 +194,7 @@ export function WindowSwitcher() {
         return;
       }
       if (shortcut.action !== 'cycle-windows') return;
-      step(shortcut.backward, 'bridge');
+      step(shortcut.backward);
       window.clearTimeout(bridgeTimer.current);
       bridgeTimer.current = window.setTimeout(commit, BRIDGE_COMMIT_DELAY);
     });

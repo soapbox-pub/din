@@ -6508,9 +6508,11 @@ function isPrintInput(input: Electron.Input): boolean {
  * only arrived after Alt was pressed again, and the switcher hung open until
  * then. Replaying the held modifier as an autorepeat keydown ends the
  * suppression at once; a held key repeating is something pages already see.
- * The replay waits a task: sent from inside this handler, it ended the
- * suppression before the claimed key's own char event, so Super+H typed an
- * "h" into the page.
+ * The replay waits a task for most keys: sent from inside this handler, it
+ * ends the suppression before the claimed key's own char event, so Super+H
+ * typed an "h" into the page. Tab's doesn't: a quick Alt+Tab lets go of Tab
+ * and Alt within a millisecond or two of pressing Tab, ahead of the task, and
+ * those releases were dropped too.
  */
 function claimGuestKey(
   contents: Electron.WebContents,
@@ -6525,9 +6527,12 @@ function claimGuestKey(
   if (input.meta) modifiers.push('meta');
   if (input.control) modifiers.push('control');
   if (input.shift) modifiers.push('shift');
-  setTimeout(() => {
+  const replay = () => {
     if (!contents.isDestroyed()) contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
-  }, 0);
+  };
+  // Tab's char is a control character no page inserts, so it can go through.
+  if (input.key === 'Tab') replay();
+  else setTimeout(replay, 0);
 }
 
 /** A shell-level shortcut forwarded from a guest (see window.dinos.shellShortcuts). */
