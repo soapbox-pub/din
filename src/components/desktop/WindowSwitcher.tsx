@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppIcon } from '@/shared/AppIcon';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions, useWindowSelector, useWindowStore } from '@/contexts/WindowManagerContext';
@@ -41,7 +41,12 @@ interface SwitchSession {
  * capture-phase keydown/keyup listener for keys pressed in the shell DOM, and
  * the shell-shortcut bridge for Alt+Tab pressed inside an Electron <webview>
  * guest (where keydown never reaches the shell), which forwards Alt's release
- * as `alt-released`.
+ * as `alt-released`. Opened from a page, the switcher takes the keyboard to
+ * the desktop, as an OS switcher grabs it, so Alt's release also reaches the
+ * shell's own keyup listener: either path ends it, and the timer only if
+ * both lose the key. Each gesture's start and end go to the log
+ * (`[switcher]`, Alt and Tab only), so one that sticks says which way it was
+ * left waiting.
  */
 export function WindowSwitcher() {
   const store = useWindowStore();
@@ -55,6 +60,10 @@ export function WindowSwitcher() {
   // store, so they never need to re-bind (and never go stale) as windows change.
   const sessionRef = useRef<SwitchSession | null>(session);
   const bridgeTimer = useRef(0);
+  // The overlay, which holds the keyboard while it shows, and what held it
+  // before, which gets it back if the gesture ends on the window it began in.
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
 
   /** Commit the session state and mirror it into the sync-read flag/ref. */
   const commitState = useCallback((next: SwitchSession | null) => {
@@ -86,25 +95,44 @@ export function WindowSwitcher() {
         .map((w) => w.id);
       // Nothing to switch between.
       if (ids.length < 2) return;
+      const active = document.activeElement;
+      returnFocus.current = active instanceof HTMLElement ? active : null;
       commitState({ ids, index: backward ? ids.length - 1 : 1 });
     },
     [store, commitState],
   );
 
+  /**
+   * End the gesture, raising `id` (none: leave the stack as it was). A
+   * window coming to the top takes the keyboard back itself (Window's
+   * lastFocused); the one it began in doesn't change, so it's handed back here.
+   */
+  const end = useCallback(
+    (id: string | undefined, how: string) => {
+      window.clearTimeout(bridgeTimer.current);
+      const current = sessionRef.current;
+      if (!current) return;
+      console.info(`[switcher] ended: ${how}`);
+      if (id) focus(id);
+      commitState(null);
+      const back = returnFocus.current;
+      returnFocus.current = null;
+      if ((!id || id === current.ids[0]) && back?.isConnected) back.focus({ preventScroll: true });
+    },
+    [focus, commitState],
+  );
+
   /** End the gesture, raising the highlighted window. */
-  const commit = useCallback(() => {
-    window.clearTimeout(bridgeTimer.current);
-    const current = sessionRef.current;
-    const id = current?.ids[current.index];
-    if (id) focus(id);
-    commitState(null);
-  }, [focus, commitState]);
+  const commit = useCallback(
+    (how: string) => {
+      const current = sessionRef.current;
+      end(current?.ids[current.index], how);
+    },
+    [end],
+  );
 
   /** Abort the gesture, leaving focus and stacking untouched. */
-  const cancel = useCallback(() => {
-    window.clearTimeout(bridgeTimer.current);
-    commitState(null);
-  }, [commitState]);
+  const cancel = useCallback((how: string) => end(undefined, how), [end]);
 
   /**
    * Point the selection at a specific window id (pointer hover). The backstop
@@ -122,14 +150,7 @@ export function WindowSwitcher() {
   );
 
   /** Jump straight to a window and end the gesture (pointer click). */
-  const choose = useCallback(
-    (id: string) => {
-      window.clearTimeout(bridgeTimer.current);
-      focus(id);
-      commitState(null);
-    },
-    [focus, commitState],
-  );
+  const choose = useCallback((id: string) => end(id, 'tile clicked'), [end]);
 
   // Shell-DOM keyboard: opening/advancing and ending the gesture.
   useEffect(() => {
@@ -137,6 +158,7 @@ export function WindowSwitcher() {
       if (e.key === 'Tab' && e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (!sessionRef.current) console.info('[switcher] opened from the desktop');
         step(e.shiftKey);
         return;
       }
@@ -147,7 +169,7 @@ export function WindowSwitcher() {
         case 'Escape':
           e.preventDefault();
           e.stopImmediatePropagation();
-          cancel();
+          cancel('Escape');
           break;
         case 'ArrowRight':
         case 'ArrowDown':
@@ -165,7 +187,7 @@ export function WindowSwitcher() {
         case ' ':
           e.preventDefault();
           e.stopImmediatePropagation();
-          commit();
+          commit(e.key === 'Enter' ? 'Enter' : 'Space');
           break;
       }
     };
@@ -173,7 +195,7 @@ export function WindowSwitcher() {
       // Releasing Alt ends the gesture, however it began: one opened from a
       // page ends here too if the keyboard has come back to the desktop.
       if (!sessionRef.current) return;
-      if (e.key === 'Alt' || !e.altKey) commit();
+      if (e.key === 'Alt' || !e.altKey) commit('Alt released on the desktop');
     };
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
@@ -190,15 +212,26 @@ export function WindowSwitcher() {
     if (!bridge) return;
     return bridge.onShortcut((shortcut) => {
       if (shortcut.action === 'alt-released') {
-        if (sessionRef.current) commit();
+        commit('Alt released in a page');
         return;
       }
       if (shortcut.action !== 'cycle-windows') return;
+      if (!sessionRef.current) console.info('[switcher] opened from a page');
       step(shortcut.backward);
       window.clearTimeout(bridgeTimer.current);
-      bridgeTimer.current = window.setTimeout(commit, BRIDGE_COMMIT_DELAY);
+      bridgeTimer.current = window.setTimeout(
+        () => commit('no Alt release heard, backstop timer'),
+        BRIDGE_COMMIT_DELAY,
+      );
     });
   }, [step, commit]);
+
+  // Take the keyboard while the switcher shows: out of a page, Alt's release
+  // then comes to this document as well as through the bridge.
+  const open = session !== null;
+  useLayoutEffect(() => {
+    if (open) overlayRef.current?.focus({ preventScroll: true });
+  }, [open]);
 
   // Clear the flag and any pending timer if we unmount mid-gesture.
   useEffect(
@@ -242,9 +275,11 @@ export function WindowSwitcher() {
       role="dialog"
       aria-modal="true"
       aria-label={selectedLabel ? `Switch window: ${selectedLabel}` : 'Switch window'}
-      onClick={cancel}
+      ref={overlayRef}
+      tabIndex={-1}
+      onClick={() => cancel('backdrop clicked')}
       className={cn(
-        'absolute inset-0 z-[10001] flex items-center justify-center p-6',
+        'absolute inset-0 z-[10001] flex items-center justify-center p-6 outline-none',
         'bg-black/40 backdrop-blur-sm',
         'motion-safe:animate-in motion-safe:fade-in-0',
       )}
