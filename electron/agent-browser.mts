@@ -92,6 +92,23 @@ interface Page {
   chooserWaiters: (() => void)[];
   /** When the user last pressed a button or key in the window showing it. */
   viewerInputAt: number;
+  /**
+   * Its cross-origin frames' DevTools sessions, by frame id: the frames
+   * another process renders (site isolation), which an offscreen page's
+   * input never reaches by way of the page (viewerTarget).
+   */
+  frames: Map<string, string>;
+  /** The viewer's events, one at a time and in order. */
+  viewerQueue: Promise<void>;
+  /** Where the viewer's held button went, which gets the rest of the drag. */
+  grab: ViewerTarget | null;
+}
+
+/** A frame's session (undefined for the page's own) and where it is in the page. */
+interface ViewerTarget {
+  session: string | undefined;
+  dx: number;
+  dy: number;
 }
 
 /** What the desktop is told about a page. */
@@ -381,6 +398,9 @@ function adopt(win: BrowserWindow, profile: Profile, conversation: string | null
     chooser: null,
     chooserWaiters: [],
     viewerInputAt: 0,
+    frames: new Map(),
+    viewerQueue: Promise.resolve(),
+    grab: null,
   };
   pages.set(page.id, page);
   pagesByContents.set(contents.id, page);
@@ -416,8 +436,14 @@ function adopt(win: BrowserWindow, profile: Profile, conversation: string | null
     changed();
   });
   contents.on('did-navigate-in-page', changed);
-  contents.debugger.on('message', (_event, method, params) => {
-    if (method === 'Page.fileChooserOpened') onFileChooser(page, params as { backendNodeId?: unknown; mode?: unknown });
+  contents.debugger.on('message', (_event, method, params, sessionId) => {
+    if (method === 'Page.fileChooserOpened' && !sessionId) onFileChooser(page, params as { backendNodeId?: unknown; mode?: unknown });
+    else if (method === 'Target.attachedToTarget') onFrameAttached(page, params as FrameAttached);
+    else if (method === 'Target.detachedFromTarget') {
+      const gone = (params as { sessionId?: unknown }).sessionId;
+      for (const [frame, session] of page.frames) if (session === gone) page.frames.delete(frame);
+      if (page.grab?.session === gone) page.grab = null;
+    }
   });
   contents.on('cursor-changed', (_event, type) => {
     if (page.viewers > 0) sendToShell('agent-browser:cursor', { id: page.id, cursor: type });
@@ -525,12 +551,34 @@ function cdp(page: Page): Promise<Electron.Debugger> {
         source: 'window.print = () => {};',
         runImmediately: true,
       });
+      // Sessions for its cross-origin frames, for the viewer's input.
+      await dbg.sendCommand('Target.setAutoAttach', FRAME_AUTO_ATTACH);
     })();
     dbg.on('detach', () => {
       page.attached = null;
+      page.frames.clear();
+      page.grab = null;
     });
   }
   return page.attached.then(() => dbg);
+}
+
+const FRAME_AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] };
+
+interface FrameAttached {
+  sessionId?: unknown;
+  targetInfo?: { type?: unknown; targetId?: unknown };
+}
+
+/** A cross-origin frame came (or was there): its session, and its own frames'. */
+function onFrameAttached(page: Page, params: FrameAttached): void {
+  const session = params.sessionId;
+  const frame = params.targetInfo?.targetId;
+  if (params.targetInfo?.type !== 'iframe' || typeof session !== 'string' || typeof frame !== 'string') return;
+  page.frames.set(frame, session);
+  const dbg = page.contents.debugger;
+  void dbg.sendCommand('DOM.enable', {}, session).catch(() => {});
+  void dbg.sendCommand('Target.setAutoAttach', FRAME_AUTO_ATTACH, session).catch(() => {});
 }
 
 function setViewport(page: Page): Promise<unknown> {
@@ -1459,10 +1507,90 @@ function resize(id: unknown, width: unknown, height: unknown): void {
 }
 
 const VIEW_BUTTONS = new Set(['none', 'left', 'middle', 'right']);
+/** Cross-origin frames inside cross-origin frames, as deep as the viewer's input looks. */
+const FRAME_DEPTH = 8;
 
-/** The user's pointer and keys, from the window showing the page. */
-async function input(id: unknown, raw: unknown): Promise<void> {
+/**
+ * The cross-origin frame an element is, if it is one: its session. Only the
+ * frames another process renders: the page's own process routes input to
+ * the rest.
+ */
+async function frameSession(page: Page, dbg: Electron.Debugger, objectId: string, session: string | undefined): Promise<string | undefined> {
+  const { node } = (await dbg.sendCommand('DOM.describeNode', { objectId }, session)) as { node: { frameId?: string } };
+  return node.frameId ? page.frames.get(node.frameId) : undefined;
+}
+
+/**
+ * What's under the viewer's pointer: the page, or the cross-origin frame
+ * there (a card field from Stripe, a captcha, a sign-in with Google), with
+ * the point in that frame's own viewport. An offscreen page's input never
+ * reaches a frame another process renders (Electron 43: Input over the
+ * page's session, and sendInputEvent alike, stop at the <iframe>), so a
+ * frame's events go to its own session.
+ */
+async function viewerTarget(page: Page, dbg: Electron.Debugger, x: number, y: number): Promise<ViewerTarget> {
+  const target: ViewerTarget = { session: undefined, dx: 0, dy: 0 };
+  if (page.frames.size === 0) return target;
+  const objectGroup = 'din-viewer';
+  for (let depth = 0; depth < FRAME_DEPTH; depth++) {
+    const session = target.session;
+    try {
+      const hit = (await dbg.sendCommand('Runtime.evaluate', {
+        expression: `document.elementFromPoint(${x - target.dx}, ${y - target.dy})`,
+        objectGroup,
+      }, session)) as { result: { objectId?: string } };
+      const objectId = hit.result.objectId;
+      if (!objectId) break;
+      const child = await frameSession(page, dbg, objectId, session);
+      if (!child) break;
+      // Where its content starts, in this frame's viewport: inside its border and padding.
+      const box = (await dbg.sendCommand('DOM.getBoxModel', { objectId }, session)) as { model: { content: number[] } };
+      target.session = child;
+      target.dx += box.model.content[0];
+      target.dy += box.model.content[1];
+    } catch {
+      break;
+    } finally {
+      void dbg.sendCommand('Runtime.releaseObjectGroup', { objectGroup }, session).catch(() => {});
+    }
+  }
+  return target;
+}
+
+/** Where the viewer's keys go: the cross-origin frame that has the focus, or the page. */
+async function focusedSession(page: Page, dbg: Electron.Debugger): Promise<string | undefined> {
+  let session: string | undefined;
+  if (page.frames.size === 0) return session;
+  const objectGroup = 'din-viewer';
+  for (let depth = 0; depth < FRAME_DEPTH; depth++) {
+    const here = session;
+    try {
+      const active = (await dbg.sendCommand('Runtime.evaluate', { expression: 'document.activeElement', objectGroup }, here)) as {
+        result: { objectId?: string };
+      };
+      if (!active.result.objectId) break;
+      const child = await frameSession(page, dbg, active.result.objectId, here);
+      if (!child) break;
+      session = child;
+    } catch {
+      break;
+    } finally {
+      void dbg.sendCommand('Runtime.releaseObjectGroup', { objectGroup }, here).catch(() => {});
+    }
+  }
+  return session;
+}
+
+/** The user's pointer and keys, from the window showing the page, one event at a time. */
+function input(id: unknown, raw: unknown): Promise<void> {
   const page = pageOf(id);
+  const next = page.viewerQueue.then(() => deliver(page, raw));
+  page.viewerQueue = next.catch(() => {});
+  return next;
+}
+
+async function deliver(page: Page, raw: unknown): Promise<void> {
+  if (page.contents.isDestroyed()) return;
   const e = (raw ?? {}) as Record<string, unknown>;
   const dbg = await cdp(page);
   const modifiers = typeof e.modifiers === 'number' ? e.modifiers & 15 : 0;
@@ -1473,17 +1601,27 @@ async function input(id: unknown, raw: unknown): Promise<void> {
     const x = Number(e.x);
     const y = Number(e.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    await send(dbg, 'Input.dispatchMouseEvent', {
+    const buttons = typeof e.buttons === 'number' ? e.buttons & 31 : 0;
+    // A drag stays with where it began (selecting text in a field), as a
+    // pointer captured by a frame does.
+    const target = page.grab && kind !== 'mouseWheel' ? page.grab : await viewerTarget(page, dbg, x, y);
+    if (kind === 'mousePressed') page.grab = target;
+    else if (buttons === 0 && kind !== 'mouseWheel') page.grab = null;
+    let button = typeof e.button === 'string' && VIEW_BUTTONS.has(e.button) ? e.button : 'none';
+    // A move with a button held is a drag only if it names the button: the
+    // protocol's moves with 'none' select nothing, even with buttons set.
+    if (kind === 'mouseMoved' && button === 'none') button = buttons & 1 ? 'left' : buttons & 4 ? 'middle' : buttons & 2 ? 'right' : 'none';
+    await dbg.sendCommand('Input.dispatchMouseEvent', {
       type: kind,
-      x,
-      y,
+      x: x - target.dx,
+      y: y - target.dy,
       modifiers,
-      button: typeof e.button === 'string' && VIEW_BUTTONS.has(e.button) ? e.button : 'none',
-      buttons: typeof e.buttons === 'number' ? e.buttons & 31 : 0,
+      button,
+      buttons,
       clickCount: typeof e.clickCount === 'number' ? Math.min(Math.max(e.clickCount, 0), 3) : 0,
       deltaX: kind === 'mouseWheel' ? Number(e.deltaX) || 0 : undefined,
       deltaY: kind === 'mouseWheel' ? Number(e.deltaY) || 0 : undefined,
-    });
+    }, target.session);
   } else if (e.type === 'key') {
     const kind = e.kind;
     if (kind !== 'keyDown' && kind !== 'keyUp') return;
@@ -1491,7 +1629,7 @@ async function input(id: unknown, raw: unknown): Promise<void> {
     const code = typeof e.code === 'string' ? e.code.slice(0, 32) : '';
     const keyCode = typeof e.keyCode === 'number' ? e.keyCode : 0;
     const textValue = typeof e.text === 'string' ? e.text.slice(0, 8) : undefined;
-    await send(dbg, 'Input.dispatchKeyEvent', {
+    await dbg.sendCommand('Input.dispatchKeyEvent', {
       type: kind === 'keyUp' ? 'keyUp' : textValue ? 'keyDown' : 'rawKeyDown',
       key,
       code,
@@ -1501,9 +1639,9 @@ async function input(id: unknown, raw: unknown): Promise<void> {
       text: kind === 'keyDown' ? textValue : undefined,
       unmodifiedText: kind === 'keyDown' ? textValue : undefined,
       autoRepeat: e.repeat === true,
-    });
+    }, await focusedSession(page, dbg));
   } else if (e.type === 'text' && typeof e.text === 'string') {
-    await send(dbg, 'Input.insertText', { text: e.text.slice(0, 10_000) });
+    await dbg.sendCommand('Input.insertText', { text: e.text.slice(0, 10_000) }, await focusedSession(page, dbg));
   }
   page.usedAt = Date.now();
 }
