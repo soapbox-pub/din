@@ -25,7 +25,7 @@ export function CalculatorPanelWindow({ kind }: { kind: ToolWindow }) {
 
 /** The window size each calculator opens at. */
 const VIEW_SIZES: Record<CalculatorView, { width: number; height: number }> = {
-  basic: { width: 380, height: 620 },
+  basic: { width: 380, height: 684 },
   advanced: { width: 1160, height: 720 },
 };
 
