@@ -41,7 +41,8 @@ interface SwitchSession {
  * capture-phase keydown/keyup listener for keys pressed in the shell DOM, and
  * the shell-shortcut bridge for Alt+Tab pressed inside an Electron <webview>
  * guest (where keydown never reaches the shell), which forwards Alt's release
- * as `alt-released`. Opened from a page, the switcher takes the keyboard to
+ * as `alt-released`, as does din-shell on DinOS, which sees every key before
+ * Chromium can lose one (electron/main.mts, watchShellHotkeys). Opened from a page, the switcher takes the keyboard to
  * the desktop, as an OS switcher grabs it, so Alt's release also reaches the
  * shell's own keyup listener: either path ends it, and the timer only if
  * both lose the key. Each gesture's start and end go to the log

@@ -4118,6 +4118,10 @@ function registerScreenshotHandlers(): void {
 //   XF86TouchpadOff, or XF86Assistant with Shift and Super. It's Super+A's
 //   assistant prompt, a hold sending what was said, so its release is told
 //   too.
+// - Alt's release, which ends an Alt+Tab. Chromium names it, but a page
+//   never gets it after an Alt+Tab claimed here on Wayland (none of 158
+//   switches opened from a page on DinOS ended on the page's keyup), and
+//   the desktop only when it took the keyboard before Alt came up.
 //
 // Chromium has no DOM key for these keysyms, and its code for KEY_MICMUTE
 // has no name, so before-input-event reports them as key "Unidentified",
@@ -4160,6 +4164,9 @@ function watchShellHotkeys(): void {
     else if (line === 'display-switch') switchAirPlayMode();
     else if (line === 'copilot') sendToShell('shortcut', { action: 'assistant', send: true } satisfies ShellShortcut);
     else if (line === 'copilot-released') sendToShell('shortcut', { action: 'assistant-released' } satisfies ShellShortcut);
+    // Wherever the keyboard is: a page's own Alt keyup never comes after an
+    // Alt+Tab main claimed on Wayland, so this is what ends the switcher.
+    else if (line === 'alt-released') sendToShell('shortcut', { action: 'alt-released' } satisfies ShellShortcut);
     else handleLayoutHotkey(line);
   });
 }

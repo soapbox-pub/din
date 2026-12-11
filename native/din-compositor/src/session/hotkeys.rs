@@ -12,6 +12,9 @@
 //!   release is told too, since a hold ends there.
 //! - The layout shortcuts on DinOS: Ctrl+Space and Ctrl+Alt+Space, before
 //!   an input method can use them to change a composition.
+//! - Alt's release, which ends an Alt+Tab. Din hears it from Chromium only
+//!   when the keyboard is in its own document: in a page, Chromium drops the
+//!   keyups after a key Din claims, and the window switcher stayed open.
 //!
 //! Chromium gives their keysyms no DOM key, so Din sees each as key
 //! "Unidentified" with no code, like any other key it can't name. Din used
@@ -24,7 +27,7 @@
 //! DIN_SHELL_KEYS. Only Din's own process (the one the compositor started)
 //! is kept; each press is a line: `screenshot-area`, `mic-mute`,
 //! `display-switch` or `copilot`, and the Copilot key's release is
-//! `copilot-released`. The keys still go on to whatever has the keyboard.
+//! `copilot-released`, either Alt's `alt-released`. The keys still go on to whatever has the keyboard.
 //! In the other direction, Din can move the pointer with two little-endian
 //! i32 coordinates relative to its window.
 
@@ -39,6 +42,8 @@ use tracing::{info, warn};
 
 use super::{direct::peer_pid, state::State};
 
+const KEY_LEFTALT: u32 = 56;
+const KEY_RIGHTALT: u32 = 100;
 const KEY_F23: u32 = 0xc1;
 const KEY_SWITCHVIDEOMODE: u32 = 0xe3;
 const KEY_MICMUTE: u32 = 0xf8;
@@ -53,6 +58,7 @@ fn name(code: u32, pressed: bool) -> Option<&'static str> {
         (KEY_SWITCHVIDEOMODE, true) => Some("display-switch"),
         (KEY_F23, true) => Some("copilot"),
         (KEY_F23, false) => Some("copilot-released"),
+        (KEY_LEFTALT | KEY_RIGHTALT, false) => Some("alt-released"),
         _ => None,
     }
 }
@@ -153,6 +159,9 @@ mod tests {
         assert_eq!(name(0xe3, true), Some("display-switch"));
         assert_eq!(name(0xc1, true), Some("copilot"));
         assert_eq!(name(0xc1, false), Some("copilot-released"));
+        assert_eq!(name(56, false), Some("alt-released"));
+        assert_eq!(name(100, false), Some("alt-released"));
+        assert_eq!(name(56, true), None);
         assert_eq!(name(0x27a, false), None);
         assert_eq!(name(30, true), None);
     }
