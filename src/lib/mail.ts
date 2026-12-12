@@ -536,13 +536,13 @@ export interface MailRead {
 
 /**
  * What the desktop has of it: the mailboxes and their messages (read
- * without marking them read), sending mail, the mailing lists, labels and inbox tabs, for
+ * without marking them read) and their attachments, sending mail, the mailing lists, labels and inbox tabs, for
  * `din mail`; and new mail and each inbox's unread count, watched from the
  * moment Din starts, for notifications and Mail's Dock badge.
  */
 export type MailDesktopBridge = Pick<
   MailBridge,
-  'accounts' | 'mailboxes' | 'messages' | 'message' | 'send' | 'markAllRead' | 'avatarLookups' | 'setAvatarLookups' | 'subscriptions' | 'unsubscribe' | 'labels' | 'createLabel' | 'updateLabel' | 'deleteLabel' | 'inboxTabs' | 'setInboxTabs' | 'tabRules' | 'setTabRule' | 'move' | 'remove'
+  'accounts' | 'mailboxes' | 'messages' | 'message' | 'attachment' | 'send' | 'markAllRead' | 'avatarLookups' | 'setAvatarLookups' | 'subscriptions' | 'unsubscribe' | 'labels' | 'createLabel' | 'updateLabel' | 'deleteLabel' | 'inboxTabs' | 'setInboxTabs' | 'tabRules' | 'setTabRule' | 'move' | 'remove'
   | 'rules' | 'saveRule' | 'deleteRule' | 'orderRules' | 'block' | 'unblock' | 'applyRules' | 'syncRules' | 'rulesScript'
 > & {
   /** Give an account its color in Mail, or (null) back the one Mail picks; nothing else of the account. */

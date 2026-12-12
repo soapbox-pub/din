@@ -120,6 +120,7 @@ function mailMessageFile(params: Record<string, unknown>): { name: string; folde
     'To do more with it, use the din command (din help mail lists the rest):',
     `  din mail read ${where}            its whole text, and the names of its attachments`,
     `  din mail read ${where} --html     its HTML as it came`,
+    `  din mail save-attachments ${where} [names…] [--to <folder>]   save its attachments as files (to ~/Downloads by default), to open or read them`,
     `  din mail reply ${where} --text '…'   reply to its sender (--all for everyone it went to); Din asks the user on screen before anything is sent`,
     `  din mail messages '<words>' --account ${shellWord(account)}   find other messages, such as the rest of its conversation`,
     '',
