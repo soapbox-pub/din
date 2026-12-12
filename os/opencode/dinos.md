@@ -79,9 +79,10 @@ load the `nsite` skill. Don't install nsyte or use `ngit nsite` for it.
 
 ## The web
 
-You have a browser of your own: `din web` opens pages out of sight, in the
-user's signed-in session or a private one, and lets you read them and click,
-type and choose on them as a person would; the user can watch any of them.
-When a task is on a website (booking, shopping, a form, an order, a bill,
-comparing prices), do it there rather than explaining how: load the `web`
-skill. Paying is always left to the user.
+You can use the Web Browser: `din browser` sees the user's open tabs and
+opens pages of your own out of their sight, signed in as they are, and lets
+you read them and click, type and choose on them as a person would; any of
+them can be put in front of the user. When a task is on a website (booking,
+shopping, a form, an order, a bill, comparing prices), do it there rather
+than explaining how: load the `browser` skill. Paying is always left to the
+user.

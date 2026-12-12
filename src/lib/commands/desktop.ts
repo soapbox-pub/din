@@ -34,6 +34,7 @@ import { resolvePath } from './parse';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { bare, call, command, need, pick } from './util';
 import { bookmarkCommands } from './bookmarks';
+import { browserTabCommands } from './browserTabs';
 import { pageCommentCommands } from './pageComments';
 import { flatpakCommands } from './flatpaks';
 
@@ -62,7 +63,8 @@ function windowRow(ctx: CommandContext, w: WindowState) {
 }
 
 function live(ctx: CommandContext): WindowState[] {
-  return ctx.windows.filter((w) => !w.closing);
+  // Not the Assistant's, out of sight: din browser has those.
+  return ctx.windows.filter((w) => !w.closing && !w.assistant);
 }
 
 /** A window by its id, or by its app's id or name or its title when only one matches. */
@@ -676,8 +678,10 @@ function siteOrigin(site: string): string {
 
 export const browserArea: Area = {
   name: 'browser',
-  summary: 'The Web Browser: its bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, Picture-in-Picture, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
+  summary:
+    'The Web Browser. Using its tabs, as a person would: the user’s open tabs and pages opened out of their sight in windows of the Assistant’s (tabs, open), read (snapshot, text, screenshot) and worked in (click, type, select, upload, press, scroll, wait, goto), put in front of the user (show) or left to them for what’s theirs (hand-off), as paying always is. And its settings: bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, Picture-in-Picture, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
   commands: [
+    ...browserTabCommands,
     ...bookmarkCommands,
     ...pageCommentCommands,
     command('browser', 'clear-site-data', 'Delete a site’s cookies and storage, as its site info’s Delete site data (asks on screen first)', [

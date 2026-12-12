@@ -116,6 +116,7 @@ const SETTINGS: Setting[] = [
   { key: 'assistant.enabled', field: 'assistantEnabled', help: 'The Assistant is on', param: bool },
   { key: 'assistant.directory', field: 'assistantDirectory', help: 'The folder new conversations work in (empty for home)', param: { type: 'path' } },
   { key: 'assistant.colorful-replies', field: 'assistantColorfulReplies', help: 'Replies color their headings, code and links', param: bool },
+  { key: 'assistant.browser-tabs', field: 'assistantBrowserTabs', help: 'The Assistant may see your Web Browser tabs and work in them (it always has the windows it opens itself)', param: bool },
   {
     key: 'assistant.speak-replies', field: 'assistantSpeakReplies', help: 'Read replies aloud: never, when you spoke the message (dictated), or always',
     param: { type: 'string', choices: ['never', 'dictated', 'always'] },

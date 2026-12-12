@@ -122,6 +122,7 @@ const defaultConfig: AppConfig = {
   assistantEnabled: true,
   assistantDirectory: '',
   assistantColorfulReplies: true,
+  assistantBrowserTabs: true,
   assistantSpeakReplies: 'never',
   speechVoice: '',
 };

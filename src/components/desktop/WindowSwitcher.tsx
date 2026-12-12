@@ -91,7 +91,7 @@ export function WindowSwitcher() {
       // Windows on other workspaces come after the ones on screen: the
       // first one is the focused window, so a tap flips to the one below it.
       const ids = [...store.get().windows]
-        .filter((w) => !w.closing)
+        .filter((w) => !w.closing && !w.assistant)
         .sort((a, b) => Number(a.away) - Number(b.away) || b.z - a.z)
         .map((w) => w.id);
       // Nothing to switch between.

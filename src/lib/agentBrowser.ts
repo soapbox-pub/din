@@ -1,124 +1,78 @@
 /**
- * Typed access to the Assistant's own browser (`window.dinos.agentBrowser`,
- * electron/preload.cjs + electron/agent-browser.mts): web pages the
- * Assistant opens out of sight and works in with `din web`, each in a
- * profile (the user's session, a private one, Tor, or a profile of its own).
- * The menu bar lists them, and AssistantBrowserWindow shows one live.
+ * Typed access to the Assistant at work in the Web Browser
+ * (`window.dinos.agentBrowser`, electron/preload.cjs +
+ * electron/agent-browser.mts): reading and acting in browser tabs, the
+ * user's own or those in the Assistant's windows, by their WebContents id.
+ * The tab commands of `din browser` (src/lib/commands/browserTabs.ts) drive
+ * it, and the Web Browser shows over a tab that the Assistant is working in
+ * it, or needs the user there (AssistantTabNotice).
  *
  * Absent outside the Electron shell; callers feature-detect with
  * `getAgentBrowserBridge()`.
  */
 
-export const ASSISTANT_BROWSER_APP_ID = 'assistant-browser';
+import { useSyncExternalStore } from 'react';
 
-export interface AgentPage {
-  id: string;
-  /** `you`, `private`, `tor`, or one of the Assistant's own profiles' names. */
-  profile: string;
-  /** The Assistant conversation that opened it. */
-  conversation: string | null;
+export interface AgentTab {
+  /** The tab's WebContents id. */
+  id: number;
+  /** Whose session it's in: the user's, a private window's, or Tor's. */
+  profile: 'you' | 'private' | 'tor';
   url: string;
   title: string;
   loading: boolean;
-  createdAt: number;
-  usedAt: number;
-  /** The page that opened it (window.open). */
-  opener: string | null;
-  /** Whether a window shows it now. */
-  viewed: boolean;
-  /** Set while it's handed to the user: why. */
+  /** The Assistant is working in it now, or was a moment ago. */
+  working: boolean;
+  /** The user pressed Stop on it a little while ago, which keeps the Assistant out. */
+  stopped: boolean;
+  /** Set while something in it is left to the user: why. */
   handoff: { reason: string; at: number } | null;
-  width: number;
-  height: number;
-  /** Set while the page waits for files (`din web upload`): whether its field takes several. */
+  /** Set while the page waits for files (`din browser upload`): whether its field takes several. */
   fileChooser: { multiple: boolean } | null;
 }
 
-export interface AgentProfile {
-  name: string;
-  kind: 'you' | 'private' | 'tor' | 'named';
-  createdAt?: number;
-  pages: number;
-}
-
-/** An action that wasn't done because it's the user's to do; the page is handed to them. */
+/** An action that wasn't done because it's the user's to do. */
 export interface HandedOff {
   handedOff: string;
 }
 
 export interface AgentSnapshot {
-  page: AgentPage;
+  tab: AgentTab;
   text: string;
   truncated: boolean;
 }
 
-export interface AgentFrame {
-  id: string;
-  width: number;
-  height: number;
-  jpeg: Uint8Array;
-}
-
-/** The user's pointer or keys, from the window showing a page. */
-export type AgentInput =
-  | {
-      type: 'mouse';
-      kind: 'mousePressed' | 'mouseReleased' | 'mouseMoved' | 'mouseWheel';
-      x: number;
-      y: number;
-      button: 'none' | 'left' | 'middle' | 'right';
-      buttons: number;
-      clickCount: number;
-      modifiers: number;
-      deltaX?: number;
-      deltaY?: number;
-    }
-  | {
-      type: 'key';
-      kind: 'keyDown' | 'keyUp';
-      key: string;
-      code: string;
-      keyCode: number;
-      text?: string;
-      modifiers: number;
-      repeat: boolean;
-    }
-  | { type: 'text'; text: string };
-
 export interface AgentBrowserBridge {
-  list(): Promise<AgentPage[]>;
-  open(options: { url: string; profile?: string; conversation?: string }): Promise<AgentPage>;
-  navigate(id: string, how: 'goto' | 'back' | 'forward' | 'reload', url?: string): Promise<AgentPage>;
-  snapshot(id: string, options?: { interactive?: boolean; maxChars?: number }): Promise<AgentSnapshot>;
-  text(id: string, options?: { from?: number; maxChars?: number }): Promise<{ page: AgentPage; text: string; total: number }>;
-  screenshot(id: string, file?: string): Promise<{ path: string; width: number; height: number }>;
+  /** Every browser tab that has a page. */
+  list(): Promise<AgentTab[]>;
+  /** Wait (a while) for a tab's page to finish loading. */
+  load(id: number): Promise<AgentTab>;
+  navigate(id: number, how: 'goto' | 'back' | 'forward' | 'reload', url?: string): Promise<AgentTab>;
+  snapshot(id: number, options?: { interactive?: boolean; maxChars?: number }): Promise<AgentSnapshot>;
+  text(id: number, options?: { from?: number; maxChars?: number }): Promise<{ tab: AgentTab; text: string; total: number }>;
+  screenshot(id: number, file?: string): Promise<{ path: string; width: number; height: number }>;
   /** By ref, or by `text` (the `nth` when several say it), or at the point `x`,`y`: exactly one. */
   click(
-    id: string,
+    id: number,
     ref: string | undefined,
     options?: { button?: string; double?: boolean; text?: string; nth?: number; x?: number; y?: number },
-  ): Promise<AgentPage | HandedOff>;
-  type(id: string, ref: string, text: string, options?: { append?: boolean; submit?: boolean }): Promise<AgentPage | HandedOff>;
-  select(id: string, ref: string, options: string[]): Promise<{ page: AgentPage; selected: string[] }>;
+  ): Promise<AgentTab | HandedOff>;
+  type(id: number, ref: string, text: string, options?: { append?: boolean; submit?: boolean }): Promise<AgentTab | HandedOff>;
+  select(id: number, ref: string, options: string[]): Promise<{ tab: AgentTab; selected: string[] }>;
   /** Into the file field `ref` is, or the one a click on it asks for; with no ref, the one the page asked for last. Whole paths. */
-  upload(id: string, ref: string | undefined, files: string[]): Promise<{ page: AgentPage; files: string[] } | HandedOff>;
-  press(id: string, key: string): Promise<AgentPage | HandedOff>;
-  scroll(id: string, options: { ref?: string; screens?: number }): Promise<AgentPage>;
-  wait(id: string, options: { text?: string; gone?: string; seconds?: number }): Promise<{ page: AgentPage; found: boolean }>;
-  downloads(id: string): Promise<{ file: string; url: string; state: string }[]>;
-  close(id: string | 'all'): Promise<void>;
-  handOff(id: string, reason: string, wait: boolean): Promise<{ outcome: 'shown' | 'handed-back' | 'closed' | 'timed-out'; page: AgentPage | null }>;
-  handBack(id: string): Promise<void>;
-  profiles(): Promise<AgentProfile[]>;
-  removeProfile(name: string): Promise<void>;
-  view(id: string, on: boolean): Promise<void>;
-  resize(id: string, width: number, height: number): Promise<void>;
-  input(id: string, event: AgentInput): Promise<void>;
-  onChanged(callback: (pages: AgentPage[]) => void): () => void;
-  onClosed(callback: (id: string) => void): () => void;
-  onHandoff(callback: (handoff: { id: string; reason: string }) => void): () => void;
-  onFrame(callback: (frame: AgentFrame) => void): () => void;
-  onCursor(callback: (cursor: { id: string; cursor: string }) => void): () => void;
+  upload(id: number, ref: string | undefined, files: string[]): Promise<{ tab: AgentTab; files: string[] } | HandedOff>;
+  press(id: number, key: string): Promise<AgentTab | HandedOff>;
+  scroll(id: number, options: { ref?: string; screens?: number }): Promise<AgentTab>;
+  wait(id: number, options: { text?: string; gone?: string; seconds?: number }): Promise<{ tab: AgentTab; found: boolean }>;
+  downloads(id: number): Promise<{ file: string; url: string; state: string }[]>;
+  /** Leave something in a tab to the user; with `wait`, until they press Done. */
+  handOff(id: number, reason: string, wait: boolean): Promise<{ outcome: 'shown' | 'handed-back' | 'closed' | 'timed-out'; tab: AgentTab | null }>;
+  /** The user's Done, on a tab left to them. */
+  done(id: number): Promise<void>;
+  /** The user's Stop, on a tab the Assistant is working in: it stays out for a while. */
+  stop(id: number): Promise<void>;
+  /** The tabs being worked in, stopped or left to the user, each time that changes. */
+  onChanged(callback: (tabs: AgentTab[]) => void): () => void;
 }
 
 declare global {
@@ -137,74 +91,38 @@ export function isHandedOff(value: unknown): value is HandedOff {
   return typeof value === 'object' && value !== null && typeof (value as HandedOff).handedOff === 'string';
 }
 
-/** A profile as the user reads it. */
-export function profileLabel(profile: string): string {
-  switch (profile) {
-    case 'you':
-      return 'Your session';
-    case 'private':
-      return 'Private';
-    case 'tor':
-      return 'Private, through Tor';
-    default:
-      return `Profile “${profile}”`;
+// What the Assistant is doing in tabs, by tab, for the Web Browser to show.
+let notices = new Map<number, AgentTab>();
+const listeners = new Set<() => void>();
+let unsubscribe: (() => void) | null = null;
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  if (!unsubscribe) {
+    unsubscribe =
+      getAgentBrowserBridge()?.onChanged((tabs) => {
+        notices = new Map(tabs.map((t) => [t.id, t]));
+        for (const l of listeners) l();
+      }) ?? null;
   }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && unsubscribe) {
+      unsubscribe();
+      unsubscribe = null;
+      notices = new Map();
+    }
+  };
 }
 
-/** A page's host, or its address. */
-export function pageHost(url: string): string {
-  try {
-    return new URL(url).host || url;
-  } catch {
-    return url;
-  }
-}
-
-/** Electron's cursor types, as CSS cursors. */
-export function cssCursor(type: string): string {
-  switch (type) {
-    case 'pointer':
-      return 'default';
-    case 'hand':
-      return 'pointer';
-    case 'text':
-    case 'ibeam':
-      return 'text';
-    case 'vertical-text':
-    case 'crosshair':
-    case 'wait':
-    case 'help':
-    case 'progress':
-    case 'move':
-    case 'grab':
-    case 'grabbing':
-    case 'not-allowed':
-    case 'no-drop':
-    case 'copy':
-    case 'alias':
-    case 'cell':
-    case 'context-menu':
-    case 'zoom-in':
-    case 'zoom-out':
-    case 'col-resize':
-    case 'row-resize':
-    case 'all-scroll':
-    case 'e-resize':
-    case 'n-resize':
-    case 'ne-resize':
-    case 'nw-resize':
-    case 's-resize':
-    case 'se-resize':
-    case 'sw-resize':
-    case 'w-resize':
-    case 'ew-resize':
-    case 'ns-resize':
-    case 'nesw-resize':
-    case 'nwse-resize':
-      return type;
-    case 'none':
-      return 'none';
-    default:
-      return 'default';
-  }
+/**
+ * What the Assistant is doing in a tab, by its WebContents id: working in
+ * it, kept out of it, or waiting on the user there. Undefined when nothing.
+ */
+export function useAssistantInTab(wcId: number | null): AgentTab | undefined {
+  return useSyncExternalStore(
+    subscribe,
+    () => (wcId === null ? undefined : notices.get(wcId)),
+    () => undefined,
+  );
 }

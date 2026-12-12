@@ -73,6 +73,7 @@ import { setupHttpAuth } from './http-auth.mts';
 import { setupPageDialogs } from './page-dialogs.mts';
 import {
   attachPopups,
+  notePress,
   justPressed,
   mayOpenWindow,
   popupAttached,
@@ -165,7 +166,7 @@ import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
-import { isAgentBrowserContents, PAGE_PERMISSIONS as AGENT_PAGE_PERMISSIONS, registerAgentBrowserHandlers } from './agent-browser.mts';
+import { claimFileChooser, isAssistantInput, registerAgentBrowserHandlers } from './agent-browser.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
@@ -4568,6 +4569,9 @@ function forwardGuestInput(contents: Electron.WebContents): void {
     pendingMove = null;
   };
   contents.on('before-mouse-event', (_event, mouse) => {
+    // The Assistant's own clicks and scrolling (agent-browser.mts) aren't
+    // the user's: they raise no window and close no menu.
+    if (isAssistantInput(contents)) return;
     // Super's state rides along: the shell reads it off pointer events to
     // keep its Super+drag grab layer in sync (src/lib/superKey.ts), and a
     // replayed move without it would read as Super released.
@@ -5201,6 +5205,9 @@ function attachFileChooserInterception(
     const { backendNodeId, mode } = params as { backendNodeId?: unknown; mode?: unknown };
     if (typeof backendNodeId !== 'number') return;
 
+    // The Assistant's own click asked for it (agent-browser.mts): it answers.
+    if (claimFileChooser(contents, backendNodeId, mode === 'selectMultiple', sessionId || undefined)) return;
+
     let origin = '';
     try {
       if (named) origin = new URL(contents.getURL()).host;
@@ -5636,12 +5643,6 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
   if (prompts) siteAskers.set(s, ask);
 
   s.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    // The Assistant's own pages (agent-browser.mts) ask the user nothing and
-    // open nothing outside themselves.
-    if (isAgentBrowserContents(_contents)) {
-      callback(AGENT_PAGE_PERMISSIONS.has(permission));
-      return;
-    }
     // A nostrconnect:// link is an app asking to use the user's account
     // through Din (electron/bunker.mts). The shell shows what it asks for and
     // connects nothing until the user says so.
@@ -5715,7 +5716,6 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
   });
 
   s.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-    if (isAgentBrowserContents(_contents)) return AGENT_PAGE_PERMISSIONS.has(permission);
     if (ALWAYS_ALLOWED_PERMISSIONS.has(permission)) return true;
     let capability: SiteCapability | null = null;
     if (permission === 'geolocation' || permission === 'notifications') capability = permission;
@@ -7158,9 +7158,14 @@ app.whenReady().then(async () => {
   registerAgentBrowserHandlers({
     assertShellSender,
     sendToShell,
-    browserSession,
-    torSession: torBrowserSession,
-    pickFiles: (contents, backendNodeId, origin, multiple) => requestFilePick(contents, backendNodeId, origin, multiple),
+    // A browser tab: a <webview> in one of the browser's sessions that's
+    // neither an installed app's window nor an extension's page.
+    profileOf: (contents) => {
+      if (contents.getType() !== 'webview' || isAppGuest(contents) || /^chrome-extension:/i.test(contents.getURL())) return null;
+      const s = contents.session;
+      return s === browserSession() ? 'you' : s === privateBrowserSession() ? 'private' : s === torBrowserSession() ? 'tor' : null;
+    },
+    pressed: notePress,
   });
   registerDriveHandlers({ assertShellSender });
   registerGrammarHandlers({ assertShellSender });
@@ -7322,7 +7327,7 @@ app.whenReady().then(async () => {
   // in the tab or web app's window it's for (electron/http-auth.mts).
   setupHttpAuth({
     isGuest: (contents) =>
-      contents.getType() === 'webview' && isBrowserTabSession(contents.session) && !isAgentBrowserContents(contents),
+      contents.getType() === 'webview' && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
   });
@@ -7331,7 +7336,7 @@ app.whenReady().then(async () => {
   // window it's in (electron/page-dialogs.mts).
   setupPageDialogs({
     isGuest: (contents) =>
-      contents.getType() === 'webview' && isBrowserTabSession(contents.session) && !isAgentBrowserContents(contents),
+      contents.getType() === 'webview' && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
   });

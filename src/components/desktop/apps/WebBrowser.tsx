@@ -22,6 +22,7 @@ import {
   Settings,
   ShieldAlert,
   Share,
+  Sparkles,
   SquarePlus,
   Trash2,
   VenetianMask,
@@ -121,7 +122,10 @@ import {
 import { AppIcon } from '@/shared/AppIcon';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
-import { sameItems } from '@/lib/windowStore';
+import { sameItems, windowById } from '@/lib/windowStore';
+import { browserTabsChanged, registerBrowserWindow } from '@/lib/browserTabs';
+import { useAssistantInTab } from '@/lib/agentBrowser';
+import { AssistantTabNotice } from '@/components/desktop/apps/AssistantTabNotice';
 import { useWindowTitlebar } from '@/contexts/WindowTitlebarContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useWindowAccent } from '@/contexts/WindowAccentContext';
@@ -479,6 +483,15 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // via the browser menu's "New private window" (open('web-browser',
   // { private: true })).
   const isPrivate = params?.private === true;
+  // One of the Assistant's windows, out of the user's sight (WindowState's
+  // `assistant`, `din browser open`): it never takes the keyboard, keeps its
+  // tabs out of the browser's saved session and its pages quiet, until it's
+  // handed to the user and is a window like any other.
+  const assistant = useWindowSelector((s) => windowById(s.windows, windowId)?.assistant === true);
+  const assistantRef = useRef(assistant);
+  useLayoutEffect(() => {
+    assistantRef.current = assistant;
+  }, [assistant]);
   // Session partition threaded to every tab surface. Normal windows use the
   // BrowserView default (the shared persistent browser session); private
   // windows use the ephemeral private partition.
@@ -541,11 +554,11 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   }, [activeId]);
   // Keep this window's tabs on file so reopening the browser restores them.
   useEffect(() => {
-    if (isPrivate) return;
+    if (isPrivate || assistant) return;
     const saved = saveTabs(tabs, activeId);
     saveBrowserWindow(windowId, saved);
     saveWindowState(windowId, saved);
-  }, [isPrivate, windowId, tabs, activeId]);
+  }, [isPrivate, assistant, windowId, tabs, activeId]);
   useEffect(() => {
     if (!isPrivate) return () => forgetBrowserWindow(windowId);
   }, [isPrivate, windowId]);
@@ -771,6 +784,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   useEffect(() => {
     if (!focusOnActivate.current) return;
     focusOnActivate.current = false;
+    // Out of sight, it'd take the keyboard from whatever the user is in.
+    if (assistantRef.current) return;
     const tab = tabs.find((t) => t.id === activeId);
     if (!tab) return;
     if (tab.url === '') focusAddress();
@@ -924,8 +939,57 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // A browser that opens on a blank tab drops the cursor in the address bar so
   // the user can type a destination straight away. Runs once on mount.
   useEffect(() => {
+    if (assistantRef.current) return;
     if (tabsRef.current.find((t) => t.id === activeIdRef.current)?.url === '') focusAddress();
   }, [focusAddress]);
+
+  // Its tabs, for `din browser` (src/lib/browserTabs.ts). The Assistant
+  // choosing a tab in a window of its own brings it in front there, where
+  // it's drawn; in one of the user's it's chosen as the user would.
+  useEffect(
+    () =>
+      registerBrowserWindow({
+        windowId,
+        private: isPrivate,
+        tabs: () =>
+          tabsRef.current.map((t) => ({
+            tabId: t.id,
+            wcId: t.wcId,
+            url: t.url,
+            title: t.title,
+            active: t.id === activeIdRef.current,
+            pinned: t.pinned,
+          })),
+        openTab: (url, activate) => openTab(url, activate),
+        selectTab: (id) => {
+          if (!tabsRef.current.some((t) => t.id === id)) return;
+          if (assistantRef.current) setActiveId(id);
+          else selectTab(id);
+        },
+        closeTab: (id) => closeTab(id),
+      }),
+    [windowId, isPrivate, openTab, selectTab, closeTab],
+  );
+  useEffect(() => {
+    browserTabsChanged();
+  }, [tabs, activeId]);
+
+  // Out of the user's sight, its pages are out of their hearing too: muted
+  // while the window is the Assistant's, and heard again once it's handed over.
+  const mutedForAssistant = useRef(new Set<number>());
+  useEffect(() => {
+    const muted = mutedForAssistant.current;
+    if (assistant) {
+      for (const t of tabs) {
+        if (t.wcId === null || muted.has(t.wcId)) continue;
+        muted.add(t.wcId);
+        void setTabMuted(t.wcId, true);
+      }
+    } else if (muted.size > 0) {
+      for (const wcId of muted) void setTabMuted(wcId, false);
+      muted.clear();
+    }
+  }, [assistant, tabs]);
 
   // Publish the tab strip into the window's title bar so tabs share a line
   // with the window controls (Chrome-style). Cleared on unmount to restore
@@ -2463,6 +2527,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             onClearAll={clearFinishedDownloads}
           />
         )}
+        <AssistantTabNotice wcId={activeTab.wcId} />
         </div>
         {commentsShown && (
           <CommentsPane
@@ -3355,6 +3420,16 @@ function audioLabel(label: string, audio: TabAudio): string {
 
 /** A tab's favicon, or its glyph while it has none. */
 function TabIcon({ tab, icon, className }: { tab: Tab; icon: string | null; className?: string }) {
+  // The Assistant at work in it, or waiting on the user there.
+  const assistant = useAssistantInTab(tab.wcId);
+  if (assistant && (assistant.working || assistant.handoff)) {
+    return (
+      <Sparkles
+        aria-label={assistant.handoff ? 'The Assistant needs you here' : 'The Assistant is using this tab'}
+        className={cn('size-4 shrink-0 text-ink-accent motion-safe:animate-pulse', className)}
+      />
+    );
+  }
   return icon ? (
     <img src={icon} alt="" aria-hidden draggable={false} className={cn('size-4 shrink-0', className)} />
   ) : (

@@ -196,6 +196,11 @@ export function mayOpenWindow(contents: Electron.WebContents, url: string): bool
   return false;
 }
 
+/** A press in a page that didn't come from its own input: the Assistant's (agent-browser.mts). */
+export function notePress(contents: Electron.WebContents): void {
+  activations.set(contents.id, Date.now());
+}
+
 /** Whether the user just pressed a key, clicked or tapped in a guest, as main saw it (not the page's word). */
 export function justPressed(contents: Electron.WebContents): boolean {
   const pressed = activations.get(contents.id);

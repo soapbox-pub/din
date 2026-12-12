@@ -322,6 +322,11 @@ export interface AppConfig {
   /** Whether the assistant's replies color their headings, emphasis, code and links. */
   assistantColorfulReplies: boolean;
   /**
+   * Whether the Assistant may see the user's own Web Browser tabs and work
+   * in them (`din browser`); off, it has only the windows it opens itself.
+   */
+  assistantBrowserTabs: boolean;
+  /**
    * When the assistant reads its replies aloud, in Din's voice: never, when
    * the message it answers was spoken (dictated), or always, for the
    * conversations Din follows.

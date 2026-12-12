@@ -118,8 +118,8 @@
 //     to do while closed (see src/lib/periodicSync.ts / electron/periodic-sync.mts)
 //   - window.dinos.promptHost: yes/no questions for the user - site permissions and
 //     extension installs (see PromptHost)
-//   - window.dinos.agentBrowser: the Assistant's own hidden browser pages, for
-//     `din web`, the menu bar and the window that shows one
+//   - window.dinos.agentBrowser: the Assistant at work in the Web Browser's
+//     tabs, for `din browser` (see electron/agent-browser.mts)
 //   - window.dinos.agentScreen: the Assistant's own hidden screen, for
 //     `din screen` (see electron/agent-screen.mts)
 //   - window.dinos.screenShare: pages asking to share the screen, and the shares
@@ -2350,26 +2350,19 @@ expose('nsitePublish', {
   onProgress: (callback) => listen('nsite-publish:progress', callback),
 });
 
-// The Assistant's own browser (window.dinos.agentBrowser), backed by
-// electron/agent-browser.mts: hidden pages the `din web` commands drive, and
-// the window that shows one live. Types in src/lib/agentBrowser.ts.
+// The Assistant at work in the Web Browser's tabs (window.dinos.agentBrowser),
+// backed by electron/agent-browser.mts: what `din browser`'s tab commands
+// drive, and the tabs that say so over their page. Types in
+// src/lib/agentBrowser.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const agentBrowser = {};
-for (const method of ['list', 'open', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'upload', 'press', 'scroll', 'wait', 'downloads', 'close', 'handOff', 'handBack', 'profiles', 'removeProfile', 'view', 'resize', 'input']) {
+for (const method of ['list', 'load', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'upload', 'press', 'scroll', 'wait', 'downloads', 'handOff', 'done', 'stop']) {
   agentBrowser[method] = (...args) => ipcRenderer.invoke(`agent-browser:${method}`, ...args);
 }
 expose('agentBrowser', {
   ...agentBrowser,
-  /** @param {(pages: unknown) => void} callback */
+  /** @param {(tabs: unknown) => void} callback */
   onChanged: (callback) => listen('agent-browser:changed', callback),
-  /** @param {(id: unknown) => void} callback */
-  onClosed: (callback) => listen('agent-browser:closed', callback),
-  /** @param {(handoff: unknown) => void} callback */
-  onHandoff: (callback) => listen('agent-browser:handoff', callback),
-  /** @param {(frame: unknown) => void} callback */
-  onFrame: (callback) => listen('agent-browser:frame', callback),
-  /** @param {(cursor: unknown) => void} callback */
-  onCursor: (callback) => listen('agent-browser:cursor', callback),
 });
 
 // The Assistant's own screen (window.dinos.agentScreen), backed by

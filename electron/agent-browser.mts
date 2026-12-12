@@ -1,43 +1,47 @@
-// The Assistant's own browser (window.dinos.agentBrowser, for `din web`):
-// web pages the Assistant opens out of sight and works in, as a person would
-// in a browser, while the user goes on with what they're doing. Types are
-// src/lib/agentBrowser.ts; the commands are src/lib/commands/web.ts.
+// The Assistant in the Web Browser (window.dinos.agentBrowser, for the tab
+// commands of `din browser`): it reads and works in the Web Browser's own
+// tabs, as a person would, while the user goes on with what they're doing.
+// Types are src/lib/agentBrowser.ts; the commands are
+// src/lib/commands/browserTabs.ts.
 //
-// Each page is a hidden window's contents, rendered offscreen: no <webview>,
-// no window on the desktop, nothing in the Dock, nothing for the compositor
-// to draw. Main drives it over its DevTools protocol connection, its own
-// (these aren't guests, so guest-debugger.mts has no part in them): a
-// snapshot of its accessibility tree, whose interactive elements carry refs
-// (their DOM nodes' backend ids, which last as long as the node does), and
-// clicks, typing, keys and scrolling as input events, as a person's are.
+// A tab is a browser tab's <webview> guest, by its WebContents id: one of
+// the user's, in a window of theirs, or one the Assistant opened in a
+// window of its own, which the desktop keeps out of sight (a Web Browser
+// window drawn transparent and let through by the pointer, so its pages
+// run and paint as on screen; WindowState's `assistant`) until it's handed
+// to the user. Either way it's the same browser: the user's sign-ins,
+// cookies, passwords, passkeys and extensions, and nothing a site could
+// tell from the user's own tabs. This module never makes a tab; the desktop
+// does (src/lib/browserTabs.ts).
 //
-// A page is in a profile:
-//   you      the Web Browser's own session (persist:webbrowser): the user's
-//            sign-ins, cookies and saved sites, for acting as them
-//   private  a session of the conversation's own, in memory, shared by that
-//            conversation's private pages and cleared when the last closes;
-//            never the Web Browser's private windows' session
-//   tor      the Web Browser's Tor session, every request through Tor
-//   <name>   a lasting profile of the Assistant's own (persist:din-agent-…),
-//            for an identity that isn't the user's (a test account)
+// Main drives a tab over its DevTools protocol connection, which every
+// browser tab already has attached for its file choosers (main.mts,
+// attachFileChooserInterception), held here as `assistant` while it works
+// (guest-debugger.mts): a snapshot of its accessibility tree, whose
+// interactive elements carry refs (their DOM nodes' backend ids, which last
+// as long as the node does), and clicks, typing, keys and scrolling as input
+// events, as a person's are. Screenshots are the page's own surface
+// (capturePage), which a transparent window still has.
+//
+// A tab's page takes the Assistant's keys and typing straight, as Electron's
+// input events (sendInputEvent) and the editing command a keyboard's typing
+// is: never through the keyboard's focus, which the protocol's key events
+// and insertText follow, and which may be in another window the user is
+// typing in. Its clicks are the protocol's, as a person's, and the desktop
+// keeps the user's keyboard where it was around them (src/lib/browserTabs.ts,
+// Window's `assistant`); they aren't told to the desktop as the user's
+// presses either (isAssistantInput).
 //
 // What keeps it honest:
-// - It's never secret. The menu bar shows the pages open, with their profile,
-//   and any can be shown in a window (AssistantBrowserWindow), live: the page
-//   itself, streamed from its offscreen frames, the user's pointer and keys
-//   going to it. Nothing is copied to another session to show it.
+// - It's never secret. A tab the Assistant is working in says so over the
+//   page, with Stop, which keeps the Assistant out of it for a while.
 // - Paying is the user's. A click (or Enter) on what commits a payment, and
-//   typing into a card field, isn't done: the page is handed to the user, on
-//   screen, to finish (paymentGuard). There's no way around that here.
-// - A page can't reach the user's identity or computer: no NIP-07 (main's
-//   Nostr bridge answers browser tabs alone), no permission prompts (camera,
-//   notifications, location are refused), no links into other apps, no print
-//   dialogs, and JavaScript dialogs don't open (alert does nothing, confirm
-//   answers no). A page asking for a file gets only what `din web upload`
-//   names, or what the user picks in Din's file picker when they asked for
-//   it themselves (their click or key in the window showing it, or a page
-//   handed to them).
-// - Pages close themselves after a while unused, unless shown or handed over.
+//   typing into a card field, isn't done: the command fails, and the tab is
+//   put in front of the user to finish (paymentGuard). There's no way around
+//   that here.
+// - A page asking for files gets what `din browser upload` names only when
+//   the Assistant's own click or key asked; the user's own clicks open Din's
+//   file picker as ever (claimFileChooser).
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -46,11 +50,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
-import { app, BrowserWindow, ipcMain, session } from 'electron';
-import { sayChrome } from './user-agent.mts';
+import { ipcMain, webContents } from 'electron';
+import { holdDebugger, holdsDebugger, releaseDebugger } from './guest-debugger.mts';
 
-type Profile = string;
+/** Whose session a tab is in: the user's, a private window's, or Tor's. */
+type Profile = 'you' | 'private' | 'tor';
 
 interface Handoff {
   reason: string;
@@ -58,292 +62,280 @@ interface Handoff {
   waiters: ((outcome: 'handed-back' | 'closed' | 'timed-out') => void)[];
 }
 
+/** What this module keeps about a tab it has worked in. */
 interface Page {
-  id: string;
-  profile: Profile;
-  /** The conversation that opened it, if one did. */
-  conversation: string | null;
-  win: BrowserWindow;
+  id: number;
   contents: Electron.WebContents;
-  createdAt: number;
   usedAt: number;
-  /** Opened by another page (window.open), by its id. */
-  opener: string | null;
-  /** Whether a window shows it now. */
-  viewers: number;
+  /** When the Assistant last pressed or typed in it, for its file choosers. */
+  actedAt: number;
+  /** Until when it's shown as being worked in. */
+  workingUntil: number;
+  /** Commands working in it now. */
+  busy: number;
+  /** Of those, the ones pressing, typing or scrolling in it. */
+  inputting: number;
+  /** Until when the user's Stop keeps the Assistant out of it. */
+  stoppedUntil: number;
   handoff: Handoff | null;
   downloads: { file: string; url: string; state: string }[];
+  /** Whether the domains it needs are on, since it was last held. */
   attached: Promise<void> | null;
   /**
-   * Its viewport, kept here: a hidden window's own size can't be relied on
-   * (it may say 1×1), and the page is told this one (setViewport).
+   * The <input type=file> the page last asked for files for, after the
+   * Assistant's own click (Page.fileChooserOpened), waiting on
+   * `din browser upload`, in the frame of `session`; gone when it navigates.
    */
-  size: { width: number; height: number };
-  /** When it last sent the viewer a frame. */
-  frameAt: number;
-  frameTimer: NodeJS.Timeout | null;
-  /**
-   * The <input type=file> the page last asked for files for
-   * (Page.fileChooserOpened), waiting on `din web upload`; gone when the
-   * page navigates.
-   */
-  chooser: { backendNodeId: number; multiple: boolean } | null;
+  chooser: { backendNodeId: number; multiple: boolean; session: string | undefined } | null;
   /** Told when the page asks for files. */
   chooserWaiters: (() => void)[];
-  /** When the user last pressed a button or key in the window showing it. */
-  viewerInputAt: number;
-  /**
-   * Its cross-origin frames' DevTools sessions, by frame id: the frames
-   * another process renders (site isolation), which an offscreen page's
-   * input never reaches by way of the page (viewerTarget).
-   */
-  frames: Map<string, string>;
-  /** The viewer's events, one at a time and in order. */
-  viewerQueue: Promise<void>;
-  /** Where the viewer's held button went, which gets the rest of the drag. */
-  grab: ViewerTarget | null;
+  releaseTimer: NodeJS.Timeout | null;
+  statusTimer: NodeJS.Timeout | null;
 }
 
-/** A frame's session (undefined for the page's own) and where it is in the page. */
-interface ViewerTarget {
-  session: string | undefined;
-  dx: number;
-  dy: number;
-}
-
-/** What the desktop is told about a page. */
-export interface AgentPageInfo {
-  id: string;
+/** What the desktop is told about a tab. */
+export interface AgentTabInfo {
+  id: number;
   profile: Profile;
-  conversation: string | null;
   url: string;
   title: string;
   loading: boolean;
-  createdAt: number;
-  usedAt: number;
-  opener: string | null;
-  viewed: boolean;
+  /** The Assistant is working in it now, or was a moment ago. */
+  working: boolean;
+  /** The user pressed Stop on it a little while ago. */
+  stopped: boolean;
   handoff: { reason: string; at: number } | null;
-  width: number;
-  height: number;
-  /** It asked for files, which `din web upload` can give it. */
+  /** It asked for files, which `din browser upload` can give it. */
   fileChooser: { multiple: boolean } | null;
 }
 
-const PAGE_WIDTH = 1280;
-const PAGE_HEIGHT = 800;
-/** Pages open at once, all profiles. */
-const MAX_PAGES = 12;
-/** A page nobody has used, shown or been handed for this long closes. */
-const IDLE_MS = 30 * 60_000;
-/** How long a hand-off waits for the user before the command gives up waiting (the page stays). */
+/**
+ * The Assistant pressed or typed in a page: its own file chooser is the
+ * Assistant's, and the page may open a window, as after a person's press
+ * (popups.mts).
+ */
+function acted(page: Page): void {
+  page.actedAt = Date.now();
+  pressed(page.contents);
+}
+
+/** How long after its last command a tab still shows it's being worked in. */
+const WORKING_MS = 4000;
+/** How long the user's Stop keeps the Assistant out of a tab. */
+const STOPPED_MS = 5 * 60_000;
+/** How long a tab's DevTools connection stays set up after its last command. */
+const RELEASE_MS = 60_000;
+/** How long a hand-off waits for the user before the command gives up waiting (the tab stays). */
 const HANDOFF_WAIT_MS = 15 * 60_000;
-/** Frames a second to a viewer, at most. */
-const VIEW_FPS = 24;
+/** How soon after the Assistant's own click or key a page's request for files is the Assistant's. */
+const OWN_CHOOSER_MS = 2000;
+const HOLDER = 'assistant';
 
-const NAMED_PROFILE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const RESERVED_PROFILES = new Set(['you', 'private', 'tor']);
-
-let browserSession: () => Electron.Session = () => session.defaultSession;
-let torSession: () => Electron.Session = () => session.defaultSession;
+let profileOf: (contents: Electron.WebContents) => Profile | null = () => null;
 let sendToShell: (channel: string, payload?: unknown) => void = () => {};
-/** Ask the user for files in Din's picker, for an <input type=file> of these contents (main.mts). */
-let pickFiles: ((contents: Electron.WebContents, backendNodeId: number, origin: string, multiple: boolean) => void) | null = null;
+let pressed: (contents: Electron.WebContents) => void = () => {};
 
-const pages = new Map<string, Page>();
-/** Pages by their contents' id, for main's permission handlers. */
-const pagesByContents = new Map<number, Page>();
-let nextPage = 1;
-/** Each conversation's private session, by conversation ('' for none). */
-const privatePartitions = new Map<string, string>();
-/** Sessions this module set up. */
-const prepared = new WeakSet<Electron.Session>();
-/** Sessions whose downloads are told to the pages that started them. */
+const pages = new Map<number, Page>();
+/** Sessions whose downloads are told to the tabs that started them. */
 const downloadWatched = new WeakSet<Electron.Session>();
 
-/** Whether a WebContents is one of the Assistant's pages (main refuses their permission requests). */
-export function isAgentBrowserContents(contents: Electron.WebContents | null | undefined): boolean {
-  return !!contents && pagesByContents.has(contents.id);
-}
-
 // ---------------------------------------------------------------------------
-// Profiles
+// Tabs
 // ---------------------------------------------------------------------------
 
-function profilesFile(): string {
-  return path.join(app.getPath('userData'), 'agent-browser-profiles.json');
+/** Every browser tab there is, the user's and the Assistant's windows' alike. */
+function browserTabs(): Electron.WebContents[] {
+  return webContents.getAllWebContents().filter((c) => !c.isDestroyed() && profileOf(c) !== null);
 }
 
-interface NamedProfile {
-  name: string;
-  createdAt: number;
+function info(page: Page): AgentTabInfo {
+  return infoOf(page.contents, page);
 }
 
-function readProfiles(): NamedProfile[] {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(profilesFile(), 'utf8')) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (p): p is NamedProfile =>
-        !!p && typeof p.name === 'string' && NAMED_PROFILE.test(p.name) && typeof p.createdAt === 'number',
-    );
-  } catch {
-    return [];
-  }
-}
-
-function writeProfiles(list: NamedProfile[]): void {
-  fs.mkdirSync(path.dirname(profilesFile()), { recursive: true });
-  fs.writeFileSync(profilesFile(), JSON.stringify(list, null, 2));
-}
-
-function namedPartition(name: string): string {
-  return `persist:din-agent-${name}`;
-}
-
-function checkProfile(raw: unknown): Profile {
-  if (typeof raw !== 'string' || !raw) return 'private';
-  const profile = raw.trim().toLowerCase();
-  if (RESERVED_PROFILES.has(profile)) return profile;
-  if (!NAMED_PROFILE.test(profile)) {
-    throw new Error('A profile’s name is lowercase letters, digits and dashes, up to 32 of them');
-  }
-  return profile;
-}
-
-/** A private session's partition: in memory (no `persist:`), new for each conversation's first private page. */
-function privatePartition(conversation: string | null): string {
-  const key = conversation ?? '';
-  let partition = privatePartitions.get(key);
-  if (!partition) {
-    partition = `din-agent-private-${randomBytes(6).toString('hex')}`;
-    privatePartitions.set(key, partition);
-  }
-  return partition;
-}
-
-function sessionFor(profile: Profile, conversation: string | null): Electron.Session {
-  if (profile === 'you') return browserSession();
-  if (profile === 'tor') return torSession();
-  const s =
-    profile === 'private'
-      ? session.fromPartition(privatePartition(conversation))
-      : session.fromPartition(namedPartition(profile));
-  prepareOwnSession(s);
-  if (profile !== 'private' && !readProfiles().some((p) => p.name === profile)) {
-    writeProfiles([...readProfiles(), { name: profile, createdAt: Date.now() }]);
-  }
-  return s;
-}
-
-/**
- * A session of the Assistant's own (private, or a named profile): it says
- * it's Chrome, as the Web Browser does, asks nothing of the user, and saves
- * downloads to ~/Downloads. The Web Browser's own sessions already do these
- * their way, and main refuses the Assistant's pages' permission requests there.
- */
-function prepareOwnSession(s: Electron.Session): void {
-  if (prepared.has(s)) return;
-  prepared.add(s);
-  sayChrome(s);
-  s.setPermissionRequestHandler((_contents, permission, callback) => callback(PAGE_PERMISSIONS.has(permission)));
-  s.setPermissionCheckHandler((_contents, permission) => PAGE_PERMISSIONS.has(permission));
-  s.setDevicePermissionHandler(() => false);
-  s.on('select-hid-device', (event, _details, callback) => {
-    event.preventDefault();
-    callback('');
-  });
-  s.on('select-serial-port', (event, _ports, _contents, callback) => {
-    event.preventDefault();
-    callback('');
-  });
-  s.on('select-usb-device', (event, _details, callback) => {
-    event.preventDefault();
-    callback('');
-  });
-  s.on('will-download', (_event, item) => {
-    item.setSavePath(uniqueDownloadPath(item.getFilename()));
-  });
-}
-
-/** What the Assistant's pages may do without asking: nothing that reaches the user or their devices. */
-export const PAGE_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen', 'mediaKeySystem']);
-
-function uniqueDownloadPath(filename: string): string {
-  const dir = app.getPath('downloads');
-  fs.mkdirSync(dir, { recursive: true });
-  const safe = path.basename(filename) || 'download';
-  const ext = path.extname(safe);
-  const stem = safe.slice(0, safe.length - ext.length) || 'download';
-  let candidate = path.join(dir, safe);
-  for (let n = 1; fs.existsSync(candidate); n++) candidate = path.join(dir, `${stem} (${n})${ext}`);
-  return candidate;
-}
-
-function listProfiles(): { name: string; kind: 'you' | 'private' | 'tor' | 'named'; createdAt?: number; pages: number }[] {
-  const count = (profile: string) => [...pages.values()].filter((p) => p.profile === profile).length;
-  return [
-    { name: 'you', kind: 'you' as const, pages: count('you') },
-    { name: 'private', kind: 'private' as const, pages: count('private') },
-    { name: 'tor', kind: 'tor' as const, pages: count('tor') },
-    ...readProfiles().map((p) => ({ name: p.name, kind: 'named' as const, createdAt: p.createdAt, pages: count(p.name) })),
-  ];
-}
-
-async function removeProfile(raw: unknown): Promise<void> {
-  const name = checkProfile(raw);
-  if (RESERVED_PROFILES.has(name)) throw new Error(`“${name}” isn’t one of the Assistant’s own profiles`);
-  if (!readProfiles().some((p) => p.name === name)) throw new Error(`There’s no profile called “${name}”`);
-  for (const page of [...pages.values()]) if (page.profile === name) closePage(page);
-  const s = session.fromPartition(namedPartition(name));
-  await s.clearStorageData();
-  await s.clearCache();
-  writeProfiles(readProfiles().filter((p) => p.name !== name));
-  await fsp.rm(path.join(app.getPath('userData'), 'Partitions', `din-agent-${name}`), { recursive: true, force: true }).catch(() => {});
-}
-
-// ---------------------------------------------------------------------------
-// Pages
-// ---------------------------------------------------------------------------
-
-function info(page: Page): AgentPageInfo {
-  const { width, height } = page.size;
+function infoOf(contents: Electron.WebContents, page: Page | undefined): AgentTabInfo {
+  const now = Date.now();
+  const alive = !contents.isDestroyed();
   return {
-    id: page.id,
-    profile: page.profile,
-    conversation: page.conversation,
-    url: page.contents.isDestroyed() ? '' : page.contents.getURL(),
-    title: page.contents.isDestroyed() ? '' : page.contents.getTitle(),
-    loading: !page.contents.isDestroyed() && page.contents.isLoading(),
-    createdAt: page.createdAt,
-    usedAt: page.usedAt,
-    opener: page.opener,
-    viewed: page.viewers > 0,
-    handoff: page.handoff ? { reason: page.handoff.reason, at: page.handoff.at } : null,
-    width,
-    height,
-    fileChooser: page.chooser ? { multiple: page.chooser.multiple } : null,
+    id: contents.id,
+    profile: (alive && profileOf(contents)) || 'you',
+    url: alive ? contents.getURL() : '',
+    title: alive ? contents.getTitle() : '',
+    loading: alive && contents.isLoading(),
+    working: !!page && (page.busy > 0 || page.workingUntil > now),
+    stopped: !!page && page.stoppedUntil > now,
+    handoff: page?.handoff ? { reason: page.handoff.reason, at: page.handoff.at } : null,
+    fileChooser: page?.chooser ? { multiple: page.chooser.multiple } : null,
   };
 }
 
+function list(): AgentTabInfo[] {
+  return browserTabs().map((c) => infoOf(c, pages.get(c.id)));
+}
+
 let changedTimer: NodeJS.Timeout | null = null;
+/** Tell the desktop which tabs are being worked in or are handed to the user. */
 function changed(): void {
   if (changedTimer) return;
   changedTimer = setTimeout(() => {
     changedTimer = null;
-    sendToShell('agent-browser:changed', [...pages.values()].map(info));
+    sendToShell(
+      'agent-browser:changed',
+      [...pages.values()].filter((p) => !p.contents.isDestroyed()).map(info).filter((t) => t.working || t.stopped || t.handoff),
+    );
   }, 50);
 }
 
+/** The tab a command names: a browser tab, which the user hasn't stopped the Assistant in. */
 function pageOf(id: unknown): Page {
-  const page = typeof id === 'string' ? pages.get(id) : undefined;
-  if (!page || page.contents.isDestroyed()) throw new Error(`There’s no page ${String(id)} open in the Assistant’s browser`);
+  const wcId = typeof id === 'number' ? id : typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : NaN;
+  const contents = Number.isInteger(wcId) ? webContents.fromId(wcId) : undefined;
+  if (!contents || contents.isDestroyed() || profileOf(contents) === null) {
+    throw new Error(`There’s no browser tab ${String(id)}: din browser tabs lists them`);
+  }
+  let page = pages.get(wcId);
+  if (!page) {
+    page = {
+      id: wcId,
+      contents,
+      usedAt: Date.now(),
+      actedAt: 0,
+      workingUntil: 0,
+      busy: 0,
+      inputting: 0,
+      stoppedUntil: 0,
+      handoff: null,
+      downloads: [],
+      attached: null,
+      chooser: null,
+      chooserWaiters: [],
+      releaseTimer: null,
+      statusTimer: null,
+    };
+    adopt(page);
+  }
+  if (page.stoppedUntil > Date.now()) {
+    throw new Error('The user took this tab back (they pressed Stop on it). Don’t use it again unless they ask you to');
+  }
   page.usedAt = Date.now();
   return page;
 }
 
+function adopt(page: Page): void {
+  const { contents } = page;
+  pages.set(page.id, page);
+  contents.on('did-navigate', () => {
+    page.chooser = null;
+  });
+  if (!downloadWatched.has(contents.session)) {
+    downloadWatched.add(contents.session);
+    contents.session.on('will-download', onDownload);
+  }
+  contents.once('destroyed', () => forget(page));
+}
+
+function onDownload(_event: Electron.Event, item: Electron.DownloadItem, contents: Electron.WebContents): void {
+  const page = contents ? pages.get(contents.id) : undefined;
+  if (!page) return;
+  const entry = { file: '', url: item.getURL(), state: 'progressing' };
+  page.downloads.push(entry);
+  item.once('done', (_e, state) => {
+    entry.file = item.getSavePath();
+    entry.state = state;
+  });
+}
+
+function forget(page: Page): void {
+  if (pages.get(page.id) !== page) return;
+  pages.delete(page.id);
+  if (page.releaseTimer) clearTimeout(page.releaseTimer);
+  if (page.statusTimer) clearTimeout(page.statusTimer);
+  endHandoff(page, 'closed');
+  changed();
+}
+
+/**
+ * A command at work in a tab: shown as such while it runs and a moment
+ * after, and its DevTools connection let go once it's been left alone.
+ */
+async function working<T>(id: unknown, fn: (page: Page) => Promise<T>, input = false): Promise<T> {
+  const page = pageOf(id);
+  page.busy++;
+  if (input) page.inputting++;
+  if (page.releaseTimer) {
+    clearTimeout(page.releaseTimer);
+    page.releaseTimer = null;
+  }
+  changed();
+  try {
+    return await fn(page);
+  } finally {
+    page.busy--;
+    if (input) page.inputting--;
+    page.workingUntil = Date.now() + WORKING_MS;
+    changed();
+    if (page.statusTimer) clearTimeout(page.statusTimer);
+    page.statusTimer = setTimeout(changed, WORKING_MS + 50);
+    if (page.busy === 0) {
+      page.releaseTimer = setTimeout(() => release(page), RELEASE_MS);
+    }
+  }
+}
+
+/**
+ * Whether the Assistant is pressing, typing or scrolling in a tab now: main
+ * doesn't pass what it does on to the desktop as the user's own presses
+ * (which raise the window they're in, and close menus).
+ */
+export function isAssistantInput(contents: Electron.WebContents): boolean {
+  return (pages.get(contents.id)?.inputting ?? 0) > 0;
+}
+
+/** Let go of a tab's DevTools connection: the page acts as unfocused as it is again. */
+function release(page: Page): void {
+  page.releaseTimer = null;
+  if (page.busy > 0 || page.contents.isDestroyed()) return;
+  page.attached = null;
+  if (!holdsDebugger(page.contents, HOLDER)) return;
+  void page.contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+  releaseDebugger(page.contents, HOLDER);
+}
+
+/** The DevTools protocol, held and set up for what every command needs. */
+function cdp(page: Page): Promise<Electron.Debugger> {
+  const dbg = page.contents.debugger;
+  if (!page.attached || !holdsDebugger(page.contents, HOLDER)) {
+    const setUp = async () => {
+      await dbg.sendCommand('Page.enable');
+      await dbg.sendCommand('DOM.enable');
+      await dbg.sendCommand('Accessibility.enable');
+      // A tab in a window the user isn't in (one of the Assistant's) isn't
+      // focused: let it act as if it were, so focus, caret and
+      // :focus-within behave as on screen.
+      await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    };
+    // A reset (DevTools opening on the tab) attaches afresh: set up again.
+    const reapply = () => {
+      page.attached = setUp().catch(() => {});
+    };
+    if (!holdDebugger(page.contents, HOLDER, reapply)) {
+      return Promise.reject(new Error('The tab is gone'));
+    }
+    page.attached = setUp();
+  }
+  return page.attached.then(() => dbg);
+}
+
+/** The page's viewport, in its CSS pixels (a screenshot's). */
+async function viewport(dbg: Electron.Debugger): Promise<{ width: number; height: number }> {
+  const result = await send<{ result: { value?: { width: number; height: number } } }>(dbg, 'Runtime.evaluate', {
+    expression: '({ width: innerWidth, height: innerHeight })',
+    returnByValue: true,
+  });
+  return result.result.value ?? { width: 0, height: 0 };
+}
+
 /** Web pages only: what the Assistant may open. */
-function checkUrl(raw: unknown): string {
+export function checkUrl(raw: unknown): string {
   if (typeof raw !== 'string' || !raw.trim()) throw new Error('Give a web address');
   let text = raw.trim();
   if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) text = `https://${text}`;
@@ -354,241 +346,9 @@ function checkUrl(raw: unknown): string {
     throw new Error(`Not a web address: ${raw}`);
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new Error('The Assistant’s browser opens http and https pages only');
+    throw new Error('The Assistant opens http and https pages only');
   }
   return url.href;
-}
-
-function webPreferences(s: Electron.Session): Electron.WebPreferences {
-  return {
-    session: s,
-    offscreen: true,
-    sandbox: true,
-    contextIsolation: true,
-    nodeIntegration: false,
-    nodeIntegrationInSubFrames: false,
-    backgroundThrottling: false,
-    // alert() does nothing, confirm() answers no and prompt() null: nothing
-    // pops up over the desktop, and nothing is agreed to on the user's behalf.
-    disableDialogs: true,
-    spellcheck: false,
-    // As in the Web Browser's tabs: sites use <input type=file> instead.
-    disableBlinkFeatures: 'FileSystemAccessLocal',
-  };
-}
-
-function adopt(win: BrowserWindow, profile: Profile, conversation: string | null, opener: string | null): Page {
-  const contents = win.webContents;
-  const page: Page = {
-    id: String(nextPage++),
-    profile,
-    conversation,
-    win,
-    contents,
-    createdAt: Date.now(),
-    usedAt: Date.now(),
-    opener,
-    viewers: 0,
-    handoff: null,
-    downloads: [],
-    attached: null,
-    size: { width: PAGE_WIDTH, height: PAGE_HEIGHT },
-    frameAt: 0,
-    frameTimer: null,
-    chooser: null,
-    chooserWaiters: [],
-    viewerInputAt: 0,
-    frames: new Map(),
-    viewerQueue: Promise.resolve(),
-    grab: null,
-  };
-  pages.set(page.id, page);
-  pagesByContents.set(contents.id, page);
-  contents.setFrameRate(2);
-  contents.setAudioMuted(true);
-
-  // Pop-ups (a sign-in window, a payment provider's) are pages too, in the
-  // same profile, with window.opener kept.
-  contents.setWindowOpenHandler(({ url }) => {
-    if (!/^https?:/i.test(url) || pages.size >= MAX_PAGES) return { action: 'deny' };
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: { show: false, width: PAGE_WIDTH, height: PAGE_HEIGHT, webPreferences: webPreferences(contents.session) },
-    };
-  });
-  contents.on('did-create-window', (child) => {
-    adopt(child, profile, conversation, page.id);
-    changed();
-  });
-  // Only web pages: a link to mailto:, nostr: or an app's own scheme goes nowhere.
-  const keepToWeb = (event: Electron.Event, url: string) => {
-    if (!/^(https?|about|data|blob):/i.test(url)) event.preventDefault();
-  };
-  contents.on('will-navigate', (event) => keepToWeb(event, event.url));
-  contents.on('will-redirect', (event) => keepToWeb(event, event.url));
-  // Leaving a page that asks "Leave site?" leaves it.
-  contents.on('will-prevent-unload', (event) => event.preventDefault());
-  contents.on('did-start-loading', changed);
-  contents.on('did-stop-loading', changed);
-  contents.on('page-title-updated', changed);
-  contents.on('did-navigate', () => {
-    page.chooser = null;
-    changed();
-  });
-  contents.on('did-navigate-in-page', changed);
-  contents.debugger.on('message', (_event, method, params, sessionId) => {
-    if (method === 'Page.fileChooserOpened' && !sessionId) onFileChooser(page, params as { backendNodeId?: unknown; mode?: unknown });
-    else if (method === 'Target.attachedToTarget') onFrameAttached(page, params as FrameAttached);
-    else if (method === 'Target.detachedFromTarget') {
-      const gone = (params as { sessionId?: unknown }).sessionId;
-      for (const [frame, session] of page.frames) if (session === gone) page.frames.delete(frame);
-      if (page.grab?.session === gone) page.grab = null;
-    }
-  });
-  contents.on('cursor-changed', (_event, type) => {
-    if (page.viewers > 0) sendToShell('agent-browser:cursor', { id: page.id, cursor: type });
-  });
-  contents.on('paint', (_event, _dirty, image) => onPaint(page, image));
-  if (!downloadWatched.has(contents.session)) {
-    downloadWatched.add(contents.session);
-    contents.session.on('will-download', onDownload);
-  }
-  contents.on('render-process-gone', () => closePage(page));
-  win.on('closed', () => forget(page));
-  return page;
-}
-
-function onDownload(_event: Electron.Event, item: Electron.DownloadItem, contents: Electron.WebContents): void {
-  const page = contents ? pagesByContents.get(contents.id) : undefined;
-  if (!page) return;
-  const entry = { file: '', url: item.getURL(), state: 'progressing' };
-  page.downloads.push(entry);
-  item.once('done', (_e, state) => {
-    entry.file = item.getSavePath();
-    entry.state = state;
-  });
-}
-
-/** How soon after the user's own click or key a page's request for files is theirs. */
-const USER_CHOOSER_MS = 2000;
-
-/**
- * The page asked for files. If the user did that (their click or key in the
- * window showing it, or anything while it's handed to them), it's theirs to
- * answer, in Din's file picker; otherwise it waits for `din web upload`.
- */
-function onFileChooser(page: Page, params: { backendNodeId?: unknown; mode?: unknown }): void {
-  const { backendNodeId } = params;
-  if (typeof backendNodeId !== 'number') return;
-  const multiple = params.mode === 'selectMultiple';
-  // `din web upload` waiting on its own click makes it the Assistant's.
-  const theirs =
-    page.chooserWaiters.length === 0 &&
-    page.viewers > 0 &&
-    (page.handoff !== null || Date.now() - page.viewerInputAt < USER_CHOOSER_MS);
-  if (theirs && pickFiles) {
-    let origin = '';
-    try {
-      origin = new URL(page.contents.getURL()).host;
-    } catch {
-      /* a blank page: the picker's title leaves it out */
-    }
-    pickFiles(page.contents, backendNodeId, origin, multiple);
-    return;
-  }
-  page.chooser = { backendNodeId, multiple };
-  const waiters = page.chooserWaiters.splice(0);
-  for (const waiter of waiters) waiter();
-  changed();
-}
-
-function forget(page: Page): void {
-  if (!pages.has(page.id)) return;
-  pages.delete(page.id);
-  pagesByContents.delete(page.contents.id);
-  if (page.frameTimer) clearTimeout(page.frameTimer);
-  endHandoff(page, 'closed');
-  // A conversation's private session goes with its last page.
-  if (page.profile === 'private') {
-    const key = page.conversation ?? '';
-    const partition = privatePartitions.get(key);
-    if (partition && ![...pages.values()].some((p) => p.profile === 'private' && (p.conversation ?? '') === key)) {
-      privatePartitions.delete(key);
-      const s = session.fromPartition(partition);
-      void s.clearStorageData().catch(() => {});
-      void s.clearCache().catch(() => {});
-    }
-  }
-  sendToShell('agent-browser:closed', page.id);
-  changed();
-}
-
-function closePage(page: Page): void {
-  if (!page.win.isDestroyed()) page.win.destroy();
-  forget(page);
-}
-
-/** The DevTools protocol, attached once per page with what every command needs. */
-function cdp(page: Page): Promise<Electron.Debugger> {
-  const dbg = page.contents.debugger;
-  if (!page.attached) {
-    page.attached = (async () => {
-      if (!dbg.isAttached()) dbg.attach('1.3');
-      await dbg.sendCommand('Page.enable');
-      await dbg.sendCommand('DOM.enable');
-      await dbg.sendCommand('Accessibility.enable');
-      // A hidden page is never focused: let it act as if it were, so focus,
-      // caret and :focus-within behave as on screen.
-      await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-      // A hidden offscreen view has no size of its own to hit-test against:
-      // clicks land nowhere until the page is told its viewport.
-      await setViewport(page);
-      // No native file dialog over the desktop: a page asking for files
-      // waits for `din web upload`, or for the user's pick (onFileChooser).
-      await dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
-      // Nor a print dialog.
-      await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
-        source: 'window.print = () => {};',
-        runImmediately: true,
-      });
-      // Sessions for its cross-origin frames, for the viewer's input.
-      await dbg.sendCommand('Target.setAutoAttach', FRAME_AUTO_ATTACH);
-    })();
-    dbg.on('detach', () => {
-      page.attached = null;
-      page.frames.clear();
-      page.grab = null;
-    });
-  }
-  return page.attached.then(() => dbg);
-}
-
-const FRAME_AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] };
-
-interface FrameAttached {
-  sessionId?: unknown;
-  targetInfo?: { type?: unknown; targetId?: unknown };
-}
-
-/** A cross-origin frame came (or was there): its session, and its own frames'. */
-function onFrameAttached(page: Page, params: FrameAttached): void {
-  const session = params.sessionId;
-  const frame = params.targetInfo?.targetId;
-  if (params.targetInfo?.type !== 'iframe' || typeof session !== 'string' || typeof frame !== 'string') return;
-  page.frames.set(frame, session);
-  const dbg = page.contents.debugger;
-  void dbg.sendCommand('DOM.enable', {}, session).catch(() => {});
-  void dbg.sendCommand('Target.setAutoAttach', FRAME_AUTO_ATTACH, session).catch(() => {});
-}
-
-function setViewport(page: Page): Promise<unknown> {
-  const { width, height } = page.size;
-  return page.contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
 }
 
 function send<T = unknown>(dbg: Electron.Debugger, method: string, params?: object): Promise<T> {
@@ -597,15 +357,17 @@ function send<T = unknown>(dbg: Electron.Debugger, method: string, params?: obje
 
 function waitForLoad(page: Page, timeoutMs: number): Promise<void> {
   const contents = page.contents;
-  if (!contents.isLoading()) return Promise.resolve();
+  if (contents.isDestroyed() || !contents.isLoading()) return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer);
       contents.removeListener('did-stop-loading', done);
+      contents.removeListener('destroyed', done);
       resolve();
     };
     const timer = setTimeout(done, timeoutMs);
     contents.once('did-stop-loading', done);
+    contents.once('destroyed', done);
   });
 }
 
@@ -613,28 +375,6 @@ function waitForLoad(page: Page, timeoutMs: number): Promise<void> {
 async function settle(page: Page): Promise<void> {
   await new Promise((r) => setTimeout(r, 400));
   await waitForLoad(page, 10_000);
-}
-
-async function open(options: unknown): Promise<AgentPageInfo> {
-  const o = (options ?? {}) as Record<string, unknown>;
-  const url = checkUrl(o.url);
-  const profile = checkProfile(o.profile);
-  const conversation = typeof o.conversation === 'string' && o.conversation ? o.conversation.slice(0, 128) : null;
-  if (pages.size >= MAX_PAGES) {
-    throw new Error(`The Assistant’s browser has ${MAX_PAGES} pages open: close some first (din web close)`);
-  }
-  const s = sessionFor(profile, conversation);
-  const win = new BrowserWindow({ show: false, width: PAGE_WIDTH, height: PAGE_HEIGHT, webPreferences: webPreferences(s) });
-  const page = adopt(win, profile, conversation, null);
-  // The protocol answers nothing until the page has a renderer, and must be
-  // ready (print gone, file pickers intercepted) before the site's scripts run.
-  await win.webContents.loadURL('about:blank').catch(() => {});
-  await cdp(page).catch(() => {});
-  changed();
-  await load(page, url);
-  // Back from the first page isn't the blank one it started on.
-  page.contents.navigationHistory.clear();
-  return info(page);
 }
 
 async function load(page: Page, url: string): Promise<void> {
@@ -646,6 +386,28 @@ async function load(page: Page, url: string): Promise<void> {
     if (code !== 'ERR_ABORTED') throw new Error(`Couldn’t open ${url}: ${(error as Error).message}`, { cause: error });
   }
   await waitForLoad(page, 20_000);
+}
+
+/**
+ * A page asked for files (main's file-chooser interception, before it opens
+ * Din's picker): the Assistant's, if its own click or key just asked, or
+ * `din browser upload` is waiting on one. True when it took it.
+ */
+export function claimFileChooser(
+  contents: Electron.WebContents,
+  backendNodeId: number,
+  multiple: boolean,
+  session: string | undefined,
+): boolean {
+  const page = pages.get(contents.id);
+  if (!page) return false;
+  const ours = page.chooserWaiters.length > 0 || Date.now() - page.actedAt < OWN_CHOOSER_MS;
+  if (!ours) return false;
+  page.chooser = { backendNodeId, multiple, session };
+  const waiters = page.chooserWaiters.splice(0);
+  for (const waiter of waiters) waiter();
+  changed();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -774,8 +536,7 @@ async function clickables(dbg: Electron.Debugger): Promise<Map<number, string>> 
   return found;
 }
 
-async function snapshot(id: unknown, options: unknown): Promise<{ page: AgentPageInfo; text: string; truncated: boolean }> {
-  const page = pageOf(id);
+async function snapshot(page: Page, options: unknown): Promise<{ tab: AgentTabInfo; text: string; truncated: boolean }> {
   const o = (options ?? {}) as Record<string, unknown>;
   const interactiveOnly = o.interactive === true;
   const maxChars = typeof o.maxChars === 'number' && o.maxChars > 1000 ? Math.min(o.maxChars, 400_000) : 60_000;
@@ -849,11 +610,10 @@ async function snapshot(id: unknown, options: unknown): Promise<{ page: AgentPag
     for (const child of node.childIds ?? []) walk(byId.get(child), depth + 1, name);
   };
   walk(root, 0, '');
-  return { page: info(page), text: lines.join('\n'), truncated };
+  return { tab: info(page), text: lines.join('\n'), truncated };
 }
 
-async function pageText(id: unknown, options: unknown): Promise<{ page: AgentPageInfo; text: string; total: number }> {
-  const page = pageOf(id);
+async function pageText(page: Page, options: unknown): Promise<{ tab: AgentTabInfo; text: string; total: number }> {
   const o = (options ?? {}) as Record<string, unknown>;
   const from = typeof o.from === 'number' && o.from > 0 ? Math.floor(o.from) : 0;
   const max = typeof o.maxChars === 'number' && o.maxChars > 0 ? Math.min(o.maxChars, 400_000) : 40_000;
@@ -863,26 +623,41 @@ async function pageText(id: unknown, options: unknown): Promise<{ page: AgentPag
     returnByValue: true,
   });
   const all = typeof result.result.value === 'string' ? result.result.value.replace(/\n{3,}/g, '\n\n') : '';
-  return { page: info(page), text: all.slice(from, from + max), total: all.length };
+  return { tab: info(page), text: all.slice(from, from + max), total: all.length };
 }
 
-async function screenshot(id: unknown, file: unknown): Promise<{ path: string; width: number; height: number }> {
-  const page = pageOf(id);
+async function screenshot(page: Page, file: unknown): Promise<{ path: string; width: number; height: number }> {
   const dbg = await cdp(page);
-  const shot = await send<{ data: string }>(dbg, 'Page.captureScreenshot', { format: 'png' });
-  const bytes = Buffer.from(shot.data, 'base64');
+  const { width, height } = await viewport(dbg);
+  // The page's own surface: there in a window drawn transparent (the
+  // Assistant's), which the protocol's screenshot, taken from what's
+  // composited on screen, waits on forever. A hidden one (a background tab,
+  // a minimized window) has none.
+  let timer: NodeJS.Timeout | undefined;
+  const image = await Promise.race([
+    page.contents.capturePage(),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 8000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (!image || image.isEmpty()) {
+    throw new Error('The tab isn’t drawn now (it’s a background tab, or its window is minimized or on another workspace): din browser snapshot reads it all the same');
+  }
+  // In the page's CSS pixels, which click --at takes.
+  const shot = width > 0 && image.getSize().width !== width ? image.resize({ width, height, quality: 'best' }) : image;
+  const bytes = shot.toPNG();
   let target: string;
   if (typeof file === 'string' && file) {
     if (!path.isAbsolute(file)) throw new Error('Give the screenshot’s path in full');
     target = file;
   } else {
-    const dir = path.join(os.tmpdir(), 'din-web');
+    const dir = path.join(os.tmpdir(), 'din-browser');
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-    target = path.join(dir, `page-${page.id}-${Date.now()}.png`);
+    target = path.join(dir, `tab-${page.id}-${Date.now()}.png`);
   }
   await fsp.writeFile(target, bytes);
-  const { width, height } = page.size;
-  return { path: target, width, height };
+  const size = shot.getSize();
+  return { path: target, width: size.width, height: size.height };
 }
 
 // ---------------------------------------------------------------------------
@@ -1050,11 +825,32 @@ function parseKey(combo: string): { info: KeyInfo; modifiers: number } {
   };
 }
 
-async function pressKey(dbg: Electron.Debugger, info: KeyInfo, modifiers: number): Promise<void> {
-  const base = { key: info.key, code: info.code, windowsVirtualKeyCode: info.keyCode, nativeVirtualKeyCode: info.keyCode, modifiers };
-  const typed = info.text !== undefined && (modifiers & ~8) === 0;
-  await send(dbg, 'Input.dispatchKeyEvent', { ...base, type: typed ? 'keyDown' : 'rawKeyDown', text: typed ? info.text : undefined, unmodifiedText: typed ? info.text : undefined });
-  await send(dbg, 'Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
+/** Electron's names for the keys whose own names it doesn't take. */
+const ELECTRON_KEYS: Record<string, string> = {
+  ' ': 'Space',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+};
+
+type KeyModifier = 'alt' | 'control' | 'meta' | 'shift';
+
+/**
+ * Press a key in the page as the keyboard would, straight to it: down, the
+ * character it types if it types one, and up.
+ */
+function pressKey(page: Page, info: KeyInfo, modifiers: number): void {
+  const mods: KeyModifier[] = [];
+  if (modifiers & 1) mods.push('alt');
+  if (modifiers & 2) mods.push('control');
+  if (modifiers & 4) mods.push('meta');
+  if (modifiers & 8) mods.push('shift');
+  const keyCode = ELECTRON_KEYS[info.key] ?? info.key;
+  acted(page);
+  page.contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers: mods });
+  if (info.text !== undefined && (modifiers & ~8) === 0) page.contents.sendInputEvent({ type: 'char', keyCode: info.text, modifiers: mods });
+  page.contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers: mods });
 }
 
 async function clickAt(dbg: Electron.Debugger, x: number, y: number, options: { button?: string; count?: number }): Promise<void> {
@@ -1092,7 +888,7 @@ const BY_TEXT_FUNCTION = `function (want) {
 /** The element to click that says this: the nth (from 1) when more than one does. */
 async function findByText(dbg: Electron.Debugger, want: string, nth: number | undefined): Promise<number> {
   const doc = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.evaluate', { expression: 'document' });
-  if (!doc.result.objectId) throw new Error('The page isn’t ready: din web wait, then try again');
+  if (!doc.result.objectId) throw new Error('The page isn’t ready: din browser wait, then try again');
   const list = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.callFunctionOn', {
     objectId: doc.result.objectId,
     functionDeclaration: BY_TEXT_FUNCTION,
@@ -1108,7 +904,7 @@ async function findByText(dbg: Electron.Debugger, want: string, nth: number | un
     });
     const n = count.result.value ?? 0;
     if (n === 0) throw new Error(`Nothing shown on the page says “${want}”`);
-    if (nth === undefined && n > 1) throw new Error(`${n} things on the page say “${want}”: --nth 1 to ${n} picks one (in page order), or click its ref from din web snapshot`);
+    if (nth === undefined && n > 1) throw new Error(`${n} things on the page say “${want}”: --nth 1 to ${n} picks one (in page order), or click its ref from din browser snapshot`);
     const index = (nth ?? 1) - 1;
     if (index < 0 || index >= n) throw new Error(`Only ${n} thing${n === 1 ? '' : 's'} on the page say${n === 1 ? 's' : ''} “${want}”`);
     const el = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.callFunctionOn', {
@@ -1125,8 +921,8 @@ async function findByText(dbg: Electron.Debugger, want: string, nth: number | un
 }
 
 /** What's at a point of the page, in its CSS pixels (a screenshot's). */
-async function atPoint(dbg: Electron.Debugger, page: Page, x: number, y: number): Promise<Target> {
-  const { width, height } = page.size;
+async function atPoint(dbg: Electron.Debugger, x: number, y: number): Promise<Target> {
+  const { width, height } = await viewport(dbg);
   if (!(x >= 0 && y >= 0 && x < width && y < height)) throw new Error(`That point isn’t on the page, which is ${width}×${height}`);
   await send(dbg, 'DOM.getDocument', { depth: 0 });
   const { backendNodeId } = await send<{ backendNodeId: number }>(dbg, 'DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y) });
@@ -1134,27 +930,26 @@ async function atPoint(dbg: Electron.Debugger, page: Page, x: number, y: number)
   return { objectId, x, y };
 }
 
-async function click(id: unknown, ref: unknown, options: unknown): Promise<AgentPageInfo> {
-  const page = pageOf(id);
+async function click(page: Page, ref: unknown, options: unknown): Promise<AgentTabInfo> {
   const o = (options ?? {}) as Record<string, unknown>;
   const dbg = await cdp(page);
   const want = typeof o.text === 'string' && o.text.trim() ? o.text : null;
   const at = typeof o.x === 'number' && typeof o.y === 'number' ? { x: o.x, y: o.y } : null;
   if ([ref !== undefined && ref !== null && ref !== '', want !== null, at !== null].filter(Boolean).length !== 1) {
-    throw new Error('Say what to click: a ref from din web snapshot, --text, or --at');
+    throw new Error('Say what to click: a ref from din browser snapshot, --text, or --at');
   }
   const target = at
-    ? await atPoint(dbg, page, at.x, at.y)
+    ? await atPoint(dbg, at.x, at.y)
     : await locate(dbg, want !== null ? await findByText(dbg, want, typeof o.nth === 'number' ? o.nth : undefined) : ref);
   const f = await facts(dbg, target.objectId);
   if (paysForSomething(f)) guard(page, `Pressing “${f.label || 'this'}” would pay for something: that’s for you to do`);
+  acted(page);
   await clickAt(dbg, target.x, target.y, { button: typeof o.button === 'string' ? o.button : undefined, count: o.double === true ? 2 : 1 });
   await settle(page);
   return info(page);
 }
 
-async function typeText(id: unknown, ref: unknown, value: unknown, options: unknown): Promise<AgentPageInfo> {
-  const page = pageOf(id);
+async function typeText(page: Page, ref: unknown, value: unknown, options: unknown): Promise<AgentTabInfo> {
   if (typeof value !== 'string') throw new Error('Give the text to type');
   const o = (options ?? {}) as Record<string, unknown>;
   const dbg = await cdp(page);
@@ -1171,21 +966,34 @@ async function typeText(id: unknown, ref: unknown, value: unknown, options: unkn
         else { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
       }`,
     });
-    if (!value) await pressKey(dbg, NAMED_KEYS.backspace, 0);
+    if (!value) pressKey(page, NAMED_KEYS.backspace, 0);
   }
-  if (value) await send(dbg, 'Input.insertText', { text: value });
+  acted(page);
+  if (value) {
+    // What typing does, in the field's own document: the page hears it as
+    // input, as from the keyboard. A field that won't take it (an editor of
+    // a site's own) gets the characters one by one.
+    const inserted = await send<{ result: { value?: unknown } }>(dbg, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function (text) { return this.ownerDocument.execCommand("insertText", false, text); }',
+      arguments: [{ value }],
+      returnByValue: true,
+    });
+    if (inserted.result.value !== true) {
+      for (const ch of value) page.contents.sendInputEvent({ type: 'char', keyCode: ch === '\n' ? '\r' : ch });
+    }
+  }
   if (o.submit === true) {
     if (f.inPaymentForm) {
       guard(page, 'Submitting this form would pay for something: that’s for you to do');
     }
-    await pressKey(dbg, NAMED_KEYS.enter, 0);
+    pressKey(page, NAMED_KEYS.enter, 0);
   }
   await settle(page);
   return info(page);
 }
 
-async function selectOption(id: unknown, ref: unknown, choices: unknown): Promise<{ page: AgentPageInfo; selected: string[] }> {
-  const page = pageOf(id);
+async function selectOption(page: Page, ref: unknown, choices: unknown): Promise<{ tab: AgentTabInfo; selected: string[] }> {
   const wanted = Array.isArray(choices) ? choices.filter((c): c is string => typeof c === 'string') : [];
   if (wanted.length === 0) throw new Error('Name the option to choose, by its label or value');
   const dbg = await cdp(page);
@@ -1214,7 +1022,7 @@ async function selectOption(id: unknown, ref: unknown, choices: unknown): Promis
   }
   if (!value.ok) throw new Error(`No option matches. Its options: ${value.options.slice(0, 50).join(', ')}`);
   await settle(page);
-  return { page: info(page), selected: value.selected };
+  return { tab: info(page), selected: value.selected };
 }
 
 /** Files to give a page: whole paths (~ for home) to readable files. */
@@ -1293,15 +1101,14 @@ function chooserOpened(page: Page, ms: number): Promise<boolean> {
  * the one a click on `ref` asks for (a site's own Upload button), or with no
  * ref into the one the page last asked for.
  */
-async function upload(id: unknown, ref: unknown, files: unknown): Promise<{ page: AgentPageInfo; files: string[] }> {
-  const page = pageOf(id);
+async function upload(page: Page, ref: unknown, files: unknown): Promise<{ tab: AgentTabInfo; files: string[] }> {
   const chosen = await checkFiles(files);
   const dbg = await cdp(page);
-  let target: { backendNodeId: number; multiple: boolean } | null;
+  let target: { backendNodeId: number; multiple: boolean; session?: string } | null;
   if (ref === undefined || ref === null || ref === '') {
     target = page.chooser;
     if (!target) {
-      throw new Error('The page hasn’t asked for a file: give the ref of its file field or Upload button (din web snapshot), or click that first');
+      throw new Error('The page hasn’t asked for a file: give the ref of its file field or Upload button (din browser snapshot), or click that first');
     }
   } else {
     const { objectId } = await resolve(dbg, ref);
@@ -1314,6 +1121,7 @@ async function upload(id: unknown, ref: unknown, files: unknown): Promise<{ page
       const at = await locate(dbg, ref);
       page.chooser = null;
       const opened = chooserOpened(page, 5000);
+      acted(page);
       await clickAt(dbg, at.x, at.y, {});
       if (!(await opened)) {
         throw new Error(`Pressing [ref=${String(ref)}] didn’t ask for a file. Give the ref of the file field, or of what opens the file picker`);
@@ -1324,7 +1132,7 @@ async function upload(id: unknown, ref: unknown, files: unknown): Promise<{ page
   if (!target) throw new Error('The page’s file field is gone');
   if (chosen.length > 1 && !target.multiple) throw new Error('That file field takes one file');
   try {
-    await send(dbg, 'DOM.setFileInputFiles', { files: chosen, backendNodeId: target.backendNodeId });
+    await dbg.sendCommand('DOM.setFileInputFiles', { files: chosen, backendNodeId: target.backendNodeId }, target.session);
   } catch {
     page.chooser = null;
     changed();
@@ -1333,11 +1141,10 @@ async function upload(id: unknown, ref: unknown, files: unknown): Promise<{ page
   page.chooser = null;
   changed();
   await settle(page);
-  return { page: info(page), files: chosen };
+  return { tab: info(page), files: chosen };
 }
 
-async function press(id: unknown, combo: unknown): Promise<AgentPageInfo> {
-  const page = pageOf(id);
+async function press(page: Page, combo: unknown): Promise<AgentTabInfo> {
   if (typeof combo !== 'string') throw new Error('Name a key, like Enter or Control+a');
   const { info: key, modifiers } = parseKey(combo);
   const dbg = await cdp(page);
@@ -1351,20 +1158,19 @@ async function press(id: unknown, combo: unknown): Promise<AgentPageInfo> {
       }
     }
   }
-  await pressKey(dbg, key, modifiers);
+  pressKey(page, key, modifiers);
   await settle(page);
   return info(page);
 }
 
-async function scroll(id: unknown, options: unknown): Promise<AgentPageInfo> {
-  const page = pageOf(id);
+async function scroll(page: Page, options: unknown): Promise<AgentTabInfo> {
   const o = (options ?? {}) as Record<string, unknown>;
   const dbg = await cdp(page);
   if (o.ref !== undefined && o.ref !== null) {
     const { backendNodeId } = await resolve(dbg, o.ref);
     await send(dbg, 'DOM.scrollIntoViewIfNeeded', { backendNodeId });
   } else {
-    const { width, height } = page.size;
+    const { width, height } = await viewport(dbg);
     const screens = typeof o.screens === 'number' ? o.screens : 1;
     await send(dbg, 'Input.dispatchMouseEvent', {
       type: 'mouseWheel',
@@ -1378,8 +1184,7 @@ async function scroll(id: unknown, options: unknown): Promise<AgentPageInfo> {
   return info(page);
 }
 
-async function waitFor(id: unknown, options: unknown): Promise<{ page: AgentPageInfo; found: boolean }> {
-  const page = pageOf(id);
+async function waitFor(page: Page, options: unknown): Promise<{ tab: AgentTabInfo; found: boolean }> {
   const o = (options ?? {}) as Record<string, unknown>;
   const timeout = Math.min(Math.max(typeof o.seconds === 'number' ? o.seconds : 10, 0.1), 120) * 1000;
   const appear = typeof o.text === 'string' && o.text ? o.text.toLowerCase() : null;
@@ -1389,7 +1194,7 @@ async function waitFor(id: unknown, options: unknown): Promise<{ page: AgentPage
   if (!appear && !gone) {
     await waitForLoad(page, timeout);
     await new Promise((r) => setTimeout(r, Math.min(timeout, 1000)));
-    return { page: info(page), found: true };
+    return { tab: info(page), found: true };
   }
   while (Date.now() < deadline) {
     if (page.contents.isDestroyed()) break;
@@ -1398,14 +1203,13 @@ async function waitFor(id: unknown, options: unknown): Promise<{ page: AgentPage
       returnByValue: true,
     }).catch(() => ({ result: { value: '' } }));
     const body = typeof result.result.value === 'string' ? result.result.value.toLowerCase() : '';
-    if ((!appear || body.includes(appear)) && (!gone || !body.includes(gone))) return { page: info(page), found: true };
+    if ((!appear || body.includes(appear)) && (!gone || !body.includes(gone))) return { tab: info(page), found: true };
     await new Promise((r) => setTimeout(r, 300));
   }
-  return { page: info(page), found: false };
+  return { tab: info(page), found: false };
 }
 
-async function navigate(id: unknown, how: unknown, url?: unknown): Promise<AgentPageInfo> {
-  const page = pageOf(id);
+async function navigate(page: Page, how: unknown, url?: unknown): Promise<AgentTabInfo> {
   const history = page.contents.navigationHistory;
   if (how === 'goto') await load(page, checkUrl(url));
   else if (how === 'back') {
@@ -1424,13 +1228,12 @@ async function navigate(id: unknown, how: unknown, url?: unknown): Promise<Agent
 }
 
 // ---------------------------------------------------------------------------
-// Handing a page to the user, and showing it
+// Handing a tab to the user
 // ---------------------------------------------------------------------------
 
 function startHandoff(page: Page, reason: string): void {
   if (page.handoff) page.handoff.reason = reason;
   else page.handoff = { reason, at: Date.now(), waiters: [] };
-  sendToShell('agent-browser:handoff', { id: page.id, reason });
   changed();
 }
 
@@ -1442,11 +1245,15 @@ function endHandoff(page: Page, outcome: 'handed-back' | 'closed' | 'timed-out')
   changed();
 }
 
-async function handOff(id: unknown, reason: unknown, wait: unknown): Promise<{ outcome: 'shown' | 'handed-back' | 'closed' | 'timed-out'; page: AgentPageInfo | null }> {
+/**
+ * Leave something in a tab to the user, saying why (the desktop puts the
+ * tab in front of them); with `wait`, until they say they're done.
+ */
+async function handOff(id: unknown, reason: unknown, wait: unknown): Promise<{ outcome: 'shown' | 'handed-back' | 'closed' | 'timed-out'; tab: AgentTabInfo | null }> {
   const page = pageOf(id);
   const why = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 300) : 'The Assistant needs you for this';
   startHandoff(page, why);
-  if (wait !== true) return { outcome: 'shown', page: info(page) };
+  if (wait !== true) return { outcome: 'shown', tab: info(page) };
   const outcome = await new Promise<'handed-back' | 'closed' | 'timed-out'>((resolveWait) => {
     const timer = setTimeout(() => resolveWait('timed-out'), HANDOFF_WAIT_MS);
     page.handoff?.waiters.push((o) => {
@@ -1454,220 +1261,34 @@ async function handOff(id: unknown, reason: unknown, wait: unknown): Promise<{ o
       resolveWait(o);
     });
   });
-  return { outcome, page: pages.has(page.id) ? info(page) : null };
+  return { outcome, tab: pages.get(page.id) === page ? info(page) : null };
 }
 
-function onPaint(page: Page, image: Electron.NativeImage): void {
-  if (page.viewers === 0) return;
-  const now = Date.now();
-  const wait = 1000 / VIEW_FPS - (now - page.frameAt);
-  if (wait > 0) {
-    // The last frame of a burst still goes, a moment later.
-    if (!page.frameTimer) {
-      page.frameTimer = setTimeout(() => {
-        page.frameTimer = null;
-        if (!page.contents.isDestroyed() && page.viewers > 0) page.contents.invalidate();
-      }, wait);
-    }
-    return;
-  }
-  page.frameAt = now;
-  sendFrame(page, image);
-}
-
-function sendFrame(page: Page, image: Electron.NativeImage): void {
-  if (image.isEmpty()) return;
-  const { width, height } = image.getSize();
-  sendToShell('agent-browser:frame', { id: page.id, width, height, jpeg: image.toJPEG(80) });
-}
-
-function view(id: unknown, on: unknown): void {
-  const page = pageOf(id);
-  page.viewers = Math.max(0, page.viewers + (on === true ? 1 : -1));
-  page.contents.setFrameRate(page.viewers > 0 ? 30 : 2);
-  if (page.viewers > 0) {
-    page.frameAt = 0;
-    page.contents.invalidate();
-    void page.contents.capturePage().then((image) => sendFrame(page, image), () => {});
-  }
+/** The user's Done on a tab handed to them, or Stop on one being worked in. */
+function userEnded(id: unknown, how: 'done' | 'stop'): void {
+  const wcId = typeof id === 'number' ? id : NaN;
+  const page = pages.get(wcId);
+  if (!page) return;
+  if (how === 'stop') page.stoppedUntil = Date.now() + STOPPED_MS;
+  endHandoff(page, 'handed-back');
   changed();
-}
-
-function resize(id: unknown, width: unknown, height: unknown): void {
-  const page = pageOf(id);
-  const w = typeof width === 'number' ? Math.round(width) : NaN;
-  const h = typeof height === 'number' ? Math.round(height) : NaN;
-  if (!(w >= 320 && w <= 3840 && h >= 240 && h <= 2400)) return;
-  page.size = { width: w, height: h };
-  page.win.setContentSize(w, h);
-  void cdp(page)
-    .then(() => setViewport(page))
-    .then(() => page.contents.invalidate(), () => {});
-  changed();
-}
-
-const VIEW_BUTTONS = new Set(['none', 'left', 'middle', 'right']);
-/** Cross-origin frames inside cross-origin frames, as deep as the viewer's input looks. */
-const FRAME_DEPTH = 8;
-
-/**
- * The cross-origin frame an element is, if it is one: its session. Only the
- * frames another process renders: the page's own process routes input to
- * the rest.
- */
-async function frameSession(page: Page, dbg: Electron.Debugger, objectId: string, session: string | undefined): Promise<string | undefined> {
-  const { node } = (await dbg.sendCommand('DOM.describeNode', { objectId }, session)) as { node: { frameId?: string } };
-  return node.frameId ? page.frames.get(node.frameId) : undefined;
-}
-
-/**
- * What's under the viewer's pointer: the page, or the cross-origin frame
- * there (a card field from Stripe, a captcha, a sign-in with Google), with
- * the point in that frame's own viewport. An offscreen page's input never
- * reaches a frame another process renders (Electron 43: Input over the
- * page's session, and sendInputEvent alike, stop at the <iframe>), so a
- * frame's events go to its own session.
- */
-async function viewerTarget(page: Page, dbg: Electron.Debugger, x: number, y: number): Promise<ViewerTarget> {
-  const target: ViewerTarget = { session: undefined, dx: 0, dy: 0 };
-  if (page.frames.size === 0) return target;
-  const objectGroup = 'din-viewer';
-  for (let depth = 0; depth < FRAME_DEPTH; depth++) {
-    const session = target.session;
-    try {
-      const hit = (await dbg.sendCommand('Runtime.evaluate', {
-        expression: `document.elementFromPoint(${x - target.dx}, ${y - target.dy})`,
-        objectGroup,
-      }, session)) as { result: { objectId?: string } };
-      const objectId = hit.result.objectId;
-      if (!objectId) break;
-      const child = await frameSession(page, dbg, objectId, session);
-      if (!child) break;
-      // Where its content starts, in this frame's viewport: inside its border and padding.
-      const box = (await dbg.sendCommand('DOM.getBoxModel', { objectId }, session)) as { model: { content: number[] } };
-      target.session = child;
-      target.dx += box.model.content[0];
-      target.dy += box.model.content[1];
-    } catch {
-      break;
-    } finally {
-      void dbg.sendCommand('Runtime.releaseObjectGroup', { objectGroup }, session).catch(() => {});
-    }
-  }
-  return target;
-}
-
-/** Where the viewer's keys go: the cross-origin frame that has the focus, or the page. */
-async function focusedSession(page: Page, dbg: Electron.Debugger): Promise<string | undefined> {
-  let session: string | undefined;
-  if (page.frames.size === 0) return session;
-  const objectGroup = 'din-viewer';
-  for (let depth = 0; depth < FRAME_DEPTH; depth++) {
-    const here = session;
-    try {
-      const active = (await dbg.sendCommand('Runtime.evaluate', { expression: 'document.activeElement', objectGroup }, here)) as {
-        result: { objectId?: string };
-      };
-      if (!active.result.objectId) break;
-      const child = await frameSession(page, dbg, active.result.objectId, here);
-      if (!child) break;
-      session = child;
-    } catch {
-      break;
-    } finally {
-      void dbg.sendCommand('Runtime.releaseObjectGroup', { objectGroup }, here).catch(() => {});
-    }
-  }
-  return session;
-}
-
-/** The user's pointer and keys, from the window showing the page, one event at a time. */
-function input(id: unknown, raw: unknown): Promise<void> {
-  const page = pageOf(id);
-  const next = page.viewerQueue.then(() => deliver(page, raw));
-  page.viewerQueue = next.catch(() => {});
-  return next;
-}
-
-async function deliver(page: Page, raw: unknown): Promise<void> {
-  if (page.contents.isDestroyed()) return;
-  const e = (raw ?? {}) as Record<string, unknown>;
-  const dbg = await cdp(page);
-  const modifiers = typeof e.modifiers === 'number' ? e.modifiers & 15 : 0;
-  if ((e.type === 'mouse' && e.kind === 'mousePressed') || (e.type === 'key' && e.kind === 'keyDown')) page.viewerInputAt = Date.now();
-  if (e.type === 'mouse') {
-    const kind = e.kind;
-    if (kind !== 'mousePressed' && kind !== 'mouseReleased' && kind !== 'mouseMoved' && kind !== 'mouseWheel') return;
-    const x = Number(e.x);
-    const y = Number(e.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    const buttons = typeof e.buttons === 'number' ? e.buttons & 31 : 0;
-    // A drag stays with where it began (selecting text in a field), as a
-    // pointer captured by a frame does.
-    const target = page.grab && kind !== 'mouseWheel' ? page.grab : await viewerTarget(page, dbg, x, y);
-    if (kind === 'mousePressed') page.grab = target;
-    else if (buttons === 0 && kind !== 'mouseWheel') page.grab = null;
-    let button = typeof e.button === 'string' && VIEW_BUTTONS.has(e.button) ? e.button : 'none';
-    // A move with a button held is a drag only if it names the button: the
-    // protocol's moves with 'none' select nothing, even with buttons set.
-    if (kind === 'mouseMoved' && button === 'none') button = buttons & 1 ? 'left' : buttons & 4 ? 'middle' : buttons & 2 ? 'right' : 'none';
-    await dbg.sendCommand('Input.dispatchMouseEvent', {
-      type: kind,
-      x: x - target.dx,
-      y: y - target.dy,
-      modifiers,
-      button,
-      buttons,
-      clickCount: typeof e.clickCount === 'number' ? Math.min(Math.max(e.clickCount, 0), 3) : 0,
-      deltaX: kind === 'mouseWheel' ? Number(e.deltaX) || 0 : undefined,
-      deltaY: kind === 'mouseWheel' ? Number(e.deltaY) || 0 : undefined,
-    }, target.session);
-  } else if (e.type === 'key') {
-    const kind = e.kind;
-    if (kind !== 'keyDown' && kind !== 'keyUp') return;
-    const key = typeof e.key === 'string' ? e.key.slice(0, 32) : '';
-    const code = typeof e.code === 'string' ? e.code.slice(0, 32) : '';
-    const keyCode = typeof e.keyCode === 'number' ? e.keyCode : 0;
-    const textValue = typeof e.text === 'string' ? e.text.slice(0, 8) : undefined;
-    await dbg.sendCommand('Input.dispatchKeyEvent', {
-      type: kind === 'keyUp' ? 'keyUp' : textValue ? 'keyDown' : 'rawKeyDown',
-      key,
-      code,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-      modifiers,
-      text: kind === 'keyDown' ? textValue : undefined,
-      unmodifiedText: kind === 'keyDown' ? textValue : undefined,
-      autoRepeat: e.repeat === true,
-    }, await focusedSession(page, dbg));
-  } else if (e.type === 'text' && typeof e.text === 'string') {
-    await dbg.sendCommand('Input.insertText', { text: e.text.slice(0, 10_000) }, await focusedSession(page, dbg));
-  }
-  page.usedAt = Date.now();
+  if (how === 'stop' && page.statusTimer === null) page.statusTimer = setTimeout(changed, STOPPED_MS + 50);
 }
 
 // ---------------------------------------------------------------------------
 
-function sweepIdle(): void {
-  const now = Date.now();
-  for (const page of [...pages.values()]) {
-    if (page.viewers > 0 || page.handoff) continue;
-    if (now - page.usedAt > IDLE_MS) closePage(page);
-  }
-}
-
 export function registerAgentBrowserHandlers(options: {
   assertShellSender: (event: Electron.IpcMainInvokeEvent) => void;
   sendToShell: (channel: string, payload?: unknown) => void;
-  browserSession: () => Electron.Session;
-  torSession: () => Electron.Session;
-  pickFiles: (contents: Electron.WebContents, backendNodeId: number, origin: string, multiple: boolean) => void;
+  /** Whose session a browser tab is in; null for anything that isn't a browser tab. */
+  profileOf: (contents: Electron.WebContents) => Profile | null;
+  /** A press in a page, which lets it open a window (popups.mts). */
+  pressed: (contents: Electron.WebContents) => void;
 }): void {
   const { assertShellSender } = options;
   sendToShell = options.sendToShell;
-  pickFiles = options.pickFiles;
-  browserSession = options.browserSession;
-  torSession = options.torSession;
+  profileOf = options.profileOf;
+  pressed = options.pressed;
 
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(`agent-browser:${channel}`, async (event, ...args: unknown[]) => {
@@ -1681,34 +1302,21 @@ export function registerAgentBrowserHandlers(options: {
       }
     });
 
-  handle('list', () => [...pages.values()].map(info));
-  handle('open', (o) => open(o));
-  handle('navigate', (id, how, url) => navigate(id, how, url));
-  handle('snapshot', (id, o) => snapshot(id, o));
-  handle('text', (id, o) => pageText(id, o));
-  handle('screenshot', (id, file) => screenshot(id, file));
-  handle('click', (id, ref, o) => click(id, ref, o));
-  handle('type', (id, ref, value, o) => typeText(id, ref, value, o));
-  handle('select', (id, ref, choices) => selectOption(id, ref, choices));
-  handle('upload', (id, ref, files) => upload(id, ref, files));
-  handle('press', (id, combo) => press(id, combo));
-  handle('scroll', (id, o) => scroll(id, o));
-  handle('wait', (id, o) => waitFor(id, o));
+  handle('list', () => list());
+  handle('load', (id) => working(id, (page) => waitForLoad(page, 20_000).then(() => info(page))));
+  handle('navigate', (id, how, url) => working(id, (page) => navigate(page, how, url)));
+  handle('snapshot', (id, o) => working(id, (page) => snapshot(page, o)));
+  handle('text', (id, o) => working(id, (page) => pageText(page, o)));
+  handle('screenshot', (id, file) => working(id, (page) => screenshot(page, file)));
+  handle('click', (id, ref, o) => working(id, (page) => click(page, ref, o), true));
+  handle('type', (id, ref, value, o) => working(id, (page) => typeText(page, ref, value, o), true));
+  handle('select', (id, ref, choices) => working(id, (page) => selectOption(page, ref, choices), true));
+  handle('upload', (id, ref, files) => working(id, (page) => upload(page, ref, files), true));
+  handle('press', (id, combo) => working(id, (page) => press(page, combo), true));
+  handle('scroll', (id, o) => working(id, (page) => scroll(page, o), true));
+  handle('wait', (id, o) => working(id, (page) => waitFor(page, o)));
   handle('downloads', (id) => pageOf(id).downloads.map((d) => ({ ...d })));
-  handle('close', (id) => {
-    if (id === 'all') for (const page of [...pages.values()]) closePage(page);
-    else closePage(pageOf(id));
-  });
   handle('handOff', (id, reason, wait) => handOff(id, reason, wait));
-  handle('handBack', (id) => endHandoff(pageOf(id), 'handed-back'));
-  handle('profiles', () => listProfiles());
-  handle('removeProfile', (name) => removeProfile(name));
-  handle('view', (id, on) => view(id, on));
-  handle('resize', (id, w, h) => resize(id, w, h));
-  handle('input', (id, e) => input(id, e));
-
-  setInterval(sweepIdle, 60_000).unref();
-  app.on('before-quit', () => {
-    for (const page of [...pages.values()]) closePage(page);
-  });
+  handle('done', (id) => userEnded(id, 'done'));
+  handle('stop', (id) => userEnded(id, 'stop'));
 }

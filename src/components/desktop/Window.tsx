@@ -249,6 +249,13 @@ interface PlayedEffect {
  * several leaving at once in their order.
  */
 const DEPARTING_Z = 1_000_000;
+/**
+ * Where the Assistant's windows, out of sight, are painted: over every
+ * other window. The compositor drives a page's frames only while it draws
+ * it, so one covered by a window (or wholly transparent, or off the screen)
+ * runs at a frame a second, and what it's doing stalls.
+ */
+const ASSISTANT_Z = 2 * DEPARTING_Z;
 
 /**
  * The menu bar's height (its h-9). A window maximized on the monitor the bar
@@ -2028,7 +2035,13 @@ export const Window = memo(function Window({
   // visibilityState, that is what stops Chromium painting it and running its
   // requestAnimationFrame loops.
   // So is a window on a workspace its monitor isn't showing, or going to.
-  if (win.minimized || away || hiddenBehind) geometry.visibility = 'hidden';
+  // One of the Assistant's isn't: hidden, its pages would stop drawing and
+  // their timers slow to a crawl. It's drawn over everything instead, too
+  // faint to change a pixel by more than a step of 255 (any fainter and the
+  // compositor skips it, which slows it as hiding would), letting the pointer
+  // through (its classes below).
+  if (win.assistant) geometry.zIndex = ASSISTANT_Z;
+  else if (win.minimized || away || hiddenBehind) geometry.visibility = 'hidden';
   // Glass of the accent's color (accentLayer below) leaves the window clear.
   const frostedAccent = win.accent !== null && accentAlpha < 1 && !win.frameless;
   if (win.accent && !win.frameless && !frostedAccent) geometry.backgroundColor = win.accent;
@@ -2107,6 +2120,7 @@ export const Window = memo(function Window({
       aria-label={title}
       // Read as "Mail, window" rather than as a region of the page.
       aria-roledescription="window"
+      aria-hidden={win.assistant || undefined}
       data-window-id={win.id}
       data-tiled={win.tiled && !win.maximized ? '' : undefined}
       data-snap-monitor={snapped ? (win.monitor ?? undefined) : undefined}
@@ -2144,6 +2158,19 @@ export const Window = memo(function Window({
       // remembers the guest as the last-focused element. Iframes raise from
       // the window blur listener above.
       onFocus={(e) => {
+        // One of the Assistant's never has the keyboard: a page of its
+        // taking it (the Assistant's click, a page's own autofocus) gives it
+        // straight back, before what the user types next goes there.
+        if (win.assistant) {
+          const back = e.relatedTarget;
+          const taken = e.target;
+          setTimeout(() => {
+            if (document.activeElement !== taken) return;
+            if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+            else if (taken instanceof HTMLElement) taken.blur();
+          }, 0);
+          return;
+        }
         if (e.target instanceof HTMLElement) lastFocused.current = e.target;
         focus(win.id);
       }}
@@ -2178,6 +2205,10 @@ export const Window = memo(function Window({
         // Not clipped, so the resize handles can reach past the edges; the
         // title bar and the content round their own corners instead.
         'absolute flex flex-col',
+        // The Assistant's, out of sight: important, so no open animation's
+        // keyframes show it.
+        // Nor its glass: blurring all that's under it is work for nothing.
+        win.assistant && 'pointer-events-none! opacity-[0.002]! [&,&_*]:[backdrop-filter:none]!',
         // Open/close animations: a quick macOS-style pop in (fade + zoom
         // from 95%) on mount, and its reverse on close - swapping the
         // classes restarts the element's animation as the exit. CSS
@@ -2307,7 +2338,7 @@ export const Window = memo(function Window({
                         while an app's chunk loads on its first launch. */}
                     <WindowAppContext.Provider value={app.id}>
                       <WindowIdContext.Provider value={win.id}>
-                      <WindowVisibleContext.Provider value={!win.minimized && !away && !hiddenBehind}>
+                      <WindowVisibleContext.Provider value={!win.minimized && (!away || win.assistant === true) && !hiddenBehind}>
                         <Suspense
                           fallback={<div className="size-full animate-pulse bg-muted/40" />}
                         >

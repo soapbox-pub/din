@@ -104,6 +104,7 @@ export function TestApp({ children }: TestAppProps) {
     assistantEnabled: true,
     assistantDirectory: '',
     assistantColorfulReplies: true,
+    assistantBrowserTabs: true,
     assistantSpeakReplies: 'never',
     speechVoice: '',
   };

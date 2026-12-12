@@ -55,7 +55,6 @@ import { isoDate } from '@/shared/calendar';
 import { TrayItems } from '@/components/desktop/TrayMenu';
 import { moveAmongItems } from '@/lib/desktopFocus';
 import { AssistantMenuItem } from '@/components/desktop/AssistantIndicator';
-import { AssistantBrowserMenuItem } from '@/components/desktop/AssistantBrowserIndicator';
 import { ScreenShareMenuItem } from '@/components/desktop/ScreenShareHost';
 import { ScreenRecordingMenuItem } from '@/components/desktop/ScreenRecordingHost';
 import { StudioMenuItem } from '@/components/desktop/StudioMenuItem';
@@ -240,7 +239,6 @@ export function MenuBar() {
         <ScreenShareMenuItem />
         <WorkspacesMenuItem />
         <TrayItems />
-        <AssistantBrowserMenuItem />
         <AssistantMenuItem />
         <KeyboardMenuItem />
         <AirPlayMenuItem />

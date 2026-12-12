@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
 import { getCrxBridge } from '@/lib/crx';
 import { hasTabConsumer, publishTabCommand } from '@/lib/browserTabBus';
-import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { useWindowActions, useWindowStore } from '@/contexts/WindowManagerContext';
+import { findBrowserTab } from '@/lib/browserTabs';
+import { windowById } from '@/lib/windowStore';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { WEB_POPUP_APP_ID, popupWindowSize } from '@/lib/webPopup';
 import { useNostrLinks } from '@/hooks/useNostrLinks';
@@ -31,6 +33,7 @@ import { appLinkScheme } from '@/lib/schemeLinks';
  */
 export function BrowserExtensionHost() {
   const { open } = useWindowActions();
+  const store = useWindowStore();
   const { findAppForLink } = useInstalledApps();
   const { openNostrUri } = useNostrLinks();
   const { openSchemeUri } = useSchemeLinks();
@@ -42,14 +45,22 @@ export function BrowserExtensionHost() {
     return crx.onTabCommand((command) => {
       // A page asked for a pop-up window (a sign-in window, say): it gets
       // one, linked to its opener, wherever its URL would otherwise go.
+      // One from a page in the Assistant's window is the Assistant's too,
+      // out of sight like it.
       if (command.type === 'open' && command.popup) {
-        open(WEB_POPUP_APP_ID, {
-          url: command.url,
-          openerWcId: command.openerWcId,
-          private: command.popup.private,
-          tor: command.popup.tor === true,
-          ...popupWindowSize(command.popup),
-        });
+        const opener = command.openerWcId != null ? findBrowserTab(command.openerWcId) : null;
+        const assistant = !!opener && windowById(store.get().windows, opener.window.windowId)?.assistant === true;
+        open(
+          WEB_POPUP_APP_ID,
+          {
+            url: command.url,
+            openerWcId: command.openerWcId,
+            private: command.popup.private,
+            tor: command.popup.tor === true,
+            ...popupWindowSize(command.popup),
+          },
+          assistant ? { assistant: true } : undefined,
+        );
         return;
       }
       // A page opened a link in a new window (target=_blank / window.open).
@@ -92,7 +103,7 @@ export function BrowserExtensionHost() {
       }
       publishTabCommand(command);
     });
-  }, [open, findAppForLink, openNostrUri, openSchemeUri]);
+  }, [open, store, findAppForLink, openNostrUri, openSchemeUri]);
 
   return null;
 }

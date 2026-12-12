@@ -12,6 +12,8 @@ import {
 import { LoadErrorPage } from '@/components/desktop/apps/WebBrowser';
 import { PageDialog } from '@/components/desktop/apps/PageDialog';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { browserTabsChanged, registerBrowserWindow } from '@/lib/browserTabs';
+import { AssistantTabNotice } from '@/components/desktop/apps/AssistantTabNotice';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { consumeTabCommands, publishTabCommand } from '@/lib/browserTabBus';
 import { isOnionUrl } from '@/lib/tor';
@@ -98,6 +100,29 @@ export function WebPopup({ windowId, params }: AppComponentProps) {
     });
   }, [wcId, close]);
 
+  // Its one tab, for `din browser` (src/lib/browserTabs.ts).
+  const urlRef = useRef(url);
+  const titleRef = useRef(title);
+  useEffect(() => {
+    urlRef.current = url;
+    titleRef.current = title;
+    browserTabsChanged();
+  }, [url, title, wcId]);
+  useEffect(
+    () =>
+      registerBrowserWindow({
+        windowId,
+        private: isPrivate,
+        tabs: () => [{ tabId: 'popup', wcId: wcIdRef.current, url: urlRef.current, title: titleRef.current, active: true, pinned: false }],
+        openTab: () => {
+          throw new Error('A pop-up window has no tabs to open');
+        },
+        selectTab: () => {},
+        closeTab: () => close(),
+      }),
+    [windowId, isPrivate, close],
+  );
+
   const onWebContentsId = useCallback((id: number) => {
     wcIdRef.current = id;
     setWcId(id);
@@ -167,6 +192,7 @@ export function WebPopup({ windowId, params }: AppComponentProps) {
         )}
         {/* The page's alert(), confirm() or prompt(). */}
         <PageDialog wcId={wcId} onDone={() => viewRef.current?.focus()} />
+        <AssistantTabNotice wcId={wcId} />
       </div>
     </div>
   );

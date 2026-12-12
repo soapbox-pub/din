@@ -371,75 +371,97 @@ pointer and windows would hear no clicks: main holds a virtual pointer
 (`electron/virtual-pointer.mts`, a minimal Wayland client) while the screen
 runs. The sink is left out of Din's sound settings.
 
-## The Assistant's browser: `din web`
+## The Assistant in the Web Browser: `din browser`
 
-The Assistant's own browser (`electron/agent-browser.mts`): web pages it
-opens out of sight and works in, as a person would in a browser, while the
-user goes on with what they're doing.
+`din browser`'s tab commands (`src/lib/commands/browserTabs.ts`) use the Web
+Browser itself, as a person would: the user's open tabs, and pages the
+Assistant opens out of the user's sight, in the same browser with the same
+sign-ins, cookies, passwords, passkeys and extensions.
 
 ```sh
-din web open https://example.com --profile you   # prints its number
-din web snapshot                    # its accessibility tree; controls have [ref=N]
-din web type 214 "SFO"              # replacing what's in the field
-din web click 230
-din web click --text "Capability Requests"   # what has no ref; --at x,y for a point
-din web select 301 Economy
-din web upload ~/Documents/cv.pdf --ref 412   # a file field, or the button that opens one
-din web press Enter
-din web wait --text "Results"
-din web text                        # its text, to read it
-din web show                        # in a window, live
-din web hand-off --reason "Sign in with your code" --wait
+din browser tabs                        # the user's tabs, front window first, and the Assistant's
+din browser open https://example.com    # a tab of the Assistant's, out of sight; prints its id
+din browser snapshot                    # its accessibility tree; controls have [ref=N]
+din browser type 214 "SFO"              # replacing what's in the field
+din browser click 230
+din browser click --text "Capability Requests"   # what has no ref; --at x,y for a point
+din browser select 301 Economy
+din browser upload ~/Documents/cv.pdf --ref 412   # a file field, or the button that opens one
+din browser press Enter
+din browser wait --text "Results"
+din browser text                        # its text, to read it
+din browser show                        # in front of the user: the window becomes theirs
+din browser hand-off --reason "Sign in with your code" --wait
 ```
 
-Each page is a hidden window's contents rendered offscreen: no `<webview>`,
-no window, nothing in the Dock, nothing for the compositor. Main drives it
-over its own DevTools protocol connection: `snapshot` reads the
-accessibility tree, and an interactive element's ref is its DOM node's
-backend id, which lasts as long as the node. What a page made clickable
-without a control role (the outermost element under a pointer cursor, or
-with an onclick or a tabindex, that isn't a control and holds none) gets a
-ref too, shown as `clickable`, and `click --text` and `click --at x,y` reach
-what has none. Clicks, typing and keys are input events, as a person's are. A command acts on `--page`, else on the
-page the conversation that ran it (`ctx.session`) used last.
+A tab is named by its page's WebContents id, the id `din browser mute` and
+`pip` take too; a command without `--tab` acts on the tab the conversation
+that ran it (`ctx.session`) used last, else the one in front of the user.
+The desktop knows the windows and their tabs (`src/lib/browserTabs.ts`,
+where each WebBrowser and WebPopup registers); main reads and acts in a
+tab's page (`electron/agent-browser.mts`) over the DevTools protocol
+connection every browser tab already has for its file choosers (held as
+`assistant` in `guest-debugger.mts`): `snapshot` reads the accessibility
+tree, and an interactive element's ref is its DOM node's backend id, which
+lasts as long as the node. What a page made clickable without a control role
+(the outermost element under a pointer cursor, or with an onclick or a
+tabindex, that isn't a control and holds none) gets a ref too, shown as
+`clickable`, and `click --text` and `click --at x,y` reach what has none.
 
-A page is in a profile: `you` is the Web Browser's session (its sign-ins and
-cookies); `private`, the default, is an in-memory session of the
-conversation's own, shared by its private pages and cleared when the last
-closes (never the Web Browser's private windows' session); `tor` is the Web
-Browser's Tor session; any other name is a lasting `persist:din-agent-<name>`
-of the Assistant's own.
+The Assistant's own pages are in Web Browser windows of its own
+(`WindowState.assistant`, opened with `open(…, { assistant: true })`; one per
+conversation, `--private` for a private one), and a pop-up one of their pages
+opens is one too (`BrowserExtensionHost`). Such a window is `away` to the
+window manager (out of focus, the Dock, the window switcher, `din windows`
+and the saved session; its tabs stay out of the browser's saved session and
+are muted), but it isn't hidden: hidden, a page stops drawing and its timers
+slow to a crawl, and covered, transparent or off the screen the compositor
+drives it at a frame a second. So it's drawn over every window at
+`opacity: 0.002`, which changes a pixel by a step of 255 at most, letting the
+pointer through, its glass off. Screenshots are `capturePage`, the page's own
+surface. `show` (and a hand-off, or a click that would pay) gives the window
+to the user (`handToUser`): onto the workspace they're looking at, in front,
+fitted to the monitor, its tabs heard again; `hide` puts one the Assistant
+opened back. Windows of the Assistant's nobody used for half an hour close.
+
+Input never goes through the keyboard's focus, which in Din is one for the
+whole desktop: a page is a `<webview>`, and the protocol's key events and
+`insertText` go wherever the keyboard is, which may be a window the user is
+typing in. Keys are Electron's `sendInputEvent`, sent to the page itself;
+typing is the editing command typing is (`execCommand('insertText')` in the
+field's document), or characters one by one for a field that won't take it.
+Clicks are the protocol's mouse events, as a person's, and Chromium gives a
+clicked page the keyboard (and takes it back to the desktop when Tab goes
+past its last field), so around each action the desktop puts the focus back
+where the user had it before they can type (`keepingFocus`), unless they
+press something themselves meanwhile; a window of the Assistant's gives back
+any focus it gets (Window's `onFocus`). The Assistant's presses aren't told to
+the desktop as the user's (`isAssistantInput`: they'd raise their window and
+close menus), and count as presses for the pop-up blocker (`notePress`).
 
 What keeps it honest:
 
-- **It's never unseen.** The menu bar lists the pages open with their site
-  and profile (`AssistantBrowserIndicator`), and `din web show` or a click
-  there opens one in a window (`AssistantBrowserWindow`): the page itself,
-  drawn from its offscreen frames, with the user's pointer and keys sent to
-  it. Nothing is copied into another session to show it, so a private or Tor
-  page stays one.
+- **It's never secret.** A tab the Assistant is working in says so over the
+  page (`AssistantTabNotice`), with Stop, which keeps it out of the tab for
+  five minutes, and a sparkle for an icon on its tab.
+- **The user's tabs are theirs to lend.** Settings → Assistant → Use your
+  browser tabs (`assistant.browser-tabs`, on by default): off, the Assistant
+  has only the windows it opened.
 - **Paying is the user's.** A click or Enter on what would pay (its words
   say so, or it commits a page with card fields or a payment provider's
-  frame), or typing into a card field, isn't done: the page is handed to the
-  user on screen and the command fails, saying so. There is no flag around it.
-- **Hand-offs.** `din web hand-off` shows a page with a band saying why;
-  Hand Back there ends it, and `--wait` waits for that (up to 15 minutes).
-- **A page can't reach past itself.** The Nostr, notification, push and
-  location bridges answer only `<webview>` tabs; main refuses the pages'
-  permission requests (`isAgentBrowserContents`), links to other schemes go
-  nowhere, print is intercepted, and JavaScript dialogs don't open
-  (`disableDialogs`: alert does nothing, confirm says no).
-- **Files go only where they're sent.** File choosers are intercepted
-  (`Page.setInterceptFileChooserDialog`): a page gets files only from
-  `din web upload <file>… [--ref N]` (`DOM.setFileInputFiles` on the file
-  field `--ref` is, labels or holds; or the field a click on it asks for, a
-  site's own Upload button; or, with no ref, the one the page asked for last,
-  which `pageLine` points out), or from Din's file picker when the user asked
-  for it themselves: their click or key in the window showing the page in
-  the last 2 s, or anything while it's handed to them (`onFileChooser`,
-  main's `requestFilePick`).
+  frame), or typing into a card field, isn't done: the tab is put in front
+  of the user and the command fails, saying so. There is no flag around it.
+- **Hand-offs.** `din browser hand-off` puts a tab in front of the user with
+  why, over the page; Done there ends it, and `--wait` waits for that (up to
+  15 minutes).
+- **Files go only where they're sent.** A page's request for files right
+  after the Assistant's own click or key (or while `upload` waits on one) is
+  answered by `din browser upload <file>… [--ref N]` (`DOM.setFileInputFiles`
+  on the file field `--ref` is, labels or holds; or the field a click on it
+  asks for, a site's own Upload button; or, with no ref, the one the page
+  asked for last), and never opens a picker (`claimFileChooser`, before
+  main's `requestFilePick`); the user's own requests open Din's file picker
+  as ever.
 - **Pages are content.** `snapshot` and `text` mark the page's content as the
-  website's, to inform and never instruct; the `web` skill
-  (`os/opencode/skills/web`) says the same.
-- Pages close after half an hour unused unless shown or handed off; at most
-  12 are open at once.
+  website's, to inform and never instruct; the `browser` skill
+  (`os/opencode/skills/browser`) says the same.
