@@ -28,9 +28,14 @@ export function getCommandBridge(): CommandBridge | undefined {
   return window.dinos?.commands;
 }
 
+/**
+ * `caller` is who ran it, as main found it from the kernel ('Assistant',
+ * 'Terminal', a program's name), and `session` the Assistant conversation,
+ * there only when the Assistant's server ran it.
+ */
 export type CommandRequest =
-  | { id: string; argv: string[]; cwd: string; session?: string }
-  | { id: string; path: string[]; input: Record<string, unknown>; cwd: string };
+  | { id: string; argv: string[]; cwd: string; caller: string; session?: string }
+  | { id: string; path: string[]; input: Record<string, unknown>; cwd: string; caller: string };
 
 /** A request from main, checked. */
 export function parseCommandRequest(raw: unknown): CommandRequest | null {
@@ -38,10 +43,11 @@ export function parseCommandRequest(raw: unknown): CommandRequest | null {
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string') return null;
   const cwd = typeof r.cwd === 'string' ? r.cwd : '';
+  const caller = typeof r.caller === 'string' && r.caller ? r.caller.slice(0, 64) : 'A program';
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
-  if (strings(r.argv)) return { id: r.id, argv: r.argv, cwd, ...(typeof r.session === 'string' ? { session: r.session } : {}) };
+  if (strings(r.argv)) return { id: r.id, argv: r.argv, cwd, caller, ...(typeof r.session === 'string' ? { session: r.session } : {}) };
   if (strings(r.path) && typeof r.input === 'object' && r.input !== null && !Array.isArray(r.input)) {
-    return { id: r.id, path: r.path, input: r.input as Record<string, unknown>, cwd };
+    return { id: r.id, path: r.path, input: r.input as Record<string, unknown>, cwd, caller };
   }
   return null;
 }

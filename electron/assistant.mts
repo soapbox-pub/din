@@ -38,6 +38,7 @@ import path from 'node:path';
 import { ipcMain } from 'electron';
 import { sessionBusAddress } from './native-display.mts';
 import { revokeSudoGrant } from './askpass.mts';
+import { registerAssistantServer } from './assistant-process.mts';
 import { revokeSignerSession } from './nostrd-approval.mts';
 import { assistantGit } from './assistant-git.mts';
 import { changeSkills, skillProject, skillSettings } from './assistant-skills.mts';
@@ -108,6 +109,9 @@ let status: AssistantStatus = {
 let emitStatus: (status: AssistantStatus) => void = () => {};
 let emitEvent: (event: unknown) => void = () => {};
 let service: Service | null = null;
+// Which processes are the Assistant's: the ones under the server Din talks
+// to, or would (assistant-process.mts).
+registerAssistantServer(() => (service ?? readService())?.url ?? null);
 let starting: Promise<Service> | null = null;
 let installing: Promise<void> | null = null;
 /** Installing on its own is tried once; after a failure, Settings' button. */

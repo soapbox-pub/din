@@ -93,7 +93,7 @@ export function CommandHost() {
         })),
         openUrl: (url) => live.current.openUrl(url),
         confirm: (question) => new Promise<boolean>((resolve) => {
-          const id = addCommandQuestion({ ...question, command: commandName(request), fromAssistant: 'session' in request && !!request.session }, resolve);
+          const id = addCommandQuestion({ ...question, command: commandName(request), caller: request.caller }, resolve);
           if (!live.current.actions.open(COMMAND_CONFIRM_APP_ID, { request: id })) answerCommandQuestion(id, false);
         }),
         progress: (update) => void bridge.progress(request.id, update),

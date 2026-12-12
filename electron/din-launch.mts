@@ -31,6 +31,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { app, ipcMain, net as electronNet } from 'electron';
 import { appIdOf, appsSession, isBuiltInApp, isFileAppId, DIN_SCHEME } from './din-apps.mts';
+import { requesterFrom } from './askpass.mts';
+import { assistantServerOf, parentOf, peerOf } from './assistant-process.mts';
 
 /** Where an app's files come from. */
 export type Source = { kind: 'dir'; root: string } | { kind: 'url'; origin: string };
@@ -552,8 +554,13 @@ export interface CommandRequest {
   input?: Record<string, unknown>;
   /** Where it was run, for relative paths. */
   cwd: string;
-  /** The Assistant conversation that ran it ($OPENCODE_SESSION_ID), its word. */
+  /**
+   * The Assistant conversation that ran it ($OPENCODE_SESSION_ID), its word,
+   * kept only when the command runs under the Assistant's server.
+   */
   session?: string;
+  /** Who ran it, as the kernel and /proc have it: the Assistant, Terminal, a program's name. */
+  caller: string;
 }
 
 const MAX_ARGV = 1024;
@@ -566,7 +573,7 @@ const commands = new Map<string, { socket: net.Socket; request: CommandRequest; 
  * one line. It may take its time (a confirmation on screen, a build), so the
  * desktop says when it has the command and only that is timed.
  */
-function runCommand(socket: net.Socket, raw: Record<string, unknown>): void {
+async function runCommand(socket: net.Socket, raw: Record<string, unknown>): Promise<void> {
   const opts = options;
   if (!opts) return;
   const fail = (message: string, usage = false): void => {
@@ -574,8 +581,19 @@ function runCommand(socket: net.Socket, raw: Record<string, unknown>): void {
   };
   const strings = (value: unknown): value is string[] =>
     Array.isArray(value) && value.length <= MAX_ARGV && value.every((v) => typeof v === 'string');
-  const request: CommandRequest = { id: randomUUID(), cwd: typeof raw.cwd === 'string' ? raw.cwd : '' };
-  if (typeof raw.session === 'string') request.session = raw.session;
+  // Who's asking is the kernel's word, not the request's: anything of the
+  // user's can connect, and name any conversation, to be shown as the
+  // Assistant on a confirmation (assistant-process.mts).
+  const peer = await peerOf(socket);
+  if (socket.destroyed) return;
+  const assistant = peer ? assistantServerOf(peer.pid) : null;
+  const request: CommandRequest = {
+    id: randomUUID(),
+    cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
+    // The client is `din` itself: what ran it is above.
+    caller: assistant ? 'Assistant' : peer ? requesterFrom(parentOf(peer.pid)) : 'A program',
+  };
+  if (assistant && typeof raw.session === 'string') request.session = raw.session;
   if (strings(raw.command)) request.argv = raw.command;
   else if (strings(raw.path) && typeof raw.input === 'object' && raw.input !== null && !Array.isArray(raw.input)) {
     request.path = raw.path;
@@ -677,7 +695,7 @@ function accept(socket: net.Socket): void {
     }
     const fields = request as { widget?: unknown; command?: unknown; path?: unknown };
     if (fields.widget !== undefined) offerWidget(socket, fields.widget);
-    else if (fields.command !== undefined || fields.path !== undefined) runCommand(socket, request as Record<string, unknown>);
+    else if (fields.command !== undefined || fields.path !== undefined) void runCommand(socket, request as Record<string, unknown>);
     else void start(socket, request as LaunchArgs);
   });
 }

@@ -38,7 +38,8 @@
 //   asked, and the prompt says whose login it is.
 // - What the user allowed "until it quits" (a process, by pid and start
 //   time), "for this conversation" (an Assistant conversation, while its
-//   OpenCode server runs, as sudo's grants are), or "always" (a program and
+//   OpenCode server runs, as sudo's grants are: the server Din talks to,
+//   assistant-process.mts, never a process by its name), or "always" (a program and
 //   what it may do, as sites' grants are kept: signing per kind, encrypting
 //   and decrypting per method, or all of that at once, ANY: "Always allow
 //   ngit").
@@ -66,6 +67,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ipcMain } from 'electron';
+import { assistantServerOf } from './assistant-process.mts';
 import { servicesHostPid } from './services.mts';
 
 type Reply = { result: unknown } | { error: { code: number; message: string } };
@@ -333,8 +335,8 @@ function programKey(pid: number, exe: string, argv: string[]): { key: string | n
  * What started it, in words: the Assistant or the Terminal anywhere above
  * it, or else the first program above that isn't a shell.
  */
-function viaOf(above: { name: string; argv: string[] }[]): string | null {
-  if (above.some((p) => p.name === 'opencode' || path.basename(p.argv[0] ?? '') === 'opencode')) return 'Assistant';
+function viaOf(above: { name: string; argv: string[] }[], assistant: boolean): string | null {
+  if (assistant) return 'Assistant';
   if (above.some((p) => p.argv.some((arg) => path.basename(arg) === 'pty-host.py'))) return 'Terminal';
   const first = above.find((p) => !SHELLS.has(p.name) && p.name !== 'systemd' && p.name !== 'electron');
   return first ? first.name : null;
@@ -353,9 +355,11 @@ function identify(request: NostrdApprovalRequest): Client | null {
   const argv = argvOf(pid);
   const { key, label, shown } = programKey(pid, exe, argv);
   const above = ancestors(pid);
-  const server = above.find((p) => p.name === 'opencode' || path.basename(p.argv[0] ?? '') === 'opencode');
+  // The server Din's Assistant talks to, not anything called opencode, which
+  // could name a conversation and use its grants (assistant-process.mts).
+  const server = assistantServerOf(pid);
   const session = environ(pid, 'OPENCODE_SESSION_ID');
-  const via = viaOf(above);
+  const via = viaOf(above, server !== null);
   // Still the one that connected, now that everything's read.
   if (startOf(pid) !== String(start)) return null;
   return {

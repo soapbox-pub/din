@@ -52,11 +52,14 @@ export function CommandConfirmWindow({ windowId, params }: AppComponentProps) {
     answer(false);
   };
 
-  const Icon = question?.fromAssistant ? Bot : SquareTerminal;
+  // Who ran the command, as the kernel has it (main's caller), so a program
+  // can't pass for the Assistant.
+  const fromAssistant = question?.caller === 'Assistant';
+  const Icon = fromAssistant ? Bot : SquareTerminal;
 
   return (
     <PanelWindow
-      title={question?.fromAssistant ? 'The Assistant asks' : 'A command asks'}
+      title={!question ? 'A command asks' : fromAssistant ? 'The Assistant asks' : `${question.caller} asks`}
       region={WindowDragRegion}
       controls={<WindowControls />}
       bare

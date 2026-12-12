@@ -36,8 +36,11 @@
 // stopped), or ten minutes without an answer send nothing back, and sudo
 // fails as though nothing was typed.
 //
-// The session id is the asker's word, so a program could put its request in
-// a conversation; it gets no more than it would from the dialog.
+// The session id is the asker's word, so it's only taken from a sudo that
+// runs under the Assistant's server, the process listening where Din reaches
+// it (assistant-process.mts), never one called opencode: anything of the
+// user's can take that name. A command of one conversation can still name
+// another; OpenCode doesn't say which process is whose.
 //
 // "Allow for this conversation" with the password has din-password
 // (DIN_PASSWORD, as root) grant the conversation: its next sudos pass sudo's
@@ -53,6 +56,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
+import { assistantServerOf, peerOf } from './assistant-process.mts';
 
 /** What the desktop shows (src/lib/askpass.ts). */
 export interface AskpassRequest {
@@ -95,6 +99,8 @@ interface Pending {
   request: AskpassRequest;
   /** The conversation it's asked in, or null for the dialog. */
   sessionID: string | null;
+  /** The Assistant's server it runs under, "pid start", which a conversation's grant is tied to. */
+  server: string | null;
 }
 
 interface Options {
@@ -116,13 +122,6 @@ const PASSWORD_HELPER = process.env.DIN_PASSWORD;
  * DIN_ASKPASS_SCRIPT) and the source tree's (electron/system-packages.mts).
  */
 const ASKPASS_SCRIPTS = [process.env.DIN_ASKPASS_SCRIPT, path.join(import.meta.dirname, '../os/din-askpass.py')];
-/** Reads SO_PEERCRED off the socket handed to it as fd 3: "pid uid gid". */
-const PEERCRED = [
-  'import socket, struct',
-  's = socket.socket(fileno=3)',
-  'print(*struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)))',
-  's.detach()',
-].join('\n');
 const UPDATER = process.env.DIN_UPDATER;
 /** USB Flasher's helper, as Din runs it with `sudo -A` off DinOS (usb-flasher.mts). */
 const FLASHER = path.join(import.meta.dirname, 'din-flash.sh');
@@ -171,23 +170,6 @@ function uidsOf(pid: number): [number, number] | null {
   } catch {
     return null;
   }
-}
-
-/** The process at the socket's other end, as the kernel has it (SO_PEERCRED). */
-function peerOf(socket: net.Socket): Promise<{ pid: number; uid: number } | null> {
-  return new Promise((resolve) => {
-    let out = '';
-    const child = spawn('python3', ['-I', '-c', PEERCRED], { stdio: ['ignore', 'pipe', 'ignore', socket] });
-    const timer = setTimeout(() => child.kill(), CHECK_TIMEOUT_MS);
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => (out += chunk));
-    child.on('error', () => resolve(null));
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const [pid, uid] = out.trim().split(' ').map(Number);
-      resolve(code === 0 && Number.isInteger(pid) && pid > 1 && Number.isInteger(uid) ? { pid, uid } : null);
-    });
-  });
 }
 
 /** A real sudo of the user's: setuid root, so the user's processes can't pass for it. */
@@ -283,11 +265,12 @@ function requesterOf(sudo: number): string {
  * (electron/polkit-agent.mts) is the program itself.
  */
 export function requesterFrom(start: number): string {
+  // The server Din talks to, not anything called opencode (assistant-process.mts).
+  if (assistantServerOf(start)) return 'Assistant';
   let named = '';
   for (let pid = start, steps = 0; pid > 1 && steps < 32; pid = parentOf(pid), steps++) {
     const name = nameOf(pid);
     const args = argv(pid);
-    if (name === 'opencode' || path.basename(args[0] ?? '') === 'opencode') return 'Assistant';
     if (!named && args.some((arg) => path.basename(arg) === 'pty-host.py')) named = 'Terminal';
     if (!named && name && !SHELLS.has(name)) named = fullName(name, args);
   }
@@ -382,8 +365,12 @@ async function ask(socket: net.Socket, pid: unknown, session: unknown, approve: 
     action: described?.action ?? null,
     detail: described?.detail ?? null,
   };
-  const sessionID = typeof session === 'string' && SESSION_ID.test(session) ? session : null;
-  pending.set(requestId, { socket, pid: sudo, request, sessionID, timer: setTimeout(() => settle(requestId), TIMEOUT_MS) });
+  // A conversation's only for a sudo the Assistant's server runs: anything
+  // else could name one to be asked inside it, and use its grant.
+  const assistant = direct ? null : assistantServerOf(sudo);
+  const sessionID = assistant && typeof session === 'string' && SESSION_ID.test(session) ? session : null;
+  const server = assistant ? `${assistant.pid} ${assistant.start}` : null;
+  pending.set(requestId, { socket, pid: sudo, request, sessionID, server, timer: setTimeout(() => settle(requestId), TIMEOUT_MS) });
   socket.on('close', () => settle(requestId));
   if (sessionID) passwordsChanged();
   else options.sendToShell('askpass:request', request);
@@ -441,7 +428,7 @@ async function answer(entry: Pending | undefined, password: unknown, remember = 
     return { ok: false };
   }
   if (!(await check(password))) return { ok: false };
-  if (remember && entry.sessionID) await passwordHelper('grant', `${password}\n${entry.pid}\n`);
+  if (remember && entry.sessionID && entry.server) await passwordHelper('grant', `${password}\n${entry.pid}\n${entry.server}\n`);
   // It may have gone while the password was tried.
   if (pending.get(requestId) === entry) settle(requestId, { password });
   return { ok: true };
@@ -460,7 +447,11 @@ function approve(entry: Pending | undefined, decision: unknown): void {
       if (denied.get(entry.pid) === start) denied.delete(entry.pid);
     }, DENIED_MS).unref();
   }
-  settle(entry.request.requestId, { answer: ANSWERS[decision] });
+  // A conversation's grant is tied to the server Din found above the sudo,
+  // which din-password checks is still there.
+  settle(entry.request.requestId, decision === 'conversation' && entry.server
+    ? { answer: ANSWERS[decision], server: entry.server }
+    : { answer: ANSWERS[decision === 'conversation' ? 'once' : decision] });
 }
 
 function accept(socket: net.Socket): void {

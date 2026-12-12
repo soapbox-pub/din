@@ -19,9 +19,11 @@ so Din can run it through sudo without a password.
                            take the password on stdin (`approve` doesn't from
                            `skip`), so nothing `din` runs can loosen it
     din-password sudo grant
-                           the password and a sudo's pid on stdin: sudo stops
-                           asking in the Assistant conversation that sudo runs
-                           in, for as long as its OpenCode server runs
+                           the password, a sudo's pid and the Assistant's
+                           OpenCode server ("pid start", as Din found it) on
+                           stdin: sudo stops asking in the Assistant
+                           conversation that sudo runs in, for as long as
+                           that server runs
     din-password sudo revoke
                            a conversation's id on stdin, or nothing for all
     din-password sudo check
@@ -41,7 +43,10 @@ A conversation's grant is a file in /run/din/sudo-grants, root's alone,
 naming the OpenCode server whose commands it covers by pid and start time
 (so a reused pid doesn't match). A sudo is let through when its
 OPENCODE_SESSION_ID has a grant and that server is one of its ancestors:
-commands from the Terminal, other programs or other servers still ask.
+commands from the Terminal, other programs or other servers still ask. The
+server is the one Din names, the process listening where it reaches the
+Assistant, and only if it's above the sudo: never a process found by its
+name, which anything of the user's can take.
 
 Unless /var/lib/din/sudo-password says to ask for the password instead, a
 sudo that isn't granted asks Din to approve it before the password, over
@@ -379,8 +384,8 @@ def ancestors(pid):
 
 def sudo_grant():
     lines = sys.stdin.read().split("\n")
-    if len(lines) < 2 or not lines[1].isdigit():
-        fail("The password and sudo's pid are needed.")
+    if len(lines) < 3 or not lines[1].isdigit():
+        fail("The password, sudo's pid and the Assistant's server are needed.")
     password, sudo = lines[0], int(lines[1])
     hashed = password_hash()
     if not hashed or not password_matches(password, hashed):
@@ -389,7 +394,7 @@ def sudo_grant():
         if proc(sudo, "comm").decode().strip() != "sudo":
             fail("That isn't sudo.")
         session = session_of(sudo)
-        server = opencode_server(sudo)
+        server = server_above(sudo, lines[2])
     except OSError:
         fail("That sudo is gone.")
     if not session or not server:
@@ -397,9 +402,18 @@ def sudo_grant():
     write_grant(session, server)
 
 
-def opencode_server(sudo):
-    """The OpenCode server above sudo: its pid and start time, or None."""
-    return next(((pid, started) for pid, started, name in ancestors(sudo) if name == "opencode"), None)
+def server_above(sudo, named):
+    """
+    The Assistant's OpenCode server, as Din names it ("pid start": the process
+    listening where Din reaches it, electron/assistant-process.mts), if it's
+    above sudo; else None. Never a process found by its name, which anything
+    of the user's can take.
+    """
+    fields = (named or "").split()
+    if len(fields) != 2 or not fields[0].isdigit() or not fields[1].isdigit():
+        return None
+    pid, started = fields
+    return next(((p, s) for p, s, _ in ancestors(sudo) if str(p) == pid and s == started), None)
 
 
 def write_grant(session, server):
@@ -446,11 +460,14 @@ def din_shell():
 
 
 def ask_din(sudo, session):
-    """Din's answer to approving sudo: allow, allow-session, deny, or None for none."""
+    """
+    Din's answer to approving sudo (allow, allow-session, deny, or None for
+    none), and the Assistant's server a conversation's grant is tied to.
+    """
     compositor = din_shell()
     # Din tries passwords with a sudo of its own.
     if compositor <= 1 or stat(stat(sudo)[0])[0] == compositor:
-        return None
+        return None, None
     uid = pwd.getpwnam(USER).pw_uid
     tty = has_terminal(sudo)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -460,7 +477,7 @@ def ask_din(sudo, session):
             "3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         )
         if peer_uid != uid or stat(peer)[0] != compositor:
-            return None
+            return None, None
         request = {"approve": True, "pid": sudo, "session": session, "tty": tty}
         sock.sendall((json.dumps(request) + "\n").encode())
         if tty:
@@ -471,19 +488,20 @@ def ask_din(sudo, session):
         while b"\n" not in reply:
             # sudo was stopped: nobody's waiting for the answer.
             if time.monotonic() > deadline or os.getppid() != sudo:
-                return None
+                return None, None
             try:
                 chunk = sock.recv(4096)
             except socket.timeout:
                 continue
             if not chunk or len(reply) > 4096:
-                return None
+                return None, None
             reply += chunk
-    answer = json.loads(reply.split(b"\n", 1)[0])
-    answer = answer.get("answer") if isinstance(answer, dict) else None
+    reply = json.loads(reply.split(b"\n", 1)[0])
+    answer = reply.get("answer") if isinstance(reply, dict) else None
+    server = reply.get("server") if isinstance(reply, dict) else None
     if answer == "deny" and tty:
         print("Denied in Din.", flush=True)
-    return answer
+    return answer, (server if isinstance(server, str) else None)
 
 
 def sudo_check():
@@ -498,9 +516,9 @@ def sudo_check():
             return
         if sudo_status() != "approve":
             sys.exit(1)
-        answer = ask_din(sudo, session)
+        answer, named = ask_din(sudo, session)
         if answer == "allow-session" and session:
-            server = opencode_server(sudo)
+            server = server_above(sudo, named)
             if server:
                 write_grant(session, server)
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):

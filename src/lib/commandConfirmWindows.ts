@@ -17,8 +17,12 @@ export interface CommandQuestion {
   destructive?: boolean;
   /** What asked: the command, as typed (`din mail unsubscribe`). */
   command: string;
-  /** Asked from an Assistant conversation. */
-  fromAssistant: boolean;
+  /**
+   * Who ran the command, as main found it from the kernel, never the
+   * command's own word: 'Assistant', 'Terminal', 'Din', a program's name,
+   * or 'A program'.
+   */
+  caller: string;
 }
 
 interface Waiting extends CommandQuestion {

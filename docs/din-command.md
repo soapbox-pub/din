@@ -121,7 +121,13 @@ structured arguments for tools all come.
 `electron/din-cli.mts` is the client: it sends the command line and the
 shell's working folder to `electron/din-launch.mts` over Din's socket
 (`$DIN_SOCKET`, else `$XDG_RUNTIME_DIR/din.sock`; on Windows, untested, the
-named pipe `\\.\pipe\din-<user>`), and prints the answer. Main hands it to
+named pipe `\\.\pipe\din-<user>`), and prints the answer. Main asks the
+kernel who connected (`SO_PEERCRED`) and says who ran it with the command
+(`caller`: the Assistant, the Terminal, or the program above `din`), which
+a confirmation names; the conversation the client names
+(`$OPENCODE_SESSION_ID`) is kept only when the Assistant's OpenCode server
+runs it (`electron/assistant-process.mts`), so no other program can ask as
+the Assistant. Main hands it to
 the desktop (`dinos.commands`, `dinos-command:run`), where `CommandHost`
 runs it with the desktop as it is now and answers. One sent before
 `CommandHost` listens (it mounts after Din's first frame, and again after a
