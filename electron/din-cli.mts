@@ -269,6 +269,10 @@ async function screenRun(argv: string[]): Promise<number> {
   const program = answer?.argv;
   if (!Array.isArray(program) || program.length === 0 || !program.every((a) => typeof a === 'string')) return fail('Din didn’t say what to run');
   const env: NodeJS.ProcessEnv = { ...process.env };
+  // This process's own, from the wrapper that runs it (os/configuration.nix),
+  // not the caller's: left on, it made any Electron app put on a screen (an
+  // `npm run dev` Din, an AppImage) start as plain Node.
+  delete env.ELECTRON_RUN_AS_NODE;
   if (Array.isArray(answer?.unset)) for (const name of answer.unset) if (typeof name === 'string') delete env[name];
   if (answer?.env && typeof answer.env === 'object') {
     for (const [name, value] of Object.entries(answer.env)) if (typeof value === 'string') env[name] = value;
