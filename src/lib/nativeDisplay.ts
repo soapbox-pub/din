@@ -163,12 +163,15 @@ declare global {
 
 /**
  * What a Din window adds around its content: the 1px border on each side,
- * and the 36px title bar (src/components/desktop/Window.tsx) - nothing, if
- * the app draws its own. A native window of W x H content needs a Din
- * window this much larger.
+ * and the 48px title bar (src/components/desktop/Window.tsx, min-h-12) -
+ * nothing, if the app draws its own. A native window of W x H content needs
+ * a Din window this much larger. It must match the frame exactly: an app
+ * that sizes itself to what it's given (keeping its aspect ratio, as the
+ * Android emulator does) is otherwise handed a smaller box each time its
+ * window follows it, and shrinks until it hits the minimum size.
  */
 export function windowChrome(surface: { csd: boolean }): { width: number; height: number } {
-  return surface.csd ? { width: 0, height: 0 } : { width: 2, height: 38 };
+  return surface.csd ? { width: 0, height: 0 } : { width: 2, height: 50 };
 }
 
 const RESIZE_EDGES = new Set<string>(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
