@@ -109,6 +109,9 @@ export function UpdateNotifier() {
         { id: 'restart', label: din ? 'Restart Din' : 'Restart now' },
         { id: 'details', label: 'Details' },
       ],
+      // din update restart and din power restart ask first: this button is
+      // the user's own click, never a way around them.
+      onScreenOnly: true,
       onAction: (id) => {
         if (id !== 'restart') return open('settings', { section: 'about' });
         const bridge = getUpdaterBridge();

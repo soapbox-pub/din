@@ -222,6 +222,9 @@ function useAssistantNotifications() {
           { id: 'reject', label: 'Deny' },
         ],
         replaceKey: assistantNotificationKey(request.sessionID, `permission:${request.id}`),
+        // The user's answer, as the password's is: din notifications activate
+        // would let any program approve what the assistant asked for.
+        onScreenOnly: true,
         onActivate: (action) => {
           if (action === 'once' || action === 'reject') latest.current.reply({ request, decision: action });
           else latest.current.show(request.sessionID);

@@ -17,11 +17,13 @@ export interface Toast {
   onAction?: (action: string) => void;
   /** Toasts with the same key replace each other. */
   replaceKey?: string;
+  /** Only the user, on screen, can act on it, not the din command (restarting). */
+  onScreenOnly?: boolean;
 }
 
 const DIN: NotificationSource = { name: 'Din' };
 
-function show({ title, description, variant, actions, onAction, replaceKey }: Toast, source: NotificationSource): string {
+function show({ title, description, variant, actions, onAction, replaceKey, onScreenOnly }: Toast, source: NotificationSource): string {
   return notify({
     source,
     title,
@@ -30,6 +32,7 @@ function show({ title, description, variant, actions, onAction, replaceKey }: To
     history: variant === 'destructive' || !!actions?.length,
     onActivate: onAction,
     replaceKey,
+    onScreenOnly,
   });
 }
 
