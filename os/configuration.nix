@@ -592,6 +592,24 @@ let
     ln -s ${pkgs.libmtp.out}/lib/udev/hwdb.d/69-libmtp.hwdb $out/lib/udev/hwdb.d/
   '';
 
+  # Game controllers' udev rules without their /dev/uinput lines, which
+  # give it to the logged-in user (the game controllers' section, below,
+  # says why it's root's alone). Each is a static node tagged `uaccess`,
+  # which udev records as it reads its rules and logind makes an ACL of
+  # whatever a later rule says, so the lines go rather than being undone.
+  withoutUinput = name: rules: pkgs.runCommand "${name}-without-uinput" { } ''
+    mkdir -p $out/lib/udev/rules.d
+    for f in ${rules}/lib/udev/rules.d/*.rules; do
+      grep -v 'KERNEL=="uinput"' "$f" >$out/lib/udev/rules.d/$(basename "$f") || true
+    done
+    if cat $out/lib/udev/rules.d/*.rules | grep -v '^[[:space:]]*#' | grep uinput; then
+      echo "uinput is still in these rules" >&2
+      exit 1
+    fi
+  '';
+  steamDeviceRules = withoutUinput "steam-devices-udev-rules" pkgs.steam-devices-udev-rules;
+  gameDeviceRules = withoutUinput "game-devices-udev-rules" pkgs.game-devices-udev-rules;
+
   # Launcher: Electron running the Din host on Wayland (din-shell provides
   # the compositor), GPU-accelerated. `extraFlags` exists so the QEMU demo
   # variant below can swap in software rendering.
@@ -1549,7 +1567,8 @@ in
     pkgs.libfprint
     pkgs.brightnessctl
     # Game controllers' raw HID nodes (below).
-    pkgs.game-devices-udev-rules
+    gameDeviceRules
+    steamDeviceRules
     libmtpUdevRules
     (pkgs.writeTextDir "lib/udev/rules.d/70-usb-optical-drives.rules" ''
       SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:080250:*", TAG+="uaccess"
@@ -1564,12 +1583,44 @@ in
   # Xbox, PlayStation and Switch pads by USB and Bluetooth, and these
   # rules give the logged-in user what they need beyond evdev, which
   # systemd's uaccess already gives them for joysticks: the raw HID nodes of Valve's controllers,
-  # Switch Pro and Joy-Cons, 8BitDo's and others (game-devices-udev-rules,
-  # and steam-hardware's, which brings Steam Input's uinput too), so SDL
-  # sees their gyros, rumble and LEDs (game-devices-udev-rules is in
-  # services.udev.packages, above).
-  hardware.steam-hardware.enable = true;
-  hardware.uinput.enable = true;
+  # Switch Pro and Joy-Cons, 8BitDo's and others (game-devices-udev-rules
+  # and steam-devices-udev-rules, in services.udev.packages above), so SDL
+  # sees their gyros, rumble and LEDs.
+  #
+  # Not /dev/uinput, which both sets of rules also give the logged-in user,
+  # for Steam Input's virtual controllers (and which NixOS's
+  # hardware.steam-hardware, these rules' module, would bring). A device
+  # made there is input like any other to din-shell, so whatever had it
+  # could type and click as the user: answer Din's prompts, or open
+  # Passwords and copy what's in it. Every program of the user's would have
+  # it, not Steam alone, so nothing does (withoutUinput) until Steam runs
+  # as a user of its own; Steam Input's virtual controllers and
+  # controller-to-keyboard mappings don't work meanwhile.
+  #
+  # The rules only keep the ACL from being made at boot. A system switched
+  # to without a reboot has it already, and udev's record of the static
+  # node's tag, from which logind would make it again: this takes both away
+  # once the new rules are read.
+  systemd.services.din-no-uinput = {
+    description = "Take /dev/uinput from the logged-in user";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-udevd.service" "systemd-udev-trigger.service" ];
+    restartTriggers = [ steamDeviceRules gameDeviceRules ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      ${pkgs.systemd}/bin/udevadm control --reload
+      rm -f /run/udev/static_node-tags/uaccess/uinput
+      if [ -e /sys/devices/virtual/misc/uinput ]; then
+        ${pkgs.systemd}/bin/udevadm trigger --action=change --settle /sys/devices/virtual/misc/uinput
+      fi
+      if [ -e /dev/uinput ]; then
+        ${pkgs.acl}/bin/setfacl -b /dev/uinput
+      fi
+    '';
+  };
 
   # Power profiles for Settings → Power (net.hadess.PowerProfiles over D-Bus,
   # electron/main.mts): power-saver / balanced / performance set the CPU's
