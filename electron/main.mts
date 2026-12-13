@@ -2850,22 +2850,6 @@ function stepWithDetent(current: number, delta: number, range: DetentRange, knoc
 
 const volumeKnock = { at: 0 };
 
-async function audioAdjust(deltaPct: number): Promise<AudioState> {
-  const status = await audioStatus();
-  if (status.volume === null) throw new Error('no-volume');
-  // Turning it up while muted unmutes, as on other desktops; turning it down leaves it muted.
-  const unmute = deltaPct > 0 && status.muted;
-  if (unmute) await wpctl(['set-mute', DEFAULT_SINK, '0']);
-  const next = stepWithDetent(status.volume, deltaPct, { min: 0, max: 100, overMax: MAX_VOLUME }, volumeKnock);
-  if (next === status.volume) return unmute ? audioStatus() : status;
-  return audioSetVolume(next);
-}
-
-async function audioToggleMute(): Promise<AudioState> {
-  await wpctl(['set-mute', DEFAULT_SINK, 'toggle']);
-  return audioStatus();
-}
-
 // --- The default source (microphone): volume, mute, and the mic-mute LED. ---
 
 const DEFAULT_SOURCE = '@DEFAULT_AUDIO_SOURCE@';
@@ -3462,6 +3446,8 @@ function registerSystemEvents(): void {
         // A mute or default-source change made anywhere (Settings, an app,
         // pactl in the Terminal) moves the mic-mute LED with it.
         if (topic === 'audio') void syncMicMuteLed();
+        // The volume keys step from the sink as it is now.
+        if (topic === 'audio') void refreshSinkState();
         // Headphones that just came or went: switch to them, or pause.
         if (topic === 'audio') followAudioDevices();
         // A network with a proxy of its own may have come up or gone down.
@@ -3478,6 +3464,7 @@ function registerSystemEvents(): void {
     );
   };
   void syncMicMuteLed();
+  void refreshSinkState();
   followAudioDevices();
   watchCommand('network', 'nmcli', ['monitor'], () => changed('network'));
   watchCommand('audio', 'pactl', ['subscribe'], (line) => {
@@ -3629,15 +3616,149 @@ async function outputIsHeadphones(): Promise<boolean> {
   );
 }
 
+// --- The volume keys -------------------------------------------------------
+// A press shows and sounds at once: the keys work from the default sink as
+// Din last knew it, kept current by `pactl subscribe` (registerSystemEvents),
+// push the OSD straight away, and then write the change with pactl. They
+// never wait on wpctl: every libpipewire client (wpctl, pw-play) asks
+// xdg-desktop-portal's Realtime interface for its limits as it starts, so a
+// slow portal held up each of a press's three wpctl calls (one that had run
+// for a day took a fifth of a second a call, then stopped answering), while
+// pactl only talks to pipewire-pulse. Where pactl is missing, a press reads
+// the sink afresh and writes with wpctl.
+
+interface SinkState {
+  volume: number;
+  muted: boolean;
+  /** Whether it plays through headphones, for the OSD's icon. */
+  headphones: boolean;
+}
+
+/** The default sink with the keys' own presses applied, before they're written. */
+let sinkState: SinkState | null = null;
+/** What the sink was last read or written as. */
+let sinkApplied: { volume: number; muted: boolean } | null = null;
+/** Whether `pactl subscribe` keeps sinkState current (pactl works). */
+let sinkWatched = false;
+/** What the keys want written next, or null when it's all written. */
+let sinkWanted: { volume: number; muted: boolean } | null = null;
+let sinkWriting = false;
+/** Counts presses, so a read begun before one doesn't overwrite it. */
+let sinkGeneration = 0;
+let sinkReading: Promise<SinkState | null> | null = null;
+
+async function readSink(): Promise<SinkState | null> {
+  const headphones = outputIsHeadphones().catch(() => false);
+  try {
+    const [volume, mute] = await Promise.all([
+      pactl(['get-sink-volume', '@DEFAULT_SINK@']),
+      pactl(['get-sink-mute', '@DEFAULT_SINK@']),
+    ]);
+    // "Volume: front-left: 32768 /  50% / -18.06 dB, ..." and "Mute: no"
+    const match = volume.match(/(\d+)%/);
+    if (!match) return null;
+    sinkWatched = true;
+    return { volume: Number(match[1]), muted: /Mute:\s*yes/.test(mute), headphones: await headphones };
+  } catch (error) {
+    if (messageOf(error) !== 'pactl-missing') throw error;
+    sinkWatched = false;
+    const status = await audioStatus();
+    if (status.volume === null) return null;
+    return { volume: status.volume, muted: status.muted, headphones: await headphones };
+  }
+}
+
+/** Read the default sink again, after a change made anywhere. */
+function refreshSinkState(): Promise<SinkState | null> {
+  if (sinkReading) return sinkReading;
+  const generation = sinkGeneration;
+  const reading = readSink()
+    .catch(() => null)
+    .then((state) => {
+      if (sinkReading === reading) sinkReading = null;
+      // A press since, or one still being written, is newer than this.
+      if (state && generation === sinkGeneration && !sinkWriting && !sinkWanted) {
+        sinkState = state;
+        sinkApplied = { volume: state.volume, muted: state.muted };
+      }
+      return state;
+    });
+  sinkReading = reading;
+  return reading;
+}
+
+async function setSinkMuted(muted: boolean): Promise<void> {
+  try {
+    await pactl(['set-sink-mute', '@DEFAULT_SINK@', muted ? '1' : '0']);
+  } catch (error) {
+    if (messageOf(error) !== 'pactl-missing') throw error;
+    await wpctl(['set-mute', DEFAULT_SINK, muted ? '1' : '0']);
+  }
+}
+
+async function setSinkVolume(volume: number): Promise<void> {
+  try {
+    await pactl(['set-sink-volume', '@DEFAULT_SINK@', `${volume}%`]);
+  } catch (error) {
+    if (messageOf(error) !== 'pactl-missing') throw error;
+    await wpctl(['set-volume', '-l', WPCTL_LIMIT, DEFAULT_SINK, `${volume}%`]);
+  }
+}
+
+/** Write what the keys want, the latest only: presses made while writing coalesce. */
+async function writeSink(): Promise<void> {
+  if (sinkWriting) return;
+  sinkWriting = true;
+  try {
+    while (sinkWanted) {
+      const want = sinkWanted;
+      sinkWanted = null;
+      const had = sinkApplied;
+      try {
+        // Unmuting first, so turning it up from muted isn't heard at the old level.
+        if (!had || had.muted !== want.muted) await setSinkMuted(want.muted);
+        if (!had || had.volume !== want.volume) await setSinkVolume(want.volume);
+        sinkApplied = want;
+      } catch (error) {
+        sinkApplied = null;
+        console.error('volume key:', messageOf(error));
+      }
+    }
+  } finally {
+    sinkWriting = false;
+  }
+  // Settle on what the sink really has now.
+  void refreshSinkState();
+}
+
 /**
- * Adjust the default sink and push the new state to the shell for the OSD,
- * with whether it plays through headphones (for its icon) and, for a step up
- * or down (not mute), `step`, which plays the feedback tick.
+ * A volume key: step the default sink up or down, or toggle its mute, and
+ * push the new state to the shell for the OSD, with `step` for a step up or
+ * down (not mute), which plays the feedback tick.
  */
-function pushAudioOsd(statusPromise: Promise<AudioState>, step = false): void {
-  Promise.all([statusPromise, outputIsHeadphones().catch(() => false)])
-    .then(([s, headphones]) => sendToShell('audio:osd', { ...s, headphones, ...(step ? { step } : {}) }))
-    .catch(() => {});
+async function volumeKey(action: 'up' | 'down' | 'mute'): Promise<void> {
+  const known = sinkWatched && sinkState ? sinkState : await refreshSinkState();
+  if (!known) return;
+  const next = { ...known };
+  if (action === 'mute') {
+    next.muted = !known.muted;
+  } else {
+    const delta = action === 'up' ? 5 : -5;
+    // Turning it up while muted unmutes, as on other desktops; turning it down leaves it muted.
+    if (delta > 0) next.muted = false;
+    next.volume = stepWithDetent(known.volume, delta, { min: 0, max: 100, overMax: MAX_VOLUME }, volumeKnock);
+  }
+  sinkGeneration += 1;
+  sinkState = next;
+  sendToShell('audio:osd', {
+    available: true,
+    volume: next.volume,
+    muted: next.muted,
+    headphones: next.headphones,
+    ...(action === 'mute' ? {} : { step: true }),
+  });
+  sinkWanted = { volume: next.volume, muted: next.muted };
+  void writeSink();
 }
 
 /** Push the default source's new state to the shell for the microphone OSD. */
@@ -3649,14 +3770,14 @@ function pushInputOsd(statusPromise: Promise<AudioState>): void {
  * Global volume keys (VolumeUp/Down/Mute) under X11. Wayland has no global
  * key grabs (din-shell offers no GlobalShortcuts portal), so there these calls
  * would silently fail; the keys reach Din as ordinary input instead and
- * attachMediaKeys handles them. Harmless when wpctl is absent (the adjust
- * rejects and no OSD is shown).
+ * attachMediaKeys handles them. Harmless with neither pactl nor wpctl (the
+ * sink can't be read, and no OSD is shown).
  */
 function registerMediaKeys(): void {
   if (process.env.WAYLAND_DISPLAY) return;
-  globalShortcut.register('VolumeUp', () => pushAudioOsd(audioAdjust(5), true));
-  globalShortcut.register('VolumeDown', () => pushAudioOsd(audioAdjust(-5), true));
-  globalShortcut.register('VolumeMute', () => pushAudioOsd(audioToggleMute()));
+  globalShortcut.register('VolumeUp', () => void volumeKey('up'));
+  globalShortcut.register('VolumeDown', () => void volumeKey('down'));
+  globalShortcut.register('VolumeMute', () => void volumeKey('mute'));
   for (const [accelerator, key] of [
     ['MediaPlayPause', 'playpause'],
     ['MediaNextTrack', 'nexttrack'],
@@ -3955,9 +4076,7 @@ function attachMediaKeys(contents: Electron.WebContents): void {
     const key = input.key === 'Unidentified' ? input.code : input.key;
     if (key === 'AudioVolumeUp' || key === 'AudioVolumeDown' || key === 'AudioVolumeMute') {
       event.preventDefault();
-      if (key === 'AudioVolumeUp') pushAudioOsd(audioAdjust(5), true);
-      else if (key === 'AudioVolumeDown') pushAudioOsd(audioAdjust(-5), true);
-      else pushAudioOsd(audioToggleMute());
+      void volumeKey(key === 'AudioVolumeUp' ? 'up' : key === 'AudioVolumeDown' ? 'down' : 'mute');
       return;
     }
     const mediaKey = MEDIA_KEYS[key];
