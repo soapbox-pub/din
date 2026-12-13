@@ -2158,7 +2158,7 @@ function listen(channel, callback) {
 const passwords = {};
 for (const method of [
   'state', 'create', 'createWithComputerPassword', 'unlock', 'lock', 'setAutoUnlock', 'forgetNever', 'changePassword',
-  'list', 'get', 'save', 'setFavorite', 'move', 'trash', 'restore', 'removePasskey', 'deleteForever', 'emptyTrash', 'createGroup', 'renameGroup',
+  'list', 'get', 'save', 'batch', 'setFavorite', 'move', 'trash', 'restore', 'removePasskey', 'deleteForever', 'emptyTrash', 'createGroup', 'renameGroup',
   'deleteGroup', 'import', 'generate', 'copy',
 ]) {
   passwords[method] = (...args) => ipcRenderer.invoke(`passwords:${method}`, ...args);

@@ -968,6 +968,163 @@ function restore(db: Kdbx, entry: KdbxEntry): void {
 }
 
 // ---------------------------------------------------------------------------
+// Batches: many changes, checked first, then made and saved once
+// ---------------------------------------------------------------------------
+
+/**
+ * One change in a batch. A folder made in it is named by `ref` ("new:<ref>")
+ * where later operations take a folder's id, so one batch can make a folder
+ * and put items in it.
+ */
+export type PasswordsOperation =
+  | { op: 'save'; item: PasswordItemInput }
+  | { op: 'move'; id: string; groupId: string }
+  | { op: 'favorite'; id: string; favorite: boolean }
+  | { op: 'trash'; id: string }
+  | { op: 'restore'; id: string }
+  | { op: 'createGroup'; name: string; parentId?: string; ref?: string }
+  | { op: 'renameGroup'; id: string; name: string }
+  | { op: 'deleteGroup'; id: string };
+
+export interface PasswordsBatchResult {
+  /** Each operation's id: the item saved, or the folder made; '' for the rest. */
+  ids: string[];
+}
+
+const MAX_BATCH = 10_000;
+
+function parseOperations(raw: unknown): PasswordsOperation[] {
+  if (!Array.isArray(raw) || raw.length > MAX_BATCH) throw new Error('Not a batch');
+  const str = (v: unknown, name: string) => {
+    if (typeof v !== 'string' || !v) throw new Error(`An operation is missing its ${name}`);
+    return v;
+  };
+  return raw.map((o: unknown): PasswordsOperation => {
+    const r = (o ?? {}) as Record<string, unknown>;
+    switch (r.op) {
+      case 'save': return { op: 'save', item: parseInput(r.item) };
+      case 'move': return { op: 'move', id: str(r.id, 'id'), groupId: str(r.groupId, 'folder') };
+      case 'favorite': return { op: 'favorite', id: str(r.id, 'id'), favorite: r.favorite === true };
+      case 'trash': return { op: 'trash', id: str(r.id, 'id') };
+      case 'restore': return { op: 'restore', id: str(r.id, 'id') };
+      case 'createGroup': return {
+        op: 'createGroup',
+        name: text(r.name, 'name'),
+        parentId: typeof r.parentId === 'string' && r.parentId ? r.parentId : undefined,
+        ref: typeof r.ref === 'string' && r.ref ? r.ref : undefined,
+      };
+      case 'renameGroup': return { op: 'renameGroup', id: str(r.id, 'id'), name: text(r.name, 'name') };
+      case 'deleteGroup': return { op: 'deleteGroup', id: str(r.id, 'id') };
+      default: throw new Error(`Not an operation: ${String(r.op)}`);
+    }
+  });
+}
+
+/**
+ * Check every operation against the vault before any is made, so a batch
+ * with a bad id changes nothing: kdbxweb can't take changes back.
+ */
+function checkBatch(db: Kdbx, ops: PasswordsOperation[]): void {
+  const refs = new Set<string>();
+  const entry = (id: string) => findEntry(db, id);
+  const group = (id: string | undefined, what: string) => {
+    if (id === undefined) return;
+    if (id.startsWith('new:')) {
+      if (!refs.has(id.slice(4))) throw new Error(`${what}: no folder ${id} is made before it`);
+      return;
+    }
+    const g = findGroup(db, id);
+    if (inTrash(db, g)) throw new Error(`${what}: that folder is in Recently Deleted`);
+  };
+  ops.forEach((o, i) => {
+    const what = `Operation ${i + 1} (${o.op})`;
+    try {
+      switch (o.op) {
+        case 'save':
+          if (o.item.id) entry(o.item.id);
+          group(o.item.groupId, what);
+          break;
+        case 'move':
+          entry(o.id);
+          group(o.groupId, what);
+          break;
+        case 'favorite':
+        case 'trash':
+        case 'restore':
+          entry(o.id);
+          break;
+        case 'createGroup':
+          group(o.parentId, what);
+          if (o.ref) refs.add(o.ref);
+          break;
+        case 'renameGroup':
+          group(o.id, what);
+          break;
+        case 'deleteGroup': {
+          if (o.id.startsWith('new:')) break;
+          const g = findGroup(db, o.id);
+          if (g === db.getDefaultGroup() || g === recycleBin(db)) throw new Error('that folder can\'t be deleted');
+          break;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(message.startsWith(what) ? message : `${what}: ${message}`, { cause: error });
+    }
+  });
+}
+
+function applyBatch(db: Kdbx, ops: PasswordsOperation[]): PasswordsBatchResult {
+  checkBatch(db, ops);
+  const made = new Map<string, string>();
+  const groupId = (id: string) => (id.startsWith('new:') ? made.get(id.slice(4)) ?? id : id);
+  const ids = ops.map((o): string => {
+    switch (o.op) {
+      case 'save':
+        return saveItem(db, o.item.groupId ? { ...o.item, groupId: groupId(o.item.groupId) } : o.item);
+      case 'move':
+        db.move(findEntry(db, o.id), findGroup(db, groupId(o.groupId)));
+        return '';
+      case 'favorite': {
+        const entry = findEntry(db, o.id);
+        setFavorite(entry, o.favorite);
+        entry.times.update();
+        return '';
+      }
+      case 'trash': {
+        const entry = findEntry(db, o.id);
+        // Already deleted: left there. Deleting for good isn't a batch's.
+        if (!inTrash(db, entry.parentGroup)) db.remove(entry);
+        return '';
+      }
+      case 'restore': {
+        const entry = findEntry(db, o.id);
+        if (inTrash(db, entry.parentGroup)) restore(db, entry);
+        return '';
+      }
+      case 'createGroup': {
+        const parent = o.parentId ? findGroup(db, groupId(o.parentId)) : db.getDefaultGroup();
+        const id = db.createGroup(parent, o.name.trim() || 'New Folder').uuid.id;
+        if (o.ref) made.set(o.ref, id);
+        return id;
+      }
+      case 'renameGroup': {
+        const group = findGroup(db, groupId(o.id));
+        group.name = o.name.trim() || group.name;
+        group.times.update();
+        return '';
+      }
+      case 'deleteGroup': {
+        const group = findGroup(db, groupId(o.id));
+        if (!inTrash(db, group)) db.remove(group);
+        return '';
+      }
+    }
+  });
+  return { ids };
+}
+
+// ---------------------------------------------------------------------------
 // Importing
 // ---------------------------------------------------------------------------
 
@@ -1923,6 +2080,7 @@ export function registerPasswordsHandlers(opts: Options): void {
     return item(db, findEntry(db, id));
   }));
   handle('save', edit((db, raw) => saveItem(db, parseInput(raw))));
+  handle('batch', edit((db, raw) => applyBatch(db, parseOperations(raw))));
   handle('setFavorite', edit((db, id, on) => {
     const entry = findEntry(db, id);
     setFavorite(entry, on === true);

@@ -111,6 +111,25 @@ export interface PasswordList {
   groups: PasswordGroup[];
 }
 
+/**
+ * One change in a `batch`. A folder made in the batch is named by `ref`
+ * ("new:<ref>") where later operations take a folder's id.
+ */
+export type PasswordsOperation =
+  | { op: 'save'; item: PasswordItemInput }
+  | { op: 'move'; id: string; groupId: string }
+  | { op: 'favorite'; id: string; favorite: boolean }
+  | { op: 'trash'; id: string }
+  | { op: 'restore'; id: string }
+  | { op: 'createGroup'; name: string; parentId?: string; ref?: string }
+  | { op: 'renameGroup'; id: string; name: string }
+  | { op: 'deleteGroup'; id: string };
+
+export interface PasswordsBatchResult {
+  /** Each operation's id: the item saved, or the folder made; '' for the rest. */
+  ids: string[];
+}
+
 export interface GenerateOptions {
   /** `apple`: three hyphenated groups of six letters, one a capital and one a digit. */
   style?: 'apple' | 'random';
@@ -161,6 +180,11 @@ export interface PasswordsBridge {
   get(id: string): Promise<PasswordItem>;
   /** Resolves with the item's id. */
   save(item: PasswordItemInput): Promise<string>;
+  /**
+   * Many changes at once: all checked before any is made (one bad id and
+   * nothing changes), then saved together.
+   */
+  batch(operations: PasswordsOperation[]): Promise<PasswordsBatchResult>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
   move(id: string, groupId: string): Promise<void>;
   /** To Recently Deleted, or for good from there. */
