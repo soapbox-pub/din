@@ -5,7 +5,7 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
-import { answerCommandQuestion, getCommandQuestion } from '@/lib/commandConfirmWindows';
+import { answerCommandQuestion, getCommandQuestion, type CommandAnswer } from '@/lib/commandConfirmWindows';
 import { PanelButton, PanelWindow } from '@/shared/panelWindow';
 
 /** How many windows show each question (one, but for a remount). */
@@ -36,20 +36,20 @@ export function CommandConfirmWindow({ windowId, params }: AppComponentProps) {
       window.setTimeout(() => {
         if ((mounted.get(requestId) ?? 0) > 0) return;
         mounted.delete(requestId);
-        answerCommandQuestion(requestId, false);
+        answerCommandQuestion(requestId, null);
       }, 0);
     };
   }, [requestId]);
 
-  const answer = (ok: boolean) => {
-    if (requestId !== null) answerCommandQuestion(requestId, ok);
+  const answer = (choice: CommandAnswer) => {
+    if (requestId !== null) answerCommandQuestion(requestId, choice);
     close(windowId);
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
-    answer(false);
+    answer(null);
   };
 
   // Who ran the command, as the kernel has it (main's caller), so a program
@@ -77,9 +77,10 @@ export function CommandConfirmWindow({ windowId, params }: AppComponentProps) {
               )}
               <p className="mt-3 font-mono text-xs break-all text-muted-foreground/80 select-text">{question.command}</p>
             </div>
-            <footer className="flex shrink-0 justify-end gap-2 p-6">
-              <PanelButton onClick={() => answer(false)}>Don’t Allow</PanelButton>
-              <PanelButton variant={question.destructive ? 'destructive' : 'primary'} onClick={() => answer(true)}>
+            <footer className="flex shrink-0 flex-wrap justify-end gap-2 p-6">
+              <PanelButton onClick={() => answer(null)}>Don’t Allow</PanelButton>
+              {question.alternative && <PanelButton onClick={() => answer('alternative')}>{question.alternative}</PanelButton>}
+              <PanelButton variant={question.destructive ? 'destructive' : 'primary'} onClick={() => answer('action')}>
                 {question.action}
               </PanelButton>
             </footer>

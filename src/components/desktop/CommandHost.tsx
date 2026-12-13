@@ -16,7 +16,7 @@ import { useUploadFile } from '@/hooks/useUploadFile';
 import { useOpenUrl } from '@/hooks/useOpenUrl';
 import { runCommandLine, runStructured, type CommandContext } from '@/lib/commands';
 import { getCommandBridge, parseCommandRequest, type CommandRequest } from '@/lib/commands/bridge';
-import { addCommandQuestion, answerCommandQuestion, COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
+import { addCommandQuestion, answerCommandQuestion, COMMAND_CONFIRM_APP_ID, type CommandAnswer, type CommandQuestion } from '@/lib/commandConfirmWindows';
 
 /** What asked, as the user would have typed it: `din mail unsubscribe`. */
 function commandName(request: CommandRequest): string {
@@ -64,6 +64,10 @@ export function CommandHost() {
       if (!listening || !request || ran.has(request.id)) return;
       ran.add(request.id);
       void bridge.taken(request.id);
+      const ask = (question: Omit<CommandQuestion, 'command' | 'caller'>) => new Promise<CommandAnswer>((resolve) => {
+        const id = addCommandQuestion({ ...question, command: commandName(request), caller: request.caller }, resolve);
+        if (!live.current.actions.open(COMMAND_CONFIRM_APP_ID, { request: id })) answerCommandQuestion(id, null);
+      });
       const ctx: CommandContext = {
         get config() { return live.current.config; },
         updateConfig: (updater) => live.current.updateConfig(updater),
@@ -92,10 +96,8 @@ export function CommandHost() {
           }
         })),
         openUrl: (url) => live.current.openUrl(url),
-        confirm: (question) => new Promise<boolean>((resolve) => {
-          const id = addCommandQuestion({ ...question, command: commandName(request), caller: request.caller }, resolve);
-          if (!live.current.actions.open(COMMAND_CONFIRM_APP_ID, { request: id })) answerCommandQuestion(id, false);
-        }),
+        confirm: (question) => ask({ ...question, alternative: undefined }).then((answer) => answer === 'action'),
+        choose: (question) => ask(question),
         progress: (update) => void bridge.progress(request.id, update),
         cwd: request.cwd,
         session: 'session' in request ? request.session : undefined,

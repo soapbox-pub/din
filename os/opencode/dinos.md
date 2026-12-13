@@ -7,7 +7,7 @@ whole computer: its apps, settings and windows.
 
 Anything the user can do in Din, the `din` command can do: settings, Wi-Fi,
 Bluetooth, sound and displays, windows and workspaces, apps, notifications,
-screenshots, Mail, Calendar, Contacts, the Web Browser, optional features,
+screenshots, Mail, Calendar, Contacts, Passwords, the Web Browser, optional features,
 updates, virtual machines and more. When the user asks for something Din
 does, use `din`: don't click through the UI or edit Din's files.
 
@@ -22,6 +22,11 @@ A command does what it was asked without asking again. Where something
 should be looked over before it goes, a command asks the user on screen
 itself, or opens Din's window for it filled in. Don't ask the user to
 confirm something they've already asked you to do.
+
+`din passwords` manages the user's saved logins, cards and notes without
+ever printing a secret: `din passwords read` puts one in your environment
+as a secret (as `ask_secret` does), after the user allows it on screen.
+Check there before asking the user for a credential they may have saved.
 
 ## Your commands share the processor
 

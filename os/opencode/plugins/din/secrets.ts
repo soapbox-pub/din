@@ -242,6 +242,7 @@ export function addAskSecret(editor: ToolEditor): void {
       'Ask the user for a secret (an API key, token or password) without it entering the conversation.',
       'Din’s Assistant shows them a field for it; once they give it, it’s an environment variable in every shell command of this conversation, named as you ask.',
       'Use this whenever you need a credential: never ask for one in the chat, and don’t ask again for one you were given.',
+      'If the user keeps it in Passwords, `din passwords read` puts it in the same way, with their approval on screen.',
       USE.replaceAll('NAME', '<name>'),
       'It lasts until the conversation is deleted or OpenCode restarts.',
     ].join(' '),

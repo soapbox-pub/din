@@ -35,7 +35,7 @@ export function getCommandBridge(): CommandBridge | undefined {
  */
 export type CommandRequest =
   | { id: string; argv: string[]; cwd: string; caller: string; session?: string }
-  | { id: string; path: string[]; input: Record<string, unknown>; cwd: string; caller: string };
+  | { id: string; path: string[]; input: Record<string, unknown>; cwd: string; caller: string; session?: string };
 
 /** A request from main, checked. */
 export function parseCommandRequest(raw: unknown): CommandRequest | null {
@@ -45,9 +45,10 @@ export function parseCommandRequest(raw: unknown): CommandRequest | null {
   const cwd = typeof r.cwd === 'string' ? r.cwd : '';
   const caller = typeof r.caller === 'string' && r.caller ? r.caller.slice(0, 64) : 'A program';
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
-  if (strings(r.argv)) return { id: r.id, argv: r.argv, cwd, caller, ...(typeof r.session === 'string' ? { session: r.session } : {}) };
+  const session = typeof r.session === 'string' ? { session: r.session } : {};
+  if (strings(r.argv)) return { id: r.id, argv: r.argv, cwd, caller, ...session };
   if (strings(r.path) && typeof r.input === 'object' && r.input !== null && !Array.isArray(r.input)) {
-    return { id: r.id, path: r.path, input: r.input as Record<string, unknown>, cwd, caller };
+    return { id: r.id, path: r.path, input: r.input as Record<string, unknown>, cwd, caller, ...session };
   }
   return null;
 }

@@ -15,6 +15,8 @@ export interface CommandQuestion {
   /** The button that says yes. */
   action: string;
   destructive?: boolean;
+  /** A second, broader yes beside `action` (Allow All for This Conversation), for `ctx.choose`. */
+  alternative?: string;
   /** What asked: the command, as typed (`din mail unsubscribe`). */
   command: string;
   /**
@@ -25,15 +27,18 @@ export interface CommandQuestion {
   caller: string;
 }
 
+/** The button pressed: the action, the alternative, or neither (Don't Allow, or the window closed). */
+export type CommandAnswer = 'action' | 'alternative' | null;
+
 interface Waiting extends CommandQuestion {
-  resolve: (ok: boolean) => void;
+  resolve: (answer: CommandAnswer) => void;
 }
 
 const waiting = new Map<number, Waiting>();
 let next = 1;
 
 /** Keep a question until it's answered; returns its id for the window. */
-export function addCommandQuestion(question: CommandQuestion, resolve: (ok: boolean) => void): number {
+export function addCommandQuestion(question: CommandQuestion, resolve: (answer: CommandAnswer) => void): number {
   const id = next++;
   waiting.set(id, { ...question, resolve });
   return id;
@@ -44,9 +49,9 @@ export function getCommandQuestion(id: number): CommandQuestion | undefined {
 }
 
 /** Answer it, once; later answers (the window closing after a click) are ignored. */
-export function answerCommandQuestion(id: number, ok: boolean): void {
+export function answerCommandQuestion(id: number, answer: CommandAnswer): void {
   const q = waiting.get(id);
   if (!q) return;
   waiting.delete(id);
-  q.resolve(ok);
+  q.resolve(q.alternative || answer !== 'alternative' ? answer : null);
 }

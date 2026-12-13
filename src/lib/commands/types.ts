@@ -156,6 +156,12 @@ export interface CommandContext {
   openUrl(url: string): void;
   /** Ask the user on screen; resolves with their answer. For what gives trust away or can't be undone. */
   confirm(request: { title: string; description: string; action: string; destructive?: boolean }): Promise<boolean>;
+  /**
+   * Ask on screen with two ways to say yes: `action` (Allow) and the broader
+   * `alternative` (Allow All for This Conversation). Resolves with the one
+   * pressed, or null for Don't Allow.
+   */
+  choose?(request: { title: string; description: string; action: string; alternative: string }): Promise<'action' | 'alternative' | null>;
   /** Say how a long command is getting on, for the `din` command to show while it waits. */
   progress?(update: CommandProgress): void;
   /** Where the command was run, for relative paths; empty when unknown. */

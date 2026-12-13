@@ -16,6 +16,7 @@ import { cursorsArea, iconsArea, skinsArea } from './looks';
 import { brightnessArea, datetimeArea, displayArea, keyboardArea, powerArea, printersArea, soundArea } from './devices';
 import { areaHelp, checkArgs, commandHelp, formatData, overviewHelp, parseArgv, specOf } from './parse';
 import { mailArea } from './mail';
+import { passwordsArea } from './passwords';
 import { phoneArea } from './phone';
 import { settingsArea } from './settings';
 import { shortcutsArea } from './shortcuts';
@@ -67,6 +68,7 @@ export const AREAS: readonly Area[] = [
   mailArea,
   calendarArea,
   contactsArea,
+  passwordsArea,
   walletArea,
   linksArea,
   vpnArea,
