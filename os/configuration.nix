@@ -2136,6 +2136,17 @@ in
       "org.freedesktop.impl.portal.FileChooser" = "din";
     };
   };
+  # xdg-desktop-portal 1.20 can run away: one here grew to 423 MB over a day,
+  # taking a fifth of a second of its own CPU for each new client (and every
+  # PipeWire client asks its Realtime interface as it starts), then to 14 GB
+  # in minutes, answering nothing. It needs about 20 MB, so past 256 MB it's
+  # killed and comes straight back, as it does on demand anyway: a client
+  # that asks while it's down starts it over D-Bus.
+  systemd.user.services.xdg-desktop-portal.serviceConfig = {
+    MemoryMax = "256M";
+    Restart = "on-failure";
+    RestartSec = "1s";
+  };
 
   # Links native apps open go to Din's Web Browser (electron/open-uri.mts),
   # nostr: links too, which Din opens in the app chosen for them, and
