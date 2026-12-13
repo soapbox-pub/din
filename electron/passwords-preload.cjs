@@ -278,6 +278,10 @@ if (/^https?:$/.test(location.protocol)) {
     ) ?? null;
   };
 
+  /** A verification code field to fill, when the cursor isn't in one (the Assistant's din browser fill-login --code). */
+  const firstCodeField = () =>
+    /** @type {HTMLInputElement[]} */ ([...document.querySelectorAll('input')]).find((i) => visible(i) && isCodeField(i)) ?? null;
+
   /** Report a login being submitted, if the user typed (or generated) its password. */
   /** @param {Document | HTMLFormElement} scope */
   const submitted = (scope) => {
@@ -379,7 +383,7 @@ if (/^https?:$/.test(location.protocol)) {
   });
 
   ipcRenderer.on('passwords:fill-code', (_event, /** @type {{ code: string }} */ { code }) => {
-    const anchor = current?.isConnected && isCodeField(current) ? current : null;
+    const anchor = current?.isConnected && isCodeField(current) ? current : firstCodeField();
     if (!anchor || typeof code !== 'string' || !/^[A-Za-z0-9]{1,12}$/.test(code)) return;
     filling = true;
     try {

@@ -2171,6 +2171,8 @@ expose('passwords', {
   siteLogins: (url) => ipcRenderer.invoke('passwords:site-logins', url),
   /** @param {number} wcId @param {string} id */
   fillPage: (wcId, id) => ipcRenderer.invoke('passwords:fill-page', wcId, id),
+  /** @param {number} wcId @param {string} id */
+  fillPageCode: (wcId, id) => ipcRenderer.invoke('passwords:fill-page-code', wcId, id),
   /** @param {number} requestId @param {unknown} choice */
   choose: (requestId, choice) => ipcRenderer.invoke('passwords:choose', requestId, choice),
   /** @param {number} requestId @param {boolean} highlighted */

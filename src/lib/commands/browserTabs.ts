@@ -1,6 +1,8 @@
 import { getAgentBrowserBridge, isHandedOff, type AgentBrowserBridge, type AgentTab, type HandedOff } from '@/lib/agentBrowser';
 import { browserWindow, browserWindows, findBrowserTab, keepingFocus, whenBrowser, type BrowserTabRow, type BrowserWindowHandle } from '@/lib/browserTabs';
 import type { WindowState } from '@/hooks/useWindows';
+import { getPasswordsDesktopBridge, type PasswordSummary } from '@/lib/passwords';
+import { allowed, assistantSession, itemName, vault } from './passwords';
 import { resolvePath } from './parse';
 import { CommandError, type Command, type CommandContext, type Param } from './types';
 import { call, command, need, pick } from './util';
@@ -160,6 +162,25 @@ async function target(ctx: CommandContext, query: string | undefined): Promise<R
     }
   }
   return row;
+}
+
+/** The login to fill: the one named among those saved for the page's site, else the only one. */
+function chooseLogin(logins: PasswordSummary[], query: string | undefined, site: string): PasswordSummary {
+  const usable = logins.filter((l) => l.kind === 'login');
+  const lines = (list: PasswordSummary[]) => list.slice(0, 12).map((l) => `  ${l.id}  ${itemName(l)}${l.username ? ` · ${l.username}` : ''}`).join('\n');
+  if (usable.length === 0) {
+    throw new CommandError(`Passwords has no login saved for ${site || 'this page'} (din passwords list shows what it has; a login fills only on its own site)`);
+  }
+  let found = usable;
+  if (query) {
+    const q = query.trim().toLowerCase();
+    const byId = usable.filter((l) => l.id.toLowerCase() === q);
+    const exact = usable.filter((l) => [l.title, l.username].some((k) => k.toLowerCase() === q));
+    found = byId.length ? byId : exact.length ? exact : usable.filter((l) => [l.title, l.username].some((k) => k.toLowerCase().includes(q)));
+    if (found.length === 0) throw new CommandError(`None of the logins saved for ${site} is “${query}”; they are:\n${lines(usable)}`);
+  }
+  if (found.length > 1) throw new CommandError(`More than one login is saved for ${site}; say which by its id:\n${lines(found)}`);
+  return found[0];
 }
 
 function host(url: string): string {
@@ -412,6 +433,37 @@ export const browserTabCommands: Command[] = [
       call(bridge().type(row.id, args.string('ref'), args.string('text'), { append: args.optBool('append'), submit: args.optBool('submit') })),
     );
     return acted(ctx, row, result, 'Typed');
+  }),
+  command('browser', 'fill-login', 'Sign in with a login saved in Passwords, as the browser’s autofill does: its username and password go into the page’s login form only if the page is on the login’s own site, never through the Assistant (asks the user on screen first, once for each login); --code fills its verification code instead', [
+    { name: 'item', type: 'string', positional: true, optional: true, help: 'Which saved login, by its id (din passwords list) or words of its title or username; the one saved for the page’s site, if left out' },
+    TAB,
+    { name: 'code', type: 'boolean', optional: true, help: 'Fill the login’s current verification code into the page’s code field instead' },
+  ], async (args, ctx) => {
+    const session = assistantSession(ctx);
+    await vault(ctx);
+    const passwords = need(getPasswordsDesktopBridge(), 'Passwords');
+    const row = await target(ctx, args.optString('tab'));
+    const url = row.state?.url || row.url;
+    const site = host(url);
+    const logins = await call(passwords.siteLogins(url));
+    const item = chooseLogin(logins, args.optString('item'), site);
+    const code = args.optBool('code') === true;
+    if (code && !item.otp) throw new CommandError(`${itemName(item)} has no verification code`);
+    const who = item.username || itemName(item);
+    const ok = await allowed(ctx, session, item, [code ? 'fill-code' : 'fill'], {
+      title: code ? `Fill in ${itemName(item)}’s verification code on ${site}?` : `Sign in to ${site} as ${who}?`,
+      description: `Din fills it in from Passwords on ${site} only, never on another site, and the Assistant doesn’t see it. The Assistant can then use ${site} as you.`,
+    });
+    if (!ok) throw new CommandError(`The user didn’t allow signing in to ${site} as ${who}`);
+    const frames = await keepingFocus(row.id, () => call(code ? passwords.fillPageCode(row.id, item.id) : passwords.fillPage(row.id, item.id)));
+    if (frames === 0) throw new CommandError(`Nothing was filled: the page in tab ${row.id} isn’t on ${itemName(item)}’s site any more`);
+    const next = code
+      ? 'Check with din browser snapshot, then submit the form. A code lasts about 30 seconds.'
+      : 'Check with din browser snapshot that it went into the form (a page that asks for the username first takes it, then the password on its next page: run fill-login again there), then press its sign-in button or Enter.';
+    return {
+      data: { tab: tabData(row), login: item.id, username: item.username, filled: code ? 'code' : 'login', frames },
+      text: `Filled ${code ? `${itemName(item)}’s verification code` : `${who}’s login`} into ${site}. ${next}\n${tabLine(row)}`,
+    };
   }),
   command('browser', 'select', 'Choose from a list of options (a <select>) in a tab’s page, by their labels or values', [
     REF,

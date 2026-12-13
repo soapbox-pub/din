@@ -37,7 +37,7 @@ const APP_ID = 'passwords';
 // The vault
 // ---------------------------------------------------------------------------
 
-function assistantSession(ctx: CommandContext): string {
+export function assistantSession(ctx: CommandContext): string {
   if (!ctx.session) {
     throw new CommandError('Only the Assistant can use din passwords: open Passwords to see or change what’s in it');
   }
@@ -45,7 +45,7 @@ function assistantSession(ctx: CommandContext): string {
 }
 
 /** The bridge, with the vault open; else why not (and Passwords opened to unlock it). */
-async function vault(ctx: CommandContext): Promise<PasswordsBridge> {
+export async function vault(ctx: CommandContext): Promise<PasswordsBridge> {
   assistantSession(ctx);
   const bridge = need(getPasswordsBridge(), 'Passwords');
   const state = await call(bridge.state());
@@ -81,7 +81,7 @@ async function load(bridge: PasswordsBridge): Promise<Vault> {
 }
 
 /** A site's host from a saved URL ("https://www.github.com/login" → "github.com"). */
-function host(url: string): string {
+export function passwordHost(url: string): string {
   if (!url) return '';
   try {
     return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).hostname.replace(/^www\./, '');
@@ -90,8 +90,8 @@ function host(url: string): string {
   }
 }
 
-function name(item: Pick<PasswordSummary, 'title' | 'url'>): string {
-  return item.title.trim() || host(item.url) || 'Untitled';
+export function itemName(item: Pick<PasswordSummary, 'title' | 'url'>): string {
+  return item.title.trim() || passwordHost(item.url) || 'Untitled';
 }
 
 /**
@@ -103,7 +103,7 @@ function findItem(v: Vault, query: string, trashed = false): PasswordSummary {
   const byId = v.list.items.find((i) => i.id.toLowerCase() === query.toLowerCase());
   if (byId) return byId;
   const q = query.trim().toLowerCase();
-  const keys = (i: PasswordSummary) => [i.title, host(i.url), i.url, i.username].map((k) => k.toLowerCase());
+  const keys = (i: PasswordSummary) => [i.title, passwordHost(i.url), i.url, i.username].map((k) => k.toLowerCase());
   const exact = items.filter((i) => keys(i).includes(q));
   if (exact.length === 1) return exact[0];
   const found = exact.length > 1 ? exact : items.filter((i) => keys(i).some((k) => k.includes(q)));
@@ -143,11 +143,11 @@ function folderPath(v: Vault, groupId: string): string {
 
 /** One line about an item, without anything secret. */
 function describe(v: Vault, i: PasswordSummary): string {
-  const parts = [name(i)];
+  const parts = [itemName(i)];
   if (i.kind === 'card' && i.card) parts.push(`${i.card.brand} •••• ${i.card.last4}${i.card.expiry ? `, expires ${i.card.expiry}` : ''}`);
   if (i.kind === 'note') parts.push('secure note');
   if (i.username) parts.push(i.username);
-  const site = host(i.url);
+  const site = passwordHost(i.url);
   if (site && site !== i.title.trim()) parts.push(site);
   const folder = folderPath(v, i.groupId);
   if (folder && !i.trashed) parts.push(`in ${folder}`);
@@ -201,7 +201,7 @@ const RESERVED = /^(PATH|HOME|USER|LOGNAME|SHELL|PWD|OLDPWD|TERM|LANG|TMPDIR|IFS
 
 /** A variable name made of an item's name and a field's: GITHUB_COM_PASSWORD. */
 function secretName(item: Pick<PasswordSummary, 'title' | 'url'>, field: string): string {
-  const stem = name(item)
+  const stem = itemName(item)
     .normalize('NFKD')
     .replace(/[^A-Za-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
@@ -249,15 +249,33 @@ function listWords(words: string[]): string {
   return words.length <= 1 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
 }
 
-/** Whether the user lets this conversation have these fields of the item: asked on screen unless allowed before. */
-async function allowed(ctx: CommandContext, session: string, item: PasswordSummary, fields: string[]): Promise<boolean> {
+/**
+ * Uses that a field the Assistant was given covers: having the password,
+ * it may as well have it filled in for it (din browser fill-login), but not
+ * the other way round.
+ */
+const COVERED_BY: Record<string, string> = { fill: 'password', 'fill-code': 'otp' };
+
+/**
+ * Whether the user lets this conversation have these fields of the item
+ * (or, as `fill` and `fill-code`, have them filled into its own site):
+ * asked on screen unless allowed before, with the question given or one
+ * about reading them.
+ */
+export async function allowed(
+  ctx: CommandContext,
+  session: string,
+  item: PasswordSummary,
+  fields: string[],
+  question?: { title: string; description: string },
+): Promise<boolean> {
   let grant = grants.get(session);
   if (grant?.all) return true;
   const had = grant?.items.get(item.id);
-  if (had && fields.every((f) => had.has(f))) return true;
-  const title = `Give the Assistant ${name(item)}’s ${listWords(fields.map(fieldWords))}?`;
-  const description =
-    'It becomes a secret of this conversation: the Assistant can use it in the commands it runs, but it isn’t shown in the conversation.';
+  if (had && fields.every((f) => had.has(f) || (COVERED_BY[f] !== undefined && had.has(COVERED_BY[f])))) return true;
+  const title = question?.title ?? `Give the Assistant ${itemName(item)}’s ${listWords(fields.map(fieldWords))}?`;
+  const description = question?.description
+    ?? 'It becomes a secret of this conversation: the Assistant can use it in the commands it runs, but it isn’t shown in the conversation.';
   const answer = ctx.choose
     ? await ctx.choose({ title, description, action: 'Allow', alternative: 'Allow All in This Conversation' })
     : (await ctx.confirm({ title, description, action: 'Allow' })) ? 'action' : null;
@@ -277,7 +295,7 @@ async function fieldValue(item: PasswordItem, field: string): Promise<string> {
     case 'otp-uri': return item.otpUri;
     case 'otp': {
       const params = item.otpUri ? parseTotp(item.otpUri) : null;
-      if (item.otpUri && !params) throw new CommandError(`${name(item)}’s verification code isn’t one Passwords can work out`);
+      if (item.otpUri && !params) throw new CommandError(`${itemName(item)}’s verification code isn’t one Passwords can work out`);
       return params ? totpCode(params) : '';
     }
     case 'card-number': return card?.number ?? '';
@@ -288,7 +306,7 @@ async function fieldValue(item: PasswordItem, field: string): Promise<string> {
   if (field.startsWith('field:')) {
     const wanted = field.slice(6);
     const found = item.fields.find((f) => f.name === wanted) ?? item.fields.find((f) => f.name.toLowerCase() === wanted.toLowerCase());
-    if (!found) throw new CommandError(`${name(item)} has no field “${wanted}”`);
+    if (!found) throw new CommandError(`${itemName(item)} has no field “${wanted}”`);
     return found.value;
   }
   throw new CommandError(`Not a field: ${field} (${[...Object.keys(FIELD_WORDS), 'field:<name>'].join(', ')})`, 'usage');
@@ -474,7 +492,7 @@ async function planBatch(bridge: PasswordsBridge, v: Vault, steps: PlanStep[]): 
           if (step.favorite !== undefined) input.favorite = step.favorite;
           if (step.folder !== undefined) input.groupId = folder(step.folder);
           ops.push({ op: 'save', item: input });
-          lines.push(`Edit ${name(found)}`);
+          lines.push(`Edit ${itemName(found)}`);
           break;
         }
         case 'move': {
@@ -571,7 +589,7 @@ export const passwordsArea: Area = {
       if (args.optBool('codes')) items = items.filter((i) => i.otp);
       const q = args.list('search').join(' ').trim().toLowerCase();
       if (q) items = items.filter((i) => [i.title, i.username, i.url, i.card?.brand ?? '', i.card?.last4 ?? ''].some((k) => k.toLowerCase().includes(q)));
-      items.sort((a, b) => name(a).localeCompare(name(b), undefined, { sensitivity: 'base' }));
+      items.sort((a, b) => itemName(a).localeCompare(itemName(b), undefined, { sensitivity: 'base' }));
       return {
         data: items.map((i) => summaryData(v, i)),
         text: items.length ? items.map((i) => `${i.id}  ${describe(v, i)}`).join('\n') : trash ? 'Recently Deleted is empty' : 'No items',
@@ -605,7 +623,7 @@ export const passwordsArea: Area = {
         secrets,
       };
       const rows = [
-        name(item),
+        itemName(item),
         item.kind !== 'login' && `kind: ${item.kind === 'card' ? 'card' : 'secure note'}`,
         item.username && `username: ${item.username}`,
         item.url && `website: ${item.url}`,
@@ -639,15 +657,15 @@ export const passwordsArea: Area = {
       // Every field checked before the user is asked.
       const plan: { field: string; variable: string }[] = [];
       for (const [i, field] of fields.entries()) {
-        if (!(await fieldValue(item, field))) throw new CommandError(`${name(item)} has no ${fieldWords(field)}`);
+        if (!(await fieldValue(item, field))) throw new CommandError(`${itemName(item)} has no ${fieldWords(field)}`);
         plan.push({ field, variable: names[i] ? checkSecretName(names[i]) : secretName(item, field) });
       }
-      if (!(await allowed(ctx, session, found, fields))) throw new CommandError(`The user didn’t allow reading ${name(item)}`);
+      if (!(await allowed(ctx, session, found, fields))) throw new CommandError(`The user didn’t allow reading ${itemName(item)}`);
       // Worked out again after asking: a code moves on while the user decides.
       for (const { field, variable } of plan) await putSecret(session, variable, await fieldValue(item, field));
       return {
         data: { id: item.id, secrets: plan.map(({ field, variable }) => ({ field, name: variable })) },
-        text: `${plan.map(({ field, variable }) => `${name(item)}’s ${fieldWords(field)} is $${variable}`).join('\n')}\n${USE}${fields.includes('otp') ? ' A code lasts about 30 seconds: read it again just before it’s needed.' : ''}`,
+        text: `${plan.map(({ field, variable }) => `${itemName(item)}’s ${fieldWords(field)} is $${variable}`).join('\n')}\n${USE}${fields.includes('otp') ? ' A code lasts about 30 seconds: read it again just before it’s needed.' : ''}`,
       };
     }),
     command('passwords', 'add', 'Add a login, a card or a secure note', [
@@ -660,14 +678,14 @@ export const passwordsArea: Area = {
       const kind = args.optString('kind') ?? 'login';
       const input: PasswordItemInput = { groupId: v.list.rootId, title: '', username: '', password: '', url: '', notes: '', otpUri: '', fields: [], favorite: false, card: null };
       const { generated } = await applyFlags(bridge, v, input, args, kind === 'card');
-      if (!input.title.trim()) input.title = host(input.url) || (kind === 'card' && input.card?.number ? `Card ${input.card.number.slice(-4)}` : '');
+      if (!input.title.trim()) input.title = passwordHost(input.url) || (kind === 'card' && input.card?.number ? `Card ${input.card.number.slice(-4)}` : '');
       if (!input.title.trim() && !input.username && !input.url) throw new CommandError('Give it at least a --title or a --url', 'usage');
       if (kind === 'note' && !input.notes) throw new CommandError('A secure note needs its --notes', 'usage');
       const id = await call(bridge.save(input));
       const variable = generated ? await handGenerated(session, input, args) : null;
       return {
         data: { id, ...(variable ? { secret: variable } : {}) },
-        text: `Added ${name(input)} (${id})${folderPath(v, input.groupId!) ? ` in ${folderPath(v, input.groupId!)}` : ''}${variable ? `\nIts new password is $${variable}. ${USE}` : ''}`,
+        text: `Added ${itemName(input)} (${id})${folderPath(v, input.groupId!) ? ` in ${folderPath(v, input.groupId!)}` : ''}${variable ? `\nIts new password is $${variable}. ${USE}` : ''}`,
       };
     }),
     command('passwords', 'edit', 'Change an item: only what’s given changes (the old version stays in its history)', [
@@ -687,7 +705,7 @@ export const passwordsArea: Area = {
       const variable = generated ? await handGenerated(session, input, args) : null;
       return {
         data: { id: found.id, ...(variable ? { secret: variable } : {}) },
-        text: `Saved ${name(input)}${variable ? `\nIts new password is $${variable}. ${USE}` : ''}`,
+        text: `Saved ${itemName(input)}${variable ? `\nIts new password is $${variable}. ${USE}` : ''}`,
       };
     }),
     command('passwords', 'move', 'Move items to a folder, in one go', [
@@ -728,8 +746,8 @@ export const passwordsArea: Area = {
         }
       }).map((i) => [i.id, i])).values()];
       const ok = await ctx.confirm({
-        title: items.length === 1 ? `Delete ${name(items[0])} for good?` : `Delete ${plural(items.length, 'item')} for good?`,
-        description: `${items.slice(0, 8).map(name).join(', ')}${items.length > 8 ? '…' : ''}\nThey can’t be restored.`,
+        title: items.length === 1 ? `Delete ${itemName(items[0])} for good?` : `Delete ${plural(items.length, 'item')} for good?`,
+        description: `${items.slice(0, 8).map(itemName).join(', ')}${items.length > 8 ? '…' : ''}\nThey can’t be restored.`,
         action: 'Delete',
         destructive: true,
       });

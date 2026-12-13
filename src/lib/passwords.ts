@@ -262,6 +262,8 @@ export interface PasswordsDesktopBridge extends PasswordsBridge {
   siteLogins(url: string): Promise<PasswordSummary[]>;
   /** Fill a login into a page's login form (its frames on the login's site). Resolves how many frames got it. */
   fillPage(wcId: number, id: string): Promise<number>;
+  /** Fill a login's current verification code into a page's code field, in its frames on the login's site. Resolves how many frames got it. */
+  fillPageCode(wcId: number, id: string): Promise<number>;
   choose(requestId: number, choice: SuggestionChoice): Promise<void>;
   highlight(requestId: number, highlighted: boolean): Promise<void>;
   answerOffer(offerId: number, answer: 'save' | 'never' | 'dismiss', username?: string): Promise<void>;

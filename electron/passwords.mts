@@ -1944,24 +1944,41 @@ function choose(requestId: unknown, raw: unknown): void {
   }
 }
 
-/** Fill a login into whichever of a page's frames are on its site (the toolbar's Fill). */
-function fillPage(wcId: unknown, id: unknown): number {
-  const db = openVault();
+/** A page's frames on a login's site, which alone may get what it holds. */
+function framesFor(wcId: unknown, entry: KdbxEntry): WebFrameMain[] {
   const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
-  if (!contents || contents.isDestroyed() || !options?.isAutofillGuest(contents)) return 0;
-  const entry = findEntry(db, id);
+  if (!contents || contents.isDestroyed() || !options?.isAutofillGuest(contents)) return [];
   const urls = urlsOf(entry);
-  let sent = 0;
-  for (const frame of contents.mainFrame.framesInSubtree) {
-    if (!isWebUrl(frame.url) || !urls.some((saved) => siteMatches(saved, frame.url))) continue;
+  return contents.mainFrame.framesInSubtree.filter((frame) => isWebUrl(frame.url) && urls.some((saved) => siteMatches(saved, frame.url)));
+}
+
+/** Fill a login into whichever of a page's frames are on its site (the toolbar's Fill, and din browser fill-login). */
+function fillPage(wcId: unknown, id: unknown): number {
+  const entry = findEntry(openVault(), id);
+  const frames = framesFor(wcId, entry);
+  for (const frame of frames) {
     sendToFrame(frame, 'passwords:fill', {
       username: fieldText(entry, 'UserName'),
       password: fieldText(entry, 'Password'),
       generated: false,
     });
-    sent++;
   }
-  return sent;
+  return frames.length;
+}
+
+/**
+ * Fill a login's current verification code into a page's code field, in
+ * the frames on its site (din browser fill-login --code). Resolves how many
+ * frames got it; throws when the login has no code.
+ */
+function fillPageCode(wcId: unknown, id: unknown): number {
+  const entry = findEntry(openVault(), id);
+  const uri = otpOf(entry);
+  if (!uri) throw new Error('That login has no verification code');
+  const code = totp(uri);
+  const frames = framesFor(wcId, entry);
+  for (const frame of frames) sendToFrame(frame, 'passwords:fill-code', { code });
+  return frames.length;
 }
 
 async function answerOffer(offerId: unknown, answer: unknown, username: unknown): Promise<void> {
@@ -2137,6 +2154,10 @@ export function registerPasswordsHandlers(opts: Options): void {
   ipcMain.handle('passwords:fill-page', (event, wcId: unknown, id: unknown) => {
     assertDesktop(event);
     return fillPage(wcId, id);
+  });
+  ipcMain.handle('passwords:fill-page-code', (event, wcId: unknown, id: unknown) => {
+    assertDesktop(event);
+    return fillPageCode(wcId, id);
   });
   ipcMain.handle('passwords:choose', (event, requestId: unknown, choice: unknown) => {
     assertDesktop(event);

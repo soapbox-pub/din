@@ -96,13 +96,22 @@ you to do". Don't look for another way to press it. Get everything ready up
 to that button (the flight, seats, passenger details, the delivery
 address), then tell the user what's waiting for them and what it costs.
 
+**Signing in:** when a page asks you to sign in and the user keeps the login
+in Passwords, use `din browser fill-login` (the login saved for the page's
+site; name one by its id when there are several), then check with a
+snapshot and press the sign-in button. It fills only on the login's own
+site and you never see the password; the user allows it on screen the first
+time. `din browser fill-login --code` fills its verification code. Never
+type a password into a page yourself, even one you have as a secret: a page
+that isn't the login's site mustn't get it.
+
 Hand the tab over yourself whenever something is theirs:
 
 ```sh
 din browser hand-off --reason "Sign in to United (it wants a code from your phone)" --wait
 ```
 
-Signing in when the site has no login, a captcha, a code sent to their
+Signing in when Passwords has no login for the site, a captcha, a code sent to their
 phone or email, a passkey, a choice only they can make on the page (a seat
 map), or one last look before something that can't be undone. It goes in
 front of them with your reason over the page; `--wait` waits until they
