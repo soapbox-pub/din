@@ -17,7 +17,10 @@
 // So are payment card fields, for the vault's cards. The card picked comes
 // to every frame of the page on the asking frame's site or the page's own
 // (a checkout's card number, expiry and code may each be in a frame of the
-// payment provider's), and each fills the card fields it shows.
+// payment provider's), and each fills the card fields it shows. A card the
+// user types is reported as each field is left, and the page's submitting
+// (from whichever of its frames) is reported too, for main to put the card
+// together from its frames and offer to save it.
 //
 // The page's own frame also says where in it one of its frames is, for the
 // desktop to put the list beside a field in that frame.
@@ -52,6 +55,10 @@ if (/^https?:$/.test(location.protocol)) {
   /** The username typed on an earlier step (sites that ask for it on a page of its own). */
   let earlierUsername = '';
   let lastSubmitted = { password: '', at: 0 };
+  /** Card fields the user typed in or chose in (not ones Passwords filled). */
+  /** @type {Set<HTMLInputElement | HTMLSelectElement>} */
+  const cardTyped = new Set();
+  let lastCardSubmit = 0;
 
   /** @param {Element | null} el */
   const visible = (el) => !!el && el.getClientRects().length > 0;
@@ -296,6 +303,42 @@ if (/^https?:$/.test(location.protocol)) {
     ipcRenderer.send('passwords:submitted', { username, password: password.value });
   };
 
+  /**
+   * A card field's value as main takes it: a month list's month as its
+   * number, whatever the list says ("03", "3", "March").
+   * @param {HTMLInputElement | HTMLSelectElement} field @param {string} kind
+   */
+  const cardValue = (field, kind) => {
+    if (!(field instanceof HTMLSelectElement) || kind !== 'cc-exp-month') return field.value;
+    const value = field.value.trim();
+    if (/^\d{1,2}$/.test(value)) return value;
+    const text = `${value} ${field.selectedOptions[0]?.textContent ?? ''}`.toLowerCase();
+    const i = MONTHS.findIndex((m) => text.includes(m.slice(0, 3)));
+    return i >= 0 ? String(i + 1) : '';
+  };
+
+  /** Tell main what the user typed in this frame's card fields. */
+  const reportCard = () => {
+    const fields = [];
+    for (const field of cardTyped) {
+      const kind = field.isConnected ? cardKind(field) : null;
+      if (!kind) {
+        cardTyped.delete(field);
+        continue;
+      }
+      fields.push({ kind, value: cardValue(field, kind).slice(0, 200) });
+    }
+    if (fields.length) ipcRenderer.send('passwords:card-fields', { fields });
+  };
+
+  /** The page is submitting: a card typed in any of its frames may be one to save. */
+  const cardSubmitted = () => {
+    if (Date.now() - lastCardSubmit < 1000) return;
+    lastCardSubmit = Date.now();
+    reportCard();
+    ipcRenderer.send('passwords:card-submit');
+  };
+
   /** Whether the field lost the keyboard with the whole page, not to another field in it. */
   let pageBlurred = false;
 
@@ -335,9 +378,21 @@ if (/^https?:$/.test(location.protocol)) {
   document.addEventListener('input', (event) => {
     if (!event.isTrusted || filling || !isInput(event.target)) return;
     const input = event.target;
-    if (input.type === 'password') typed.add(input);
+    if (cardKind(input)) cardTyped.add(input);
+    else if (input.type === 'password') typed.add(input);
     else if (loginKind(input) === 'username') earlierUsername = input.value.trim();
     if (input === current) hide();
+  }, true);
+
+  // A card field left (or a list chosen in): what's in it goes to main, as
+  // the page's submit may come from another frame (a checkout's own, around
+  // its payment provider's).
+  document.addEventListener('change', (event) => {
+    if (!event.isTrusted || filling) return;
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement) || !cardKind(field)) return;
+    cardTyped.add(field);
+    reportCard();
   }, true);
 
   addEventListener('scroll', hide, { capture: true, passive: true });
@@ -354,11 +409,16 @@ if (/^https?:$/.test(location.protocol)) {
       return;
     }
     if (!shown && key === 'ArrowDown') report(current);
-    if (key === 'Enter') submitted(scopeOf(current));
+    if (key === 'Enter') {
+      if (cardKind(current)) cardSubmitted();
+      else submitted(scopeOf(current));
+    }
   }, true);
 
   document.addEventListener('submit', (event) => {
-    if (event.target instanceof HTMLFormElement) submitted(event.target);
+    if (!(event.target instanceof HTMLFormElement)) return;
+    submitted(event.target);
+    if (event.isTrusted) cardSubmitted();
   }, true);
 
   // Plenty of sites log in from a script on a button's click, not a submit.
@@ -368,7 +428,12 @@ if (/^https?:$/.test(location.protocol)) {
     const button = event.target.closest('button, input[type=submit], input[type=button], [role=button]');
     if (!button) return;
     const label = `${button.textContent ?? ''} ${button.getAttribute('value') ?? ''} ${button.getAttribute('aria-label') ?? ''}`;
-    if (button.getAttribute('type') !== 'submit' && !/log\s?in|sign\s?(in|up)|continue|next|submit|register|create|save|enter/i.test(label)) return;
+    const isSubmit = button.getAttribute('type') === 'submit';
+    // Paying, or keeping a card: the checkout's button, in whichever frame.
+    if (isSubmit || /\bpay\b|place\s+(your\s+)?order|buy|purchase|check\s?out|complete|confirm|donate|subscribe|add\s+(a\s+)?card|save|continue|submit/i.test(label)) {
+      cardSubmitted();
+    }
+    if (!isSubmit && !/log\s?in|sign\s?(in|up)|continue|next|submit|register|create|save|enter/i.test(label)) return;
     submitted(button.closest('form') ?? document);
   }, true);
 

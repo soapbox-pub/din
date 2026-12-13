@@ -64,7 +64,7 @@ import { getDomain } from 'tldts-experimental';
 import type { KdfRequest } from './passwords-kdf.mts';
 import { parseCsvExport, parseJsonExport, type ImportedItem, type ParsedExport } from './passwords-import.mts';
 import { onCode, recentCodes } from './verification-codes.mts';
-import { CARD_FIELDS, CARD_TAG, cardSummary, formatExpiry, parseCard, readCard, type CardDetails, type CardSummary } from './passwords-cards.mts';
+import { CARD_FIELDS, CARD_TAG, cardSummary, digitsOf, formatExpiry, luhn, parseCard, parseExpiry, readCard, type CardDetails, type CardSummary } from './passwords-cards.mts';
 import { sealingMethod, seal, unseal } from './sealing.mts';
 import { deleteSecret, lookupSecret, storeSecret, type SecretLookup } from './secret-service.mts';
 
@@ -1636,10 +1636,20 @@ interface Offer {
   username: string;
   password: string;
   updateId: string | null;
+  /** A card the page took, to save as a card rather than a login. */
+  card: CardDetails | null;
   timer: ReturnType<typeof setTimeout>;
 }
 
 const offers = new Map<number, Offer>();
+
+/** The card fields the user typed in a page's frames lately, by what each takes (cc-number, cc-exp…). */
+const typedCards = new WeakMap<WebContents, { fields: Map<string, string>; at: number }>();
+const CARD_KINDS = new Set(['cc-name', 'cc-given-name', 'cc-family-name', 'cc-number', 'cc-exp', 'cc-exp-month', 'cc-exp-year', 'cc-csc']);
+/** A card typed longer ago than this isn't the one a submit is for. */
+const TYPED_CARD_TTL_MS = 30 * 60_000;
+/** How long after a submit the frames' last card fields have to arrive (each frame is its own process). */
+const CARD_SUBMIT_SETTLE_MS = 400;
 let nextOfferId = 1;
 const watched = new WeakSet<WebContents>();
 
@@ -1887,6 +1897,7 @@ function onSubmitted(event: Electron.IpcMainEvent, raw: unknown): void {
     username,
     password,
     updateId: update ? update.uuid.id : null,
+    card: null,
     timer: setTimeout(() => {
       offers.delete(id);
       options?.sendToShell('passwords:offer-gone', { offerId: id });
@@ -1900,6 +1911,87 @@ function onSubmitted(event: Electron.IpcMainEvent, raw: unknown): void {
     username,
     update: !!update,
   });
+}
+
+/** A frame's card fields the user typed in, kept for when the page submits. */
+function onCardFields(event: Electron.IpcMainEvent, raw: unknown): void {
+  const sender = webSender(event);
+  if (!sender) return;
+  const list = Array.isArray((raw as { fields?: unknown } | null)?.fields) ? (raw as { fields: unknown[] }).fields : [];
+  const now = Date.now();
+  let typed = typedCards.get(sender.contents);
+  if (!typed || now - typed.at > TYPED_CARD_TTL_MS) typedCards.set(sender.contents, (typed = { fields: new Map(), at: now }));
+  typed.at = now;
+  for (const f of list.slice(0, 16)) {
+    const { kind, value } = (f ?? {}) as { kind?: unknown; value?: unknown };
+    if (typeof kind === 'string' && CARD_KINDS.has(kind) && typeof value === 'string' && value.length <= 200) typed.fields.set(kind, value.trim());
+  }
+}
+
+/** The card the user typed in a page's frames, if it's a whole one: a number that checks out. */
+function typedCard(contents: WebContents): CardDetails | null {
+  const typed = typedCards.get(contents);
+  if (!typed || Date.now() - typed.at > TYPED_CARD_TTL_MS) return null;
+  const get = (kind: string) => typed.fields.get(kind) ?? '';
+  const number = digitsOf(get('cc-number'));
+  if (number.length < 12 || number.length > 19 || !luhn(number)) return null;
+  let expiry = parseExpiry(get('cc-exp'));
+  if (!expiry.expMonth) {
+    const month = Number.parseInt(digitsOf(get('cc-exp-month')), 10);
+    const y = digitsOf(get('cc-exp-year'));
+    const year = y.length === 4 ? y : y.length === 2 ? `20${y}` : '';
+    expiry = { expMonth: month >= 1 && month <= 12 ? String(month).padStart(2, '0') : '', expYear: year };
+  }
+  const code = digitsOf(get('cc-csc'));
+  const holder = get('cc-name') || [get('cc-given-name'), get('cc-family-name')].filter(Boolean).join(' ');
+  return { holder: holder.slice(0, 200), number, ...expiry, code: /^\d{3,4}$/.test(code) ? code : '' };
+}
+
+/** A page submitted: offer to save the card typed in it, unless the vault has it. */
+function onCardSubmit(event: Electron.IpcMainEvent): void {
+  const sender = webSender(event);
+  if (!sender) return;
+  const contents = sender.contents;
+  setTimeout(() => {
+    const db = vault?.db;
+    if (!db || contents.isDestroyed()) return;
+    const card = typedCard(contents);
+    if (!card) return;
+    typedCards.delete(contents);
+    for (const entry of db.getDefaultGroup().allEntries()) {
+      if (inTrash(db, entry.parentGroup)) continue;
+      if (cardOf(entry)?.card.number === card.number) return;
+    }
+    // Where the card was asked for: the page, not its payment provider's frame.
+    const url = contents.getURL();
+    const origin = isWebUrl(url) ? originOf(url) : null;
+    if (!origin) return;
+    dropOffers(contents);
+    watch(contents);
+    const id = nextOfferId++;
+    offers.set(id, {
+      id,
+      contents,
+      url,
+      origin,
+      username: '',
+      password: '',
+      updateId: null,
+      card,
+      timer: setTimeout(() => {
+        offers.delete(id);
+        options?.sendToShell('passwords:offer-gone', { offerId: id });
+      }, OFFER_TTL_MS),
+    });
+    options?.sendToShell('passwords:offer', {
+      offerId: id,
+      wcId: contents.id,
+      site: siteOf(url)?.host ?? '',
+      username: '',
+      update: false,
+      card: cardSummary(card),
+    });
+  }, CARD_SUBMIT_SETTLE_MS);
 }
 
 /** What the desktop picked from the suggestions. */
@@ -1986,7 +2078,7 @@ async function answerOffer(offerId: unknown, answer: unknown, username: unknown)
   if (!offer) return;
   clearTimeout(offer.timer);
   offers.delete(offer.id);
-  if (answer === 'never') {
+  if (answer === 'never' && !offer.card) {
     if (!settings.never.includes(offer.origin)) settings.never.push(offer.origin);
     await saveSettings();
     notifyChanged();
@@ -1997,7 +2089,20 @@ async function answerOffer(offerId: unknown, answer: unknown, username: unknown)
     const db = openVault();
     await refresh();
     const name = typeof username === 'string' ? username.trim().slice(0, 1024) : offer.username;
-    if (offer.updateId) {
+    if (offer.card) {
+      const { brand, last4 } = cardSummary(offer.card);
+      saveItem(db, {
+        title: `${brand} ${last4}`,
+        username: '',
+        password: '',
+        url: '',
+        notes: '',
+        otpUri: '',
+        fields: [],
+        favorite: false,
+        card: offer.card,
+      });
+    } else if (offer.updateId) {
       const entry = findEntry(db, offer.updateId);
       entry.pushHistory();
       trimHistory(db, entry);
@@ -2194,6 +2299,8 @@ export function registerPasswordsHandlers(opts: Options): void {
     }
   });
   ipcMain.on('passwords:submitted', (event, raw: unknown) => onSubmitted(event, raw));
+  ipcMain.on('passwords:card-fields', (event, raw: unknown) => onCardFields(event, raw));
+  ipcMain.on('passwords:card-submit', (event) => onCardSubmit(event));
   ipcMain.on('passwords:frame-located', (event, raw: unknown) => {
     const r = (raw ?? {}) as Record<string, unknown>;
     const pending = typeof r.id === 'number' ? locating.get(r.id) : undefined;

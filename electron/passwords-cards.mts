@@ -97,7 +97,7 @@ function year(text: string): string {
 }
 
 /** "12/29", "12 / 2029", "2029-12": month and year. */
-function parseExpiry(text: string): { expMonth: string; expYear: string } {
+export function parseExpiry(text: string): { expMonth: string; expYear: string } {
   const t = text.trim();
   const iso = /^(\d{4})-(\d{1,2})/.exec(t);
   if (iso) return { expMonth: month(iso[2]), expYear: year(iso[1]) };

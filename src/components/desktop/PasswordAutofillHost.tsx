@@ -409,10 +409,15 @@ function OfferBubble({
     e.preventDefault();
     onAnswer('save', username);
   };
+  const card = offer.card;
+  const login = !offer.update && !card;
+  const label = card
+    ? `Save your card for ${offer.site}`
+    : offer.update ? `Update your password for ${offer.site}` : `Save your password for ${offer.site}`;
   return (
     <form
       role="dialog"
-      aria-label={offer.update ? `Update your password for ${offer.site}` : `Save your password for ${offer.site}`}
+      aria-label={label}
       onSubmit={submit}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
@@ -426,16 +431,18 @@ function OfferBubble({
       <div className="flex items-start gap-3">
         <img {...bundledIconProps('/icons/apps/passwords.png')} alt="" className="size-9 shrink-0" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold">{offer.update ? 'Update your password?' : 'Save this password?'}</p>
+          <p className="text-sm font-semibold">{card ? 'Save this card?' : offer.update ? 'Update your password?' : 'Save this password?'}</p>
           <p className="truncate text-xs text-muted-foreground">
-            {offer.update ? `For ${offer.username || 'your account'} on ${offer.site}` : `For ${offer.site}, in Passwords`}
+            {card
+              ? `${card.brand} •••• ${card.last4}${card.expiry ? `, expires ${card.expiry}` : ''}, in Passwords`
+              : offer.update ? `For ${offer.username || 'your account'} on ${offer.site}` : `For ${offer.site}, in Passwords`}
           </p>
         </div>
         <Button type="button" variant="ghost" size="icon" className="-mt-1 -mr-1 size-7" aria-label="Not now" onClick={() => onAnswer('dismiss')}>
           <X className="size-4" />
         </Button>
       </div>
-      {!offer.update && (
+      {login && (
         <Input
           aria-label="Username"
           placeholder="Username"
@@ -445,7 +452,7 @@ function OfferBubble({
         />
       )}
       <div className="flex items-center justify-end gap-2">
-        {!offer.update && (
+        {login && (
           <Button type="button" variant="ghost" size="sm" className="mr-auto px-2 text-muted-foreground" onClick={() => onAnswer('never')}>
             Never for This Site
           </Button>

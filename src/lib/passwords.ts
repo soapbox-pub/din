@@ -247,6 +247,8 @@ export interface PasswordOffer {
   site: string;
   username: string;
   update: boolean;
+  /** A card the page took (its network, last four digits and expiry, never its number), to save as a card instead of a login. */
+  card?: CardSummary;
 }
 
 export type SuggestionChoice =
