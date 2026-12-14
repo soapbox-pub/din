@@ -19,6 +19,15 @@
 // and says so; updating runs `opencode upgrade` and restarts the server on
 // the new binary.
 //
+// DinOS gives every session its plugins from /etc/opencode/plugins (Din's
+// `preview`, `ask_secret`, secrets and the CPU share; os/configuration.nix).
+// A system update points that at a new copy, and a server that saw it change
+// may stop loading them for good: from then on, every folder it opens gets
+// its sessions without them (OpenCode 2.4.5). So while connected, Din asks
+// the server now and then which plugins it has, and where any of the
+// system's is missing, restarts it once nothing is running; once for each
+// copy of the plugins, so one that never loads doesn't restart it again.
+//
 // The server's API is HTTP with Basic auth, and that password is as good as
 // a shell as this user: the agent runs commands. It stays in this process.
 // The shell sends requests here (paths under /api/ only) and gets the
@@ -55,6 +64,9 @@ const UPDATE_URL = 'https://opencode.ai/update/api/latest/cli/npm';
 const COMMAND_TIMEOUT_MS = 30_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const UPDATE_CHECK_MS = 6 * 60 * 60_000;
+/** DinOS's plugins for every session (os/configuration.nix). */
+const SYSTEM_PLUGINS_DIR = '/etc/opencode/plugins';
+const PLUGIN_CHECK_MS = 5 * 60_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const RECONNECT_MS = 3_000;
 const MAX_RECONNECT_MS = 60_000;
@@ -120,6 +132,10 @@ let updating: Promise<void> | null = null;
 let lastUpdateCheck = 0;
 let updateTimer: ReturnType<typeof setInterval> | null = null;
 let stream: AbortController | null = null;
+let pluginTimer: ReturnType<typeof setInterval> | null = null;
+let checkingPlugins = false;
+/** The copy of the system's plugins the server was last restarted to load. */
+let pluginsRestartedFor: string | null = null;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -491,6 +507,7 @@ async function watch(controller: AbortController): Promise<void> {
       delay = RECONNECT_MS;
       update({ connected: true, running: true });
       emitEvent({ type: 'din.connected' });
+      void checkPlugins();
       const decoder = new TextDecoder();
       let buffer = '';
       for await (const chunk of response.body) {
@@ -532,6 +549,66 @@ async function watch(controller: AbortController): Promise<void> {
   }
 }
 
+/** The system's plugins (their folders' names) and the copy they're in, or null off DinOS. */
+function systemPlugins(): { names: string[]; copy: string } | null {
+  try {
+    const names = fs
+      .readdirSync(SYSTEM_PLUGINS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => entry.name);
+    return names.length ? { names, copy: fs.realpathSync(SYSTEM_PLUGINS_DIR) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the server's plugins include one from the system's folder `name`. */
+function hasPlugin(list: unknown, name: string): boolean {
+  if (!Array.isArray(list)) return false;
+  // Its id is the folder (/etc/opencode/plugins/din), its path the file in
+  // whichever copy it was loaded from (/nix/store/…-plugins/din/index.ts).
+  const here = new RegExp(`[/-]plugins/${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$)`);
+  return list.some((plugin) => {
+    if (typeof plugin !== 'object' || plugin === null) return false;
+    const { id, source } = plugin as { id?: unknown; source?: { path?: unknown } };
+    return [id, source?.path].some((value) => typeof value === 'string' && here.test(value));
+  });
+}
+
+/**
+ * Restart the server when it's lost the system's plugins, once nothing is
+ * running in it (see the top of this file).
+ */
+async function checkPlugins(): Promise<void> {
+  if (checkingPlugins || updating || !service) return;
+  const system = systemPlugins();
+  if (!system || pluginsRestartedFor === system.copy) return;
+  checkingPlugins = true;
+  try {
+    const plugins = await request('GET', '/api/plugin', undefined);
+    if (!plugins.ok) return;
+    const { data } = plugins.data as { data?: unknown };
+    const missing = system.names.filter((name) => !hasPlugin(data, name));
+    if (missing.length === 0) return;
+    const active = await request('GET', '/api/session/active', undefined);
+    if (!active.ok) return;
+    const running = (active.data as { data?: unknown }).data;
+    if (typeof running !== 'object' || running === null || Object.keys(running).length > 0) return;
+    const binary = status.binary ?? (await locate());
+    if (!binary) return;
+    pluginsRestartedFor = system.copy;
+    console.warn(`[assistant] OpenCode's server is missing ${missing.join(', ')} from ${SYSTEM_PLUGINS_DIR}; restarting it`);
+    service = null;
+    update({ running: false });
+    await run(binary, ['service', 'restart']);
+    await ensureService();
+  } catch (error) {
+    console.warn('[assistant] checking OpenCode’s plugins:', messageOf(error));
+  } finally {
+    checkingPlugins = false;
+  }
+}
+
 function setEnabled(enabled: boolean): void {
   update({ enabled });
   if (enabled && !stream) {
@@ -549,6 +626,12 @@ function setEnabled(enabled: boolean): void {
   } else if (!enabled && updateTimer) {
     clearInterval(updateTimer);
     updateTimer = null;
+  }
+  if (enabled && !pluginTimer) {
+    pluginTimer = setInterval(() => void checkPlugins(), PLUGIN_CHECK_MS);
+  } else if (!enabled && pluginTimer) {
+    clearInterval(pluginTimer);
+    pluginTimer = null;
   }
 }
 
