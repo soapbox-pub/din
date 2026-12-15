@@ -30,7 +30,7 @@ import {
 } from '@/contexts/WindowChromeContext';
 import { isDarkThemeColor, normalizeThemeColor, themeColorAlpha, themeColorTokens } from '@/lib/themeColor';
 import { useSuperHeld } from '@/lib/superKey';
-import { beginWindowGesture, endWindowGesture } from '@/lib/windowGestures';
+import { beginWindowGesture, endWindowGesture, holdWindowPointer } from '@/lib/windowGestures';
 import { registerWindowChrome, TEAR_AWAY_PX } from '@/lib/windowChromes';
 import {
   createModel,
@@ -1553,7 +1553,7 @@ export const Window = memo(function Window({
       // context menu) bubble here through React, but aren't on the title bar.
       if (!(e.currentTarget as HTMLElement).contains(target)) return;
       startDrag(e);
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      holdWindowPointer(e.currentTarget as HTMLElement, e.pointerId);
     },
     [startDrag],
   );
@@ -1894,7 +1894,7 @@ export const Window = memo(function Window({
   const onResizePointerDown = useCallback(
     (dir: ResizeDir) => (e: React.PointerEvent) => {
       e.stopPropagation();
-      if (startResize(dir, e)) (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      if (startResize(dir, e)) holdWindowPointer(e.currentTarget as HTMLElement, e.pointerId);
     },
     [startResize],
   );
@@ -2028,7 +2028,7 @@ export const Window = memo(function Window({
       } else {
         return;
       }
-      layer.setPointerCapture(e.pointerId);
+      holdWindowPointer(layer, e.pointerId);
       setSuperDragging(true);
     },
     [startDrag, startResize],
