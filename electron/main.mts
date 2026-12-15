@@ -208,7 +208,8 @@ import {
   cancelVideoDownload, isVideoPage, registerVideoDownloads, startVideoDownload, VIDEO_DOWNLOAD_FORMATS, type VideoDownloadFormat,
 } from './video-download.mts';
 import { registerPowerModeHandlers } from './power-mode.mts';
-import { CommandError, runCommand, watchCommand } from './system.mts';
+import { CommandError, runCommand } from './system.mts';
+import { watchSoundServer } from './pulse-events.mts';
 import { becomeWindowsDesktop, isWindows, isWindowsShell, windowsPower } from './windows-shell.mts';
 import { argsForDin, drives, isComputerRoot, isWindowsHidden } from './windows-paths.mts';
 import { LOCAL_FILE_SCHEME, registerFileOpsHandlers, registerLocalFileProtocol } from './files.mts';
@@ -3514,7 +3515,7 @@ function registerSystemEvents(): void {
   void refreshSinkState();
   followAudioDevices();
   watchNetworkManager(() => changed('network'));
-  watchCommand('audio', 'pactl', ['subscribe'], (line) => {
+  watchSoundServer((line) => {
     if (AUDIO_EVENT.test(line)) changed('audio', AUDIO_CARD_REMOVED.test(line));
   });
 }
