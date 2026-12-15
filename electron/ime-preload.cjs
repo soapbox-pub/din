@@ -1,0 +1,99 @@
+// @ts-check
+/* global document, window, innerWidth, innerHeight, requestAnimationFrame, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLIFrameElement, HTMLFrameElement */
+// Session preload for web pages that tells main whether what has the
+// keyboard in a frame is somewhere to type (a text field, a password field,
+// an editable element), and where its caret is.
+//
+// A page Din draws itself (offscreen-pages.mts) never holds the keyboard:
+// its <din-page> in the desktop does, and sends the keys on. An input method
+// (Mozc, a dead key's accent) composes text only in a field it can see, so
+// while the page's focus is on one, the <din-page> keeps the keyboard in a
+// hidden field of its own at the caret, and the input method's text goes to
+// the page from there (src/platform/offscreenPage.ts). Main passes this on
+// only for those pages; for any other, it's dropped.
+//
+// Registered with session.registerPreloadScript in main.mts, so it runs in
+// every frame: a field in an iframe is focused in that frame's document,
+// which its parent never sees into.
+//
+// Stays plain CommonJS (.cjs): sandboxed preloads run through Electron's own
+// loader, which does not support ESM or TypeScript - typed via JSDoc instead.
+
+const { ipcRenderer } = require('electron');
+
+/** The <input> types text is typed into. */
+const TEXT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number', '']);
+
+/**
+ * Whether an element takes typing, and whether it's a password's.
+ * @param {Element | null} el
+ * @returns {{ editable: boolean, password: boolean }}
+ */
+function kindOf(el) {
+  if (el instanceof HTMLInputElement) {
+    const editable = TEXT_TYPES.has(el.type) && !el.disabled && !el.readOnly;
+    return { editable, password: editable && el.type === 'password' };
+  }
+  if (el instanceof HTMLTextAreaElement) return { editable: !el.disabled && !el.readOnly, password: false };
+  if (el instanceof HTMLElement && el.isContentEditable) return { editable: true, password: false };
+  return { editable: false, password: false };
+}
+
+/**
+ * The caret's place in the frame's viewport, as fractions of it (the
+ * focused element's top left where there's no caret to measure).
+ * @param {Element} el
+ */
+function caretOf(el) {
+  let rect = null;
+  const selection = document.getSelection();
+  if (selection && selection.rangeCount > 0 && el instanceof HTMLElement && el.isContentEditable) {
+    const r = selection.getRangeAt(0).getBoundingClientRect();
+    if (r.height > 0) rect = r;
+  }
+  rect ??= el.getBoundingClientRect();
+  const width = innerWidth || 1;
+  const height = innerHeight || 1;
+  return { x: rect.left / width, y: rect.top / height, height: Math.min(rect.height, 64) / height };
+}
+
+let last = '';
+let queued = false;
+
+function report() {
+  queued = false;
+  const el = document.activeElement;
+  // A frame's own focus is its document's; an iframe element focused here
+  // means the field is in that frame, which reports it.
+  if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement) return;
+  const kind = kindOf(el);
+  const state = {
+    editable: kind.editable && document.hasFocus(),
+    password: kind.password,
+    caret: kind.editable && el ? caretOf(el) : null,
+    top: window === window.top,
+  };
+  const key = JSON.stringify(state);
+  if (key === last) return;
+  last = key;
+  ipcRenderer.send('offscreen:editable', state);
+}
+
+/** Report on the next frame, once whatever is moving focus or the caret is done. */
+function soon() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(report);
+}
+
+document.addEventListener('focusin', soon, true);
+document.addEventListener('focusout', soon, true);
+document.addEventListener('selectionchange', () => {
+  if (kindOf(document.activeElement).editable) soon();
+});
+window.addEventListener('focus', soon);
+window.addEventListener('blur', () => {
+  // A hidden page's frames don't draw, so this can't wait for one.
+  queued = false;
+  report();
+});

@@ -37,7 +37,7 @@ interface PageEvent {
  * DOM's names (main sends it on over the DevTools protocol).
  */
 export interface PageInput {
-  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp';
+  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'imeComposition' | 'insertText';
   x?: number;
   y?: number;
   button?: 'left' | 'middle' | 'right';
@@ -55,6 +55,16 @@ export interface PageInput {
   location?: number;
   repeat?: boolean;
   modifiers?: string[];
+  /** In an input method's composition (imeComposition), the selection. */
+  selectionStart?: number;
+  selectionEnd?: number;
+}
+
+/** Where the page is typing (electron/ime-preload.cjs): its caret in fractions of the page. */
+interface TypingState {
+  editable: boolean;
+  password: boolean;
+  caret: { x: number; y: number; height: number } | null;
 }
 
 export interface OffscreenPagesBridge {
@@ -156,6 +166,14 @@ export class DinPageElement extends HTMLElement {
   #pageFullscreen = false;
   /** While held, out of the document and waiting for a surface to take it: what lets it go if none does. */
   #hold: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Where an input method types (a Japanese one, a dead key's accent):
+   * while the page's focus is on somewhere to type, the keyboard is here,
+   * at the page's caret, so the input method can compose in it, and what it
+   * composes goes to the page.
+   */
+  #ime: HTMLInputElement | null = null;
+  #typing: TypingState = { editable: false, password: false, caret: null };
   /** The size the page is laid out at while full screen on one of several monitors, or null for the element's own. */
   #fit: { width: number; height: number } | null = null;
 
@@ -198,19 +216,48 @@ export class DinPageElement extends HTMLElement {
   }
 
   #build(): void {
+    // Its parts are its own: focus on the input method's field shows as this
+    // element's (document.activeElement), as a <webview>'s guest's does.
+    const root = this.attachShadow({ mode: 'open' });
     const canvas = document.createElement('canvas');
     canvas.style.display = 'block';
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.pointerEvents = 'none';
-    this.appendChild(canvas);
+    root.appendChild(canvas);
     this.#canvas = canvas;
     const popup = document.createElement('canvas');
     popup.style.position = 'absolute';
     popup.style.display = 'none';
     popup.style.pointerEvents = 'none';
-    this.appendChild(popup);
+    root.appendChild(popup);
     this.#popup = popup;
+    const ime = document.createElement('input');
+    ime.type = 'text';
+    ime.tabIndex = -1;
+    ime.setAttribute('aria-hidden', 'true');
+    ime.autocomplete = 'off';
+    ime.spellcheck = false;
+    Object.assign(ime.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '1px',
+      height: '16px',
+      padding: '0',
+      border: '0',
+      margin: '0',
+      opacity: '0',
+      color: 'transparent',
+      caretColor: 'transparent',
+      background: 'transparent',
+      outline: 'none',
+      pointerEvents: 'none',
+      fontSize: '16px',
+    });
+    root.appendChild(ime);
+    this.#ime = ime;
+    this.#listenToIme(ime);
     if (getComputedStyle(this).position === 'static') this.style.position = 'relative';
     if (!this.hasAttribute('tabindex')) this.tabIndex = -1;
     // The desktop taking the element out of full screen (Escape, its tab
@@ -305,6 +352,12 @@ export class DinPageElement extends HTMLElement {
       return;
     }
     if (event.type === 'did-attach') return;
+    if (event.type === 'editable') {
+      const d = event.detail as Partial<TypingState>;
+      this.#typing = { editable: d.editable === true, password: d.password === true, caret: d.caret ?? null };
+      this.#syncIme();
+      return;
+    }
     if (event.type === 'enter-html-full-screen') this.#pageFullscreen = true;
     if (event.type === 'leave-html-full-screen') {
       this.#pageFullscreen = false;
@@ -366,6 +419,50 @@ export class DinPageElement extends HTMLElement {
     this.#sendSize();
   }
 
+  /** Put the keyboard where the page is typing: the input method's field while it's somewhere to type, else here. */
+  #syncIme(): void {
+    const ime = this.#ime;
+    if (!ime) return;
+    const ours = document.activeElement === this;
+    const inField = ours && this.shadowRoot?.activeElement === ime;
+    if (!this.#typing.editable) {
+      if (inField) this.focus({ preventScroll: true });
+      return;
+    }
+    const type = this.#typing.password ? 'password' : 'text';
+    if (ime.type !== type) ime.type = type;
+    // At the caret, for the input method's window to open by it.
+    const caret = this.#typing.caret;
+    const left = caret ? caret.x * this.clientWidth : 0;
+    const top = caret ? caret.y * this.clientHeight : 0;
+    const height = caret ? Math.max(16, caret.height * this.clientHeight) : 16;
+    ime.style.left = Math.max(0, Math.min(this.clientWidth - 1, left)) + 'px';
+    ime.style.top = Math.max(0, Math.min(this.clientHeight - height, top)) + 'px';
+    ime.style.height = height + 'px';
+    if (ours && !inField) ime.focus({ preventScroll: true });
+  }
+
+  #listenToIme(ime: HTMLInputElement): void {
+    const text = (data: string) => this.#send({ type: 'insertText', text: data });
+    ime.addEventListener('compositionupdate', (e) => {
+      const data = e.data ?? '';
+      this.#send({ type: 'imeComposition', text: data, selectionStart: data.length, selectionEnd: data.length });
+    });
+    ime.addEventListener('compositionend', (e) => {
+      const data = e.data ?? '';
+      // Nothing composed (Escape): the composition goes away.
+      if (data) text(data);
+      else this.#send({ type: 'imeComposition', text: '', selectionStart: 0, selectionEnd: 0 });
+      ime.value = '';
+    });
+    // Text an input method puts in without composing it first.
+    ime.addEventListener('beforeinput', (e) => {
+      if (e.isComposing || e.inputType === 'insertCompositionText') return;
+      e.preventDefault();
+      if ((e.inputType === 'insertText' || e.inputType === 'insertReplacementText') && e.data) text(e.data);
+    });
+  }
+
   // --- The user's input: the element's DOM events, sent on. ---
 
   #send(input: PageInput): void {
@@ -389,7 +486,7 @@ export class DinPageElement extends HTMLElement {
     this.addEventListener('mousedown', (e) => {
       // A press gives the page the keyboard, as it would a field: the
       // desktop's focus, which is the only focus there is.
-      if (document.activeElement !== this) this.focus({ preventScroll: true });
+      if (!this.contains(document.activeElement)) this.focus({ preventScroll: true });
       this.#send({ type: 'mouseDown', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
       e.preventDefault();
     });
@@ -406,7 +503,8 @@ export class DinPageElement extends HTMLElement {
       this.#send({ type: 'mouseWheel', ...this.#at(e), deltaX: e.deltaX * unit, deltaY: e.deltaY * unit, modifiers: modifiersOf(e) });
     }, { passive: false });
     const key = (type: 'keyDown' | 'keyUp', e: KeyboardEvent) => {
-      if (e.isComposing || e.key === 'Dead' || e.key === 'Process') return;
+      // The input method's (in the field above): what it makes of them comes as text.
+      if (e.isComposing || e.key === 'Dead' || e.key === 'Process' || e.keyCode === 229) return;
       // The page's, not the desktop's: Tab moves focus in the page, keys
       // don't scroll the window it's in.
       e.preventDefault();
@@ -424,10 +522,15 @@ export class DinPageElement extends HTMLElement {
     };
     this.addEventListener('keydown', (e) => key('keyDown', e));
     this.addEventListener('keyup', (e) => key('keyUp', e));
-    this.addEventListener('focus', () => {
+    // The page has the keyboard while this or its input method's field
+    // has it, and loses it only when it goes elsewhere.
+    this.addEventListener('focusin', (e) => {
+      if (this.contains(e.relatedTarget as Node | null)) return;
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'focus', []).catch(() => {});
+      this.#syncIme();
     });
-    this.addEventListener('blur', () => {
+    this.addEventListener('focusout', (e) => {
+      if (this.contains(e.relatedTarget as Node | null)) return;
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'blur', []).catch(() => {});
     });
   }

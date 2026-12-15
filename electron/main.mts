@@ -4524,6 +4524,8 @@ const MEDIA_PRELOAD = path.join(import.meta.dirname, 'media-preload.cjs');
  * (see electron/passwords.mts). Every page gets it, in every frame.
  */
 const PASSWORDS_PRELOAD = path.join(import.meta.dirname, 'passwords-preload.cjs');
+/** Where a page's frames are typing, for the input method of a page Din draws itself (ime-preload.cjs). */
+const IME_PRELOAD = path.join(import.meta.dirname, 'ime-preload.cjs');
 
 /**
  * Absolute path to the session preload that answers pages' WebAuthn requests
@@ -7540,6 +7542,7 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-power-mode', type: 'frame', filePath: POWER_MODE_PRELOAD });
     s.registerPreloadScript({ id: 'din-pointer-lock', type: 'frame', filePath: POINTER_LOCK_PRELOAD });
     s.registerPreloadScript({ id: 'din-picture-in-picture', type: 'frame', filePath: PICTURE_IN_PICTURE_PRELOAD });
+    s.registerPreloadScript({ id: 'din-ime', type: 'frame', filePath: IME_PRELOAD });
     allowScreenSharing(s);
   }
   ipcMain.handle('browser:setPictureInPicture', (event, wcId: unknown, exit: unknown) => {

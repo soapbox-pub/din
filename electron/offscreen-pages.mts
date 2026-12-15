@@ -53,6 +53,8 @@ interface Page {
   size: { width: number; height: number; pixelRatio: number };
   /** A pop-up of the page's own is open (a <select>'s list, a picker). */
   popupOpen: boolean;
+  /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
+  typingFrame: string | null;
 }
 
 const pages = new Map<number, Page>();
@@ -120,7 +122,7 @@ const FORWARDED = [
  * in its CSS pixels, with the DOM's names for keys and buttons.
  */
 interface PageInput {
-  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp';
+  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'imeComposition' | 'insertText';
   x?: number;
   y?: number;
   button?: 'left' | 'middle' | 'right';
@@ -135,9 +137,12 @@ interface PageInput {
   location?: number;
   repeat?: boolean;
   modifiers?: string[];
+  /** An input method's composition so far (imeComposition): the selection in it. */
+  selectionStart?: number;
+  selectionEnd?: number;
 }
 
-const INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp']);
+const INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText']);
 
 /** The DevTools protocol's modifier bits. */
 function modifierBits(modifiers: string[] | undefined): number {
@@ -227,7 +232,7 @@ export function registerOffscreenPages(opts: {
     );
     const contents = win.webContents;
     const id = contents.id;
-    const page: Page = { win, contents, visible: true, inFlight: 0, size, popupOpen: false };
+    const page: Page = { win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     holdDebugger(contents, INPUT_HOLDER);
     pages.set(id, page);
@@ -420,6 +425,22 @@ export function registerOffscreenPages(opts: {
       dbg.sendCommand(method, params).catch(() => {});
     };
 
+    // An input method's text, composed in the element's own field
+    // (ime-preload.cjs): shown in the page as it's composed, then put in.
+    if (raw.type === 'imeComposition') {
+      const text = typeof raw.text === 'string' ? raw.text : '';
+      command('Input.imeSetComposition', {
+        text,
+        selectionStart: finite(raw.selectionStart, 0, text.length, text.length),
+        selectionEnd: finite(raw.selectionEnd, 0, text.length, text.length),
+      });
+      return;
+    }
+    if (raw.type === 'insertText') {
+      if (typeof raw.text === 'string') command('Input.insertText', { text: raw.text });
+      return;
+    }
+
     if (raw.type === 'keyDown' || raw.type === 'keyUp') {
       const text = raw.type === 'keyDown' && typeof raw.text === 'string' ? raw.text : '';
       command('Input.dispatchKeyEvent', {
@@ -497,6 +518,34 @@ export function registerOffscreenPages(opts: {
       modifiers,
       pointerType: 'mouse',
     });
+  });
+
+  // Where a page's frames are typing (ime-preload.cjs, in every page's
+  // frames): for an offscreen page's element, which keeps the keyboard in a
+  // field of its own while the page's focus is on one, for the input method.
+  // The frame with the focus is the one that said so last; another one
+  // letting go of it, after, changes nothing.
+  ipcMain.on('offscreen:editable', (event, raw: unknown) => {
+    const page = pages.get(event.sender.id);
+    const frame = event.senderFrame;
+    if (!page || !frame || !raw || typeof raw !== 'object') return;
+    const state = raw as { editable?: unknown; password?: unknown; caret?: unknown; top?: unknown };
+    const key = `${frame.processId}:${frame.routingId}`;
+    if (state.editable !== true) {
+      if (page.typingFrame !== null && page.typingFrame !== key) return;
+      page.typingFrame = null;
+      send(page.contents.id, 'editable', { editable: false, password: false, caret: null });
+      return;
+    }
+    page.typingFrame = key;
+    // The caret is placed only for the page's own document: a frame's is in
+    // that frame's viewport, whose place in the page isn't known here.
+    let caret: { x: number; y: number; height: number } | null = null;
+    const c = state.caret as { x?: unknown; y?: unknown; height?: unknown } | null;
+    if (frame === page.contents.mainFrame && c && typeof c === 'object') {
+      caret = { x: finite(c.x, -1, 2, 0), y: finite(c.y, -1, 2, 0), height: finite(c.height, 0, 1, 0) };
+    }
+    send(page.contents.id, 'editable', { editable: true, password: state.password === true, caret });
   });
 
   ipcMain.handle('offscreen:call', async (event, id, method: unknown, args: unknown[]) => {

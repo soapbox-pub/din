@@ -1175,7 +1175,7 @@ function offscreenDraw(id, texture, popup) {
 }
 
 /** The input events a page may be sent (see offscreen:input in electron/offscreen-pages.mts). */
-const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp']);
+const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText']);
 
 expose('offscreenPages', {
   /**
@@ -1230,7 +1230,7 @@ expose('offscreenPages', {
     if (!input || !OFFSCREEN_INPUT_TYPES.has(input.type)) return;
     /** @type {Record<string, unknown>} */
     const event = { type: input.type };
-    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'clickCount', 'buttons', 'keyCode', 'location']) {
+    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'clickCount', 'buttons', 'keyCode', 'location', 'selectionStart', 'selectionEnd']) {
       if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];
     }
     for (const key of ['button', 'key', 'code', 'text']) {
