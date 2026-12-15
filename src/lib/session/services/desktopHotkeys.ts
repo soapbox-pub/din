@@ -42,14 +42,16 @@ function focusAreaFor(e: KeyboardEvent): FocusKey | null {
 
 /**
  * Ctrl+= or Ctrl++ (1), Ctrl+- or Ctrl+_ (-1), Ctrl+0 (0): page zoom, with
- * or without Shift (Ctrl+Shift+0 by its key's place: what it types varies).
+ * or without Shift (Ctrl+Shift+0 by its key's place, and first: what it
+ * types varies, and on some layouts, German's, it's "=").
  * Keep in step with shellShortcutForInput in electron/main.mts.
  */
 function zoomStepFor(e: KeyboardEvent): 1 | -1 | 0 | null {
   if (!e.ctrlKey || e.altKey || e.metaKey) return null;
+  if (e.shiftKey ? e.code === 'Digit0' : e.key === '0') return 0;
   if (e.key === '=' || e.key === '+') return 1;
   if (e.key === '-' || e.key === '_') return -1;
-  return (e.shiftKey ? e.code === 'Digit0' : e.key === '0') ? 0 : null;
+  return null;
 }
 
 let assistantHoldTimer: ReturnType<typeof setTimeout> | null = null;

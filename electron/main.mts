@@ -6898,11 +6898,12 @@ function shellShortcutForInput(input: Electron.Input): ShellShortcut | null {
   // is Ctrl++ on most keyboards, Ctrl+Shift+- is Ctrl+_, and Ctrl+Shift+0 is
   // known by its key's place, since what it types varies) they zoom an app's
   // window too (forwardAppZoom). Keep in step with zoomStepFor in
-  // DesktopHotkeys.tsx.
+  // src/lib/session/services/desktopHotkeys.ts.
   if (input.control && !input.alt && !input.meta) {
+    // The 0 key first, with Shift: on some layouts (German) it types "=".
+    if (input.shift ? input.code === 'Digit0' : input.key === '0') return { action: 'zoom-reset' };
     if (input.key === '=' || input.key === '+') return { action: 'zoom-in' };
     if (input.key === '-' || input.key === '_') return { action: 'zoom-out' };
-    if (input.shift ? input.code === 'Digit0' : input.key === '0') return { action: 'zoom-reset' };
   }
   if (input.control && input.shift && !input.alt && !input.meta) {
     const key = input.key.toLowerCase();
