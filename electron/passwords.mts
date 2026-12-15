@@ -1778,7 +1778,7 @@ function cardsIn(db: Kdbx): { id: string; title: string; brand: string; last4: s
 
 async function onField(event: Electron.IpcMainEvent, raw: unknown): Promise<void> {
   const sender = webSender(event);
-  if (!sender) return;
+  if (!sender || options?.isOutOfSight(sender.contents)) return;
   const r = (raw ?? {}) as Record<string, unknown>;
   const kind = typeof r.kind === 'string' && FIELD_KINDS.includes(r.kind) ? (r.kind as FieldKind) : null;
   const fieldRect = parseRect(r.rect);
@@ -1876,7 +1876,7 @@ function codeArrived(): void {
 function onSubmitted(event: Electron.IpcMainEvent, raw: unknown): void {
   const sender = webSender(event);
   const db = vault?.db;
-  if (!sender || !db) return;
+  if (!sender || !db || options?.isOutOfSight(sender.contents)) return;
   const r = (raw ?? {}) as Record<string, unknown>;
   const username = typeof r.username === 'string' ? r.username.trim().slice(0, 1024) : '';
   const password = typeof r.password === 'string' && r.password.length <= 1024 ? r.password : '';
@@ -1954,7 +1954,7 @@ function onCardSubmit(event: Electron.IpcMainEvent): void {
   const contents = sender.contents;
   setTimeout(() => {
     const db = vault?.db;
-    if (!db || contents.isDestroyed()) return;
+    if (!db || contents.isDestroyed() || options?.isOutOfSight(contents)) return;
     const card = typedCard(contents);
     if (!card) return;
     typedCards.delete(contents);
@@ -2136,6 +2136,12 @@ interface Options {
   sendToShell: (channel: string, payload: unknown) => void;
   /** Web pages the browser autofills: tabs (private ones too) and installed web apps. */
   isAutofillGuest: (contents: WebContents) => boolean;
+  /**
+   * Tabs in the Assistant's windows, out of the user's sight: they're still
+   * filled (din browser fill-login), but nothing is drawn for them, which
+   * would show on the user's screen over a page they can't see.
+   */
+  isOutOfSight: (contents: WebContents) => boolean;
 }
 
 function password(value: unknown): string {

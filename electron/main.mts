@@ -167,7 +167,7 @@ import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
-import { claimFileChooser, isAssistantDownload, isAssistantInput, isTabReported, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
+import { claimFileChooser, isAssistantDownload, isAssistantInput, isOutOfSight, isTabReported, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
@@ -7830,6 +7830,7 @@ app.whenReady().then(async () => {
     sendToShell,
     isAutofillGuest: (contents) =>
       shellGuestFromId(contents.id) !== null && isBrowserTabSession(contents.session),
+    isOutOfSight,
   });
   registerPasskeyHandlers({
     assertShellSender,

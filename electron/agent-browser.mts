@@ -286,6 +286,16 @@ export function isAssistantDownload(contents: Electron.WebContents): boolean {
 }
 
 /**
+ * Whether a tab is in one of the Assistant's windows, out of the user's
+ * sight. Nothing the desktop draws for a page (the Passwords autofill, its
+ * offer to save a login) is drawn for one: it would show on the user's
+ * screen over a page they can't see.
+ */
+export function isOutOfSight(contents: Electron.WebContents): boolean {
+  return outOfSight.has(contents.id);
+}
+
+/**
  * Whether the desktop has said whose window a tab is in yet. A tab the
  * Assistant opens straight onto a file (`din browser open` of a download)
  * starts downloading before the desktop has; main waits for its word
