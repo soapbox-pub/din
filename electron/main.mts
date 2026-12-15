@@ -2057,7 +2057,23 @@ function dispatchGuestDrag(
 // X11 it's sized to their union below - so positions are relative to the
 // union's top-left. Reports null for a single display, or in the windowed dev
 // shell, where the viewport is the one monitor.
+//
+// din-shell's window also covers the Assistant's area, past the displays'
+// right edge, where no screen shows it (native/din-compositor/src/session/
+// shell.rs): its size comes in DIN_ASSISTANT_AREA, and the desktop puts it
+// beside the displays the way din-shell does. With one, even a single
+// display is reported, since the window is more than it.
 // ---------------------------------------------------------------------------
+
+/** The Assistant's area's size, in DIPs, where din-shell gives Din's window one. */
+const ASSISTANT_AREA: { width: number; height: number } | null = (() => {
+  if (DEV_URL) return null;
+  const match = /^(\d+)x(\d+)$/.exec(process.env.DIN_ASSISTANT_AREA ?? '');
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? { width, height } : null;
+})();
 
 /** One display, in DIPs relative to the shell window's top-left. */
 interface ShellMonitor {
@@ -2095,7 +2111,7 @@ async function primaryDisplay(displays: Electron.Display[]): Promise<Electron.Di
 async function shellMonitors(): Promise<ShellMonitor[] | null> {
   if (DEV_URL) return null;
   const displays = screen.getAllDisplays();
-  if (displays.length < 2) return null;
+  if (displays.length < 2 && !ASSISTANT_AREA) return null;
   const origin = screenBounds();
   const primary = await primaryDisplay(displays);
   return displays.map((d, i) => ({
@@ -2127,6 +2143,10 @@ function registerMonitorsHandlers(): void {
   ipcMain.handle('monitors:get', (event) => {
     assertShellSender(event);
     return shellMonitors();
+  });
+  ipcMain.handle('monitors:assistant-area', (event) => {
+    assertShellSender(event);
+    return ASSISTANT_AREA;
   });
 }
 

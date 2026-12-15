@@ -910,6 +910,9 @@ expose('monitors', {
   /** The displays, in DIPs relative to the window's top-left, or null. */
   get: () => ipcRenderer.invoke('monitors:get'),
 
+  /** The size of the Assistant's area beside the displays, in DIPs, or null when the window has none. */
+  assistantArea: () => ipcRenderer.invoke('monitors:assistant-area'),
+
   /**
    * Subscribe to display changes. Returns an unsubscribe function.
    * @param {(monitors: unknown) => void} callback

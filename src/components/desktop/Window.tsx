@@ -48,7 +48,7 @@ import {
 import { useAppContext } from '@/hooks/useAppContext';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
-import { useWorkAreas } from '@/contexts/MonitorsContext';
+import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
 import { homeArea, MIN_HEIGHT, MIN_WIDTH, windowRect, type WindowState } from '@/hooks/useWindows';
 import { useWorkspaceTransition } from '@/lib/workspaceTransition';
 import { WINDOW_GESTURE_ATTR } from '@/shared/liquidGlass';
@@ -56,6 +56,7 @@ import type { ResizeEdges } from '@/lib/tiling';
 import { setNativeFullscreen } from '@/lib/nativeDisplay';
 import {
   areaFor,
+  assistantPlace,
   areaNear,
   EVEN_SPLIT,
   hasNeighbor,
@@ -507,6 +508,10 @@ export const Window = memo(function Window({
     return () => setNativeFullscreen(xid, false);
   }, [xid, win.presentation]);
   const areas = useWorkAreas();
+  const monitors = useMonitors();
+  // Where the Assistant's windows are drawn, out of the user's sight, if
+  // din-shell's window has a place for them.
+  const assistantArea = win.assistant ? assistantPlace(monitors, areas) : null;
   // Its monitor is going to or from its workspace: it shows the whole way
   // (src/lib/workspaceTransition.ts), whichever of the two the monitor has.
   const transition = useWorkspaceTransition();
@@ -2086,7 +2091,9 @@ export const Window = memo(function Window({
   // Maximized/tiled windows fill (half) their monitor's work area; the
   // window's own x/y/width/height keep their pre-snap values. A normal
   // window renders at its stored geometry.
-  const rect = windowRect(win, areas);
+  // One of the Assistant's is drawn in its area, whatever its own geometry,
+  // which stays where handToUser brings it from.
+  const rect = assistantArea ?? windowRect(win, areas);
   const geometry: React.CSSProperties = {
     left: rect.x,
     top: rect.y,
@@ -2104,10 +2111,13 @@ export const Window = memo(function Window({
   // requestAnimationFrame loops.
   // So is a window on a workspace its monitor isn't showing, or going to.
   // One of the Assistant's isn't: hidden, its pages would stop drawing and
-  // their timers slow to a crawl. It's drawn over everything instead, too
-  // faint to change a pixel by more than a step of 255 (any fainter and the
-  // compositor skips it, which slows it as hiding would), letting the pointer
-  // through (its classes below).
+  // their timers slow to a crawl. Where din-shell's window has the
+  // Assistant's area, beside the screens and on none of them, it's drawn
+  // there, as any window is, above any of the user's that strays in. Where
+  // it hasn't (the windowed dev shell, another compositor), it's drawn over
+  // everything instead, too faint to change a pixel by more than a step of
+  // 255 (any fainter and the compositor skips it, which slows it as hiding
+  // would), letting the pointer through (its classes below).
   if (win.assistant) geometry.zIndex = ASSISTANT_Z;
   else if (win.minimized || away || hiddenBehind) geometry.visibility = 'hidden';
   // Glass of the accent's color (accentLayer below) leaves the window clear.
@@ -2274,9 +2284,10 @@ export const Window = memo(function Window({
         // title bar and the content round their own corners instead.
         'absolute flex flex-col',
         // The Assistant's, out of sight: important, so no open animation's
-        // keyframes show it.
-        // Nor its glass: blurring all that's under it is work for nothing.
-        win.assistant && 'pointer-events-none! opacity-[0.002]! [&,&_*]:[backdrop-filter:none]!',
+        // keyframes show it. Nor its glass: blurring all that's under it is
+        // work for nothing. Faint only where it's over the user's screens.
+        win.assistant && 'pointer-events-none! [&,&_*]:[backdrop-filter:none]!',
+        win.assistant && !assistantArea && 'opacity-[0.002]!',
         // Open/close animations: a quick macOS-style pop in (fade + zoom
         // from 95%) on mount, and its reverse on close - swapping the
         // classes restarts the element's animation as the exit. CSS

@@ -193,6 +193,12 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(path) = &hotkeys_socket {
         command.env("DIN_SHELL_KEYS", path);
     }
+    // Where Din puts the Assistant's pages (shell.rs): its size, as Din
+    // works out the place from the displays the same way.
+    match state.assistant_area {
+        Some(size) => command.env("DIN_ASSISTANT_AREA", format!("{}x{}", size.w, size.h)),
+        None => command.env("DIN_ASSISTANT_AREA", "0"),
+    };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {

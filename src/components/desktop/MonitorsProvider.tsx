@@ -1,11 +1,14 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { MonitorsContext, type MonitorsLayout } from '@/contexts/MonitorsContext';
 import {
+  assistantAreaRect,
   getMonitorsBridge,
   monitorsSignature,
+  simulatedAssistantArea,
   simulatedMonitors,
   toMonitors,
   type HostMonitor,
+  type Size,
 } from '@/lib/monitors';
 
 /** The current viewport size, kept fresh on resize (zoom changes resize too). */
@@ -38,6 +41,7 @@ function useViewportSize(): { width: number; height: number } {
  */
 export function MonitorsProvider({ children }: { children: React.ReactNode }) {
   const [host, setHost] = useState<HostMonitor[] | null>(simulatedMonitors);
+  const [assistantSize, setAssistantSize] = useState<Size | null>(simulatedAssistantArea);
   const [asked, setAsked] = useState(() => !getMonitorsBridge() || simulatedMonitors() !== null);
   const viewport = useViewportSize();
 
@@ -54,14 +58,24 @@ export function MonitorsProvider({ children }: { children: React.ReactNode }) {
       if (live) setAsked(true);
     });
     const unsubscribe = bridge.onChange(setHost);
+    // Its size is fixed for the session; where it is follows the displays.
+    bridge.assistantArea?.().then(
+      (size) => {
+        if (live) setAssistantSize(size);
+      },
+      () => {},
+    );
     return () => {
       live = false;
       unsubscribe();
     };
   }, []);
 
-  const monitors = toMonitors(host, getMonitorsBridge()?.zoomFactor() ?? 1);
-  const signature = `${monitorsSignature(monitors)}@${viewport.width}x${viewport.height}:${asked}`;
+  const zoom = getMonitorsBridge()?.zoomFactor() ?? 1;
+  const monitors = toMonitors(host, zoom);
+  const assistantArea = assistantAreaRect(host, assistantSize, zoom);
+  const area = assistantArea ? `${assistantArea.x},${assistantArea.y},${assistantArea.width}x${assistantArea.height}` : '';
+  const signature = `${monitorsSignature(monitors)}@${viewport.width}x${viewport.height}:${asked}:${area}`;
   // Rebuilt only when the layout actually changes, so the desktop doesn't
   // re-render for a re-report of the same monitors.
   const layout = useMemo<MonitorsLayout>(
@@ -71,6 +85,7 @@ export function MonitorsProvider({ children }: { children: React.ReactNode }) {
       width: viewport.width,
       height: viewport.height,
       ready: asked,
+      assistantArea,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [signature],

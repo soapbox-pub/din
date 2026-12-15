@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { Monitor, WorkArea } from '@/lib/monitors';
+import type { Monitor, Rect, WorkArea } from '@/lib/monitors';
 
 /** The monitors Din's window spans (see src/lib/monitors.ts). */
 export interface MonitorsLayout {
@@ -12,6 +12,12 @@ export interface MonitorsLayout {
   height: number;
   /** Whether the host's monitors are known yet (until then, the viewport stands in). */
   ready: boolean;
+  /**
+   * Where the Assistant's windows are drawn, beside the monitors and on
+   * none of them (assistantAreaRect), or null where the window has no such
+   * place: then they're drawn over everything, too faint to see (Window).
+   */
+  assistantArea: Rect | null;
 }
 
 export const MonitorsContext = createContext<MonitorsLayout | undefined>(undefined);

@@ -148,6 +148,7 @@ impl State {
         let caret_at = parent + caret.loc;
         let display = self.space.outputs()
             .filter_map(|output| self.space.output_geometry(output))
+            .chain(self.assistant_box())
             .find(|area| area.contains(caret_at))
             .unwrap_or_else(|| self.layout_box());
         let surface = popup.wl_surface();

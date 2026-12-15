@@ -8,6 +8,18 @@
 //! draw at the densest one's: sharp there, and scaled down on the others as
 //! they're composited, the way a hidpi screen beside a low-dpi one works on
 //! a Mac.
+//!
+//! Din's window also covers the Assistant's area: a stretch past the
+//! layout's right edge that no display shows, where Din puts the web pages
+//! the Assistant works in out of the user's sight. Din draws them there as
+//! it draws any window, at full speed, and whatever is drawn for them (a
+//! page's menus, the Passwords autofill) lands there too, never on a screen.
+//! It's not a display: not on the layout, in output management or in screen
+//! copies, and the pointer never goes there. Its size is
+//! DIN_ASSISTANT_AREA (WIDTHxHEIGHT, 1280x800 by default, 0 for none), made
+//! no taller than the layout, which Din is told in the same variable; it's
+//! there from Din's first frame and only moves with the layout, so it never
+//! shifts the screen on its own.
 
 use smithay::{
     delegate_compositor, delegate_xdg_decoration, delegate_xdg_shell,
@@ -46,6 +58,37 @@ use smithay::{
 use tracing::info;
 
 use super::{pip_wobble::PipWobble, state::{ClientState, State}};
+
+/// The Assistant's area unless DIN_ASSISTANT_AREA says otherwise: the size
+/// of its browser windows (src/lib/commands/browserTabs.ts).
+const ASSISTANT_AREA: (i32, i32) = (1280, 800);
+
+/// The Assistant's area's size, from DIN_ASSISTANT_AREA: WIDTHxHEIGHT, or 0
+/// (or off) for none.
+pub fn assistant_area_from_env() -> Option<Size<i32, Logical>> {
+    parse_assistant_area(std::env::var("DIN_ASSISTANT_AREA").ok().as_deref())
+}
+
+fn parse_assistant_area(value: Option<&str>) -> Option<Size<i32, Logical>> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Some(ASSISTANT_AREA.into());
+    };
+    if value == "0" || value == "off" {
+        return None;
+    }
+    let (w, h) = value.split_once('x')?;
+    let (w, h) = (w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?);
+    ((1..=4096).contains(&w) && (1..=4096).contains(&h)).then(|| (w, h).into())
+}
+
+/// Where an area of SIZE goes beside LAYOUT: past its right edge, level
+/// with its top, no taller than it.
+pub fn assistant_rect(layout: Rectangle<i32, Logical>, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (layout.loc.x + layout.size.w, layout.loc.y).into(),
+        (size.w, size.h.min(layout.size.h).max(1)).into(),
+    )
+}
 
 /// What a toplevel has been told so far.
 #[derive(Default)]
@@ -95,6 +138,20 @@ impl PipResizeAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_assistant_area_is_past_the_layout_and_no_taller() {
+        assert_eq!(parse_assistant_area(None), Some((1280, 800).into()));
+        assert_eq!(parse_assistant_area(Some("0")), None);
+        assert_eq!(parse_assistant_area(Some("off")), None);
+        assert_eq!(parse_assistant_area(Some("1024x768")), Some((1024, 768).into()));
+        assert_eq!(parse_assistant_area(Some("huge")), None);
+        let layout = Rectangle::new((0, 0).into(), (2880, 720).into());
+        assert_eq!(
+            assistant_rect(layout, (1280, 800).into()),
+            Rectangle::new((2880, 0).into(), (1280, 720).into()),
+        );
+    }
 
     #[test]
     fn growing_from_the_top_left_keeps_the_bottom_right_fixed() {
@@ -168,7 +225,7 @@ impl State {
     }
 
     fn configure_din(&self, toplevel: &ToplevelSurface) {
-        let layout = self.layout_box();
+        let layout = self.din_box();
         let fullscreen = self.pending.fullscreen;
         toplevel.with_pending_state(|state| {
             state.size = Some(layout.size);
@@ -374,16 +431,22 @@ impl State {
             return;
         };
         let Some(window_loc) = self.space.element_location(window) else { return };
-        // Where the popup is anchored, on the layout; it's kept on that display.
+        // Where the popup is anchored, on the layout; it's kept on that
+        // display, or in the Assistant's area, never brought from there
+        // onto a screen.
         let parent = get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         let anchor = popup.with_pending_state(|state| state.positioner.anchor_rect);
         let point = (window_loc + parent + anchor.loc).to_f64() + anchor.size.to_f64().downscale(2.0);
         let target = self
-            .space
-            .output_under(point)
-            .next()
-            .or_else(|| self.space.outputs().next())
-            .and_then(|o| self.space.output_geometry(o))
+            .assistant_box()
+            .filter(|area| area.to_f64().contains(point))
+            .or_else(|| {
+                self.space
+                    .output_under(point)
+                    .next()
+                    .or_else(|| self.space.outputs().next())
+                    .and_then(|o| self.space.output_geometry(o))
+            })
             .unwrap_or_else(|| self.layout_box());
         let target = Rectangle::new(target.loc - window_loc - parent, target.size);
         popup.with_pending_state(|state| {

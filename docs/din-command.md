@@ -453,10 +453,21 @@ window manager (out of focus, the Dock, the window switcher, `din windows`
 and the saved session; its tabs stay out of the browser's saved session and
 are muted), but it isn't hidden: hidden, a page stops drawing and its timers
 slow to a crawl, and covered, transparent or off the screen the compositor
-drives it at a frame a second. So it's drawn over every window at
-`opacity: 0.002`, which changes a pixel by a step of 255 at most, letting the
-pointer through, its glass off. Screenshots are `capturePage`, the page's own
-surface. `show` (and a hand-off, or a click that would pay) gives the window
+drives it at a frame a second. On DinOS it's drawn in the Assistant's area:
+din-shell makes Din's window run on past the displays' right edge, level with
+their top, where no screen shows it and the pointer never goes
+(`DIN_ASSISTANT_AREA`, 1280×800 by default; `native/din-compositor/src/session/shell.rs`),
+and the desktop puts the Assistant's windows there (`assistantAreaRect`,
+`assistantPlace` in `src/lib/monitors.ts`), drawn as any window is, at full
+speed. Anything drawn for their pages (a page's own menus, which din-shell keeps
+in the area) lands there too, never on the user's screen; the desktop's own
+overlays stay on the primary monitor, as they do with several. Elsewhere (the
+windowed dev shell, another compositor) it's drawn over every window at
+`opacity: 0.002`, which changes a pixel by a step of 255 at most; and there,
+what the desktop draws over a page (the Passwords autofill) would show on the
+user's screen, so Passwords draws nothing for a tab out of sight
+(`isOutOfSight`). Either way it lets the pointer through, its glass off.
+Screenshots are `capturePage`, the page's own surface. `show` (and a hand-off, or a click that would pay) gives the window
 to the user (`handToUser`): onto the workspace they're looking at, in front,
 fitted to the monitor, its tabs heard again; `hide` puts one the Assistant
 opened back. Windows of the Assistant's nobody used for half an hour close.

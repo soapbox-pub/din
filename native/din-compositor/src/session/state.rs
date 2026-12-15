@@ -26,7 +26,7 @@ use smithay::{
             protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
         },
     },
-    utils::{Clock, Logical, Monotonic, Point, Rectangle},
+    utils::{Clock, Logical, Monotonic, Point, Rectangle, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorState, with_states},
@@ -164,6 +164,8 @@ pub struct State {
     pub hotkeys: hotkeys::Hotkeys,
     /// The session program's process: Din.
     pub din_pid: u32,
+    /// The size of the Assistant's area, if it has one (shell.rs).
+    pub assistant_area: Option<Size<i32, Logical>>,
 }
 
 impl State {
@@ -285,6 +287,7 @@ impl State {
             direct: direct::Direct::bind(),
             hotkeys: hotkeys::Hotkeys::bind(),
             din_pid: 0,
+            assistant_area: shell::assistant_area_from_env(),
         };
 
         let formats = state.backend.renderer.shm_formats();
@@ -323,13 +326,27 @@ impl State {
         self.handle.insert_idle(|state| state.queue_redraw_pointer());
     }
 
-    /// The layout's bounding box: what Din's window covers.
+    /// The layout's bounding box: the displays, all of which Din's window covers.
     pub fn layout_box(&self) -> Rectangle<i32, Logical> {
         self.space
             .outputs()
             .filter_map(|o| self.space.output_geometry(o))
             .reduce(|a, b| a.merge(b))
             .unwrap_or_else(|| Rectangle::from_size((1, 1).into()))
+    }
+
+    /// The Assistant's area, if it has one: past the layout's right edge,
+    /// level with its top, no taller than it (shell.rs).
+    pub fn assistant_box(&self) -> Option<Rectangle<i32, Logical>> {
+        let size = self.assistant_area?;
+        let layout = self.layout_box();
+        Some(shell::assistant_rect(layout, size))
+    }
+
+    /// What Din's window covers: the layout, and the Assistant's area beside it.
+    pub fn din_box(&self) -> Rectangle<i32, Logical> {
+        let layout = self.layout_box();
+        self.assistant_box().map_or(layout, |area| layout.merge(area))
     }
 
     /// Where on the layout a surface of Din's (the window or a popup) is.
