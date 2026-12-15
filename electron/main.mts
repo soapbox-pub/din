@@ -166,7 +166,7 @@ import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
-import { claimFileChooser, isAssistantDownload, isAssistantInput, registerAgentBrowserHandlers, trackDownload } from './agent-browser.mts';
+import { claimFileChooser, isAssistantDownload, isAssistantInput, isTabReported, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
@@ -6416,21 +6416,38 @@ async function moveDownload(from: string, to: string): Promise<void> {
   await fs.promises.rm(from, { force: true });
 }
 
-/** Why a download couldn't be put where the user chose, for its chip on the shelf. */
+/**
+ * Why a download couldn't be put where the user chose, for its chip on the
+ * shelf, short enough that the chip's line shows it whole after "Failed:".
+ */
 function saveFailure(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | null)?.code;
-  const why =
-    code === 'EACCES' || code === 'EPERM'
-      ? 'Din isn’t allowed to write in that folder'
-      : code === 'ENOSPC' || code === 'EDQUOT'
-        ? 'the disk is full'
-        : code === 'EROFS'
-          ? 'the disk is read-only'
-          : code === 'ENOENT'
-            ? 'the folder is gone'
-            : code ?? (err instanceof Error ? err.message : String(err));
-  return `Couldn’t be saved there: ${why}`;
+  if (code === 'EACCES' || code === 'EPERM') return 'No permission there';
+  if (code === 'ENOSPC' || code === 'EDQUOT') return 'The disk is full';
+  if (code === 'EROFS') return 'The disk is read-only';
+  if (code === 'ENOENT') return 'The folder is gone';
+  return `Couldn’t be saved there (${code ?? (err instanceof Error ? err.message : String(err))})`;
 }
+
+/**
+ * A name in ~/Downloads for a download that comes down elsewhere first and
+ * moves there when it's done: kept for it with an empty file, so another
+ * download meanwhile doesn't take the same one.
+ */
+function reserveDownloadPath(filename: string): string {
+  for (;;) {
+    const candidate = uniqueDownloadPath(filename);
+    try {
+      fs.writeFileSync(candidate, '', { flag: 'wx' });
+      return candidate;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return candidate;
+    }
+  }
+}
+
+/** How long a download from a tab the desktop hasn't placed yet waits for its word. */
+const TAB_REPORT_WAIT_MS = 3000;
 
 /** A download waiting its turn at its page's picker. */
 interface QueuedDownload {
@@ -6542,7 +6559,12 @@ function registerBrowserDownloadHandlers(): void {
     // Straight to ~/Downloads, without asking: when the user said not to
     // ask, and for the Assistant's own downloads, whose picker would pop up
     // on the user's screen for a page they can't see.
-    if (!downloadPrefs.ask || (page && isAssistantDownload(page))) {
+    const quietly = () => !downloadPrefs.ask || (page !== undefined && !page.isDestroyed() && isAssistantDownload(page));
+    // Whose a tab is, the desktop says once it's set up (isTabReported); one
+    // that downloads before then (the Assistant's `din browser open` straight
+    // onto a file) waits a moment for its word, paused, before either.
+    const known = !downloadPrefs.ask || !page || isTabReported(page);
+    if (known && quietly()) {
       const savePath = uniqueDownloadPath(name);
       item.setSavePath(savePath);
       report(savePath, 'progressing');
@@ -6567,8 +6589,10 @@ function registerBrowserDownloadHandlers(): void {
     let withdrawn = false;
     /** Its picker has been answered or withdrawn, and the page's next one may ask. */
     let asked = false;
-    /** Where the user chose to save it; null until they have. */
+    /** Where it goes: the user's choice, or a name kept for it in ~/Downloads; null until then. */
     let target: string | null = null;
+    /** It goes to ~/Downloads without asking (`target` is a name kept for it there). */
+    let quiet = false;
     /** How the download itself ended, once it has. */
     let ended: 'completed' | 'cancelled' | 'interrupted' | null = null;
 
@@ -6584,10 +6608,16 @@ function registerBrowserDownloadHandlers(): void {
       moveDownload(stagedPath, to).then(
         () => {
           savedDownloads.set(id, path.resolve(to));
+          if (!quiet) {
+            // The next picker opens here, where a file could be saved.
+            downloadPrefs.lastFolder = path.dirname(to);
+            saveDownloadPrefs();
+          }
           reportHere('completed');
           track?.({ state: 'completed', file: to });
         },
         (err: unknown) => {
+          if (quiet) fs.rm(to, { force: true }, () => {});
           reportHere('interrupted', saveFailure(err));
           track?.({ state: 'interrupted' });
         },
@@ -6621,8 +6651,6 @@ function registerBrowserDownloadHandlers(): void {
           return;
         }
         target = chosen;
-        downloadPrefs.lastFolder = path.dirname(chosen);
-        saveDownloadPrefs();
         reportHere('progressing');
         track?.({ state: 'progressing' });
         if (ended === 'completed') place(chosen);
@@ -6642,6 +6670,7 @@ function registerBrowserDownloadHandlers(): void {
       discard();
       track?.({ state });
       if (target) {
+        if (quiet) fs.rm(target, { force: true }, () => {});
         reportHere(state);
         return;
       }
@@ -6654,7 +6683,26 @@ function registerBrowserDownloadHandlers(): void {
       }
       if (state === 'interrupted') reportHere(state);
     });
-    queueForPicker(wcId, page, item, { start, cancel: () => item.cancel() });
+
+    const decide = () => {
+      if (ended === 'cancelled' || ended === 'interrupted') return;
+      if (!quietly()) {
+        queueForPicker(wcId, page, item, { start, cancel: () => item.cancel() });
+        return;
+      }
+      quiet = true;
+      target = reserveDownloadPath(name);
+      if (item.isPaused()) item.resume();
+      reportHere('progressing');
+      track?.({ state: 'progressing', file: target });
+      if (ended === 'completed') place(target);
+    };
+    if (known || !page) {
+      decide();
+      return;
+    }
+    item.pause();
+    void whenTabReported(page, TAB_REPORT_WAIT_MS).then(decide);
   };
   browserSession().on('will-download', onWillDownload);
   privateBrowserSession().on('will-download', onWillDownload);
