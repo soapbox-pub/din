@@ -323,7 +323,27 @@ export function registerOffscreenPages(opts: {
     // page's window.close() is main's to route, like a <webview>'s.
     win.on('close', (event) => event.preventDefault());
     win.on('enter-full-screen', keepHidden);
-    contents.on('enter-html-full-screen', keepHidden);
+    // The page's full screen is its <din-page>'s in the desktop, as a
+    // <webview>'s is its frame's: the element goes full screen, as a user
+    // gesture (the page had one to ask, which the desktop's document
+    // doesn't share), and the page is laid out at its new size. Either one
+    // leaving takes the other out (offscreenPage.ts).
+    contents.on('enter-html-full-screen', () => {
+      keepHidden();
+      send(id, 'enter-html-full-screen');
+      const shell = opts.shell();
+      if (!shell || shell.isDestroyed()) return;
+      shell
+        .executeJavaScript(
+          `(() => {
+            const el = document.querySelector('din-page[data-page-id="${id}"]');
+            if (el && !el.matches(':fullscreen')) el.requestFullscreen().catch(() => el.pageFullscreenRefused?.());
+          })(); void 0`,
+          true,
+        )
+        .catch(() => {});
+    });
+    contents.on('leave-html-full-screen', () => send(id, 'leave-html-full-screen'));
     contents.once('destroyed', () => {
       pages.delete(id);
       send(id, 'destroyed');

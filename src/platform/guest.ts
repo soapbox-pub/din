@@ -238,7 +238,16 @@ export function setGuestHidden(el: GuestElement, hidden: boolean): void {
  * different monitors), and document.fullscreenElement is only the last.
  */
 export function isGuestFullscreen(el: GuestElement): boolean {
+  if (el instanceof DinPageElement) return el.matches(':fullscreen');
   return guestFrame(el)?.matches(':fullscreen') ?? false;
+}
+
+/**
+ * Lay a <din-page>'s full-screen page out at one monitor's size (null: its
+ * own again). A <webview>'s is fitted in main instead (pageFullscreen.fit).
+ */
+export function fitOffscreenGuest(el: GuestElement, size: { width: number; height: number } | null): void {
+  if (el instanceof DinPageElement) el.fitTo(size);
 }
 
 /** The guest's navigation and page controls. All tolerate a guest that isn't attached yet. */

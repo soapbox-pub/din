@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useMonitors } from '@/contexts/MonitorsContext';
 import { contains, getMonitorsBridge, type Monitor } from '@/lib/monitors';
 import { setFullscreenMonitors } from '@/lib/pageFullscreen';
-import { guestElements, guestFrame, guestId, isGuestElement, isGuestFullscreen } from '@/platform/guest';
+import { fitOffscreenGuest, guestElements, guestFrame, guestId, isGuestElement, isGuestFullscreen, isOffscreenGuest, type GuestElement } from '@/platform/guest';
 
 interface PageFullscreenBridge {
   fit(webContentsId: number, width: number, height: number): Promise<void>;
@@ -120,6 +120,8 @@ export function PageFullscreenHost() {
     // The fullscreen pages laid out at a monitor's size, which only leaving
     // fullscreen undoes in the main process.
     const emulated = new Set<number>();
+    // Pages Din draws itself, laid out at their monitor's size (fitOffscreenGuest).
+    let fittedOffscreen = new Set<GuestElement>();
 
     /** The page whose frame EVENT landed on in the desktop, which it was meant for. */
     const pageFor = (event: Event): FittedPage | undefined => {
@@ -191,7 +193,14 @@ export function PageFullscreenHost() {
       ];
       const pageIds = new Set(hosts.map((host) => (isGuestElement(host) ? guestId(host) : null)));
       for (const id of emulated) if (!pageIds.has(id)) emulated.delete(id);
+      const wasFittedOffscreen = fittedOffscreen;
+      fittedOffscreen = new Set();
+      // Those no longer fitted fill their element again.
+      const releaseOffscreen = () => {
+        for (const el of wasFittedOffscreen) if (!fittedOffscreen.has(el)) fitOffscreenGuest(el, null);
+      };
       if (monitorsRef.current.length < 2) {
+        releaseOffscreen();
         // Down to one monitor under pages fitted to another: they fill the
         // whole window again.
         for (const id of emulated) fit(id, window.innerWidth, window.innerHeight);
@@ -201,7 +210,9 @@ export function PageFullscreenHost() {
       const covered: Monitor[] = [];
       for (const host of hosts) {
         const page = isGuestElement(host);
-        const frame = page ? guestFrame(host) : host;
+        // A page Din draws itself is its own frame, and takes its input itself.
+        const offscreen = page && isOffscreenGuest(host);
+        const frame = page && !offscreen ? guestFrame(host) : host;
         if (!frame) continue;
 
         // The window's monitor: the one under the middle of the webview, which
@@ -215,7 +226,7 @@ export function PageFullscreenHost() {
           monitorsRef.current.find((m) => m.primary) ??
           monitorsRef.current[0];
 
-        if (page && !host.shadowRoot?.getElementById(STYLE_ID)) {
+        if (page && !offscreen && !host.shadowRoot?.getElementById(STYLE_ID)) {
           const style = document.createElement('style');
           style.id = STYLE_ID;
           style.textContent = 'iframe::backdrop { background: transparent; }';
@@ -231,12 +242,18 @@ export function PageFullscreenHost() {
         fitted.add(frame);
         if (!covered.includes(monitor)) covered.push(monitor);
 
+        if (offscreen) {
+          fitOffscreenGuest(host, { width: monitor.width, height: monitor.height });
+          fittedOffscreen.add(host);
+          continue;
+        }
         const pageId = page ? guestId(host) : null;
         if (pageId !== null) {
           fit(pageId, monitor.width, monitor.height);
           pages.set(frame, { host, pageId, monitor });
         }
       }
+      releaseOffscreen();
       if (covered.length === 0) return;
       setFullscreenMonitors(covered);
 

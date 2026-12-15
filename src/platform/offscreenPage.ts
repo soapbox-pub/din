@@ -150,6 +150,10 @@ export class DinPageElement extends HTMLElement {
   #resize: ResizeObserver | null = null;
   #zoom = 1;
   #visible = true;
+  /** The page is in full screen (which puts this element in full screen too). */
+  #pageFullscreen = false;
+  /** The size the page is laid out at while full screen on one of several monitors, or null for the element's own. */
+  #fit: { width: number; height: number } | null = null;
 
   connectedCallback(): void {
     if (!this.#canvas) this.#build();
@@ -180,6 +184,16 @@ export class DinPageElement extends HTMLElement {
     this.#popup = popup;
     if (getComputedStyle(this).position === 'static') this.style.position = 'relative';
     if (!this.hasAttribute('tabindex')) this.tabIndex = -1;
+    // The desktop taking the element out of full screen (Escape, its tab
+    // going to the background) takes the page out too.
+    this.addEventListener('fullscreenchange', () => {
+      if (this.matches(':fullscreen')) {
+        this.focus({ preventScroll: true });
+        return;
+      }
+      this.fitTo(null);
+      if (this.#pageFullscreen) this.#exitPageFullscreen();
+    });
     this.style.overflow = 'hidden';
     this.style.outline = 'none';
     this.#listenToInput();
@@ -210,6 +224,8 @@ export class DinPageElement extends HTMLElement {
     }
     this.#id = id;
     byId.set(id, this);
+    // How main finds it, to put it in full screen.
+    this.dataset.pageId = String(id);
     if (this.#canvas && this.#popup) bridge.attachCanvas(id, this.#canvas, this.#popup);
     if (this.#zoom !== 1) void bridge.call(id, 'setZoomFactor', [this.#zoom]).catch(() => {});
     if (!this.#visible) bridge.setVisible(id, false);
@@ -223,6 +239,7 @@ export class DinPageElement extends HTMLElement {
     this.#resize?.disconnect();
     this.#resize = null;
     if (this.#id === null) return;
+    delete this.dataset.pageId;
     byId.delete(this.#id);
     window.dinos?.offscreenPages?.destroy(this.#id);
     this.#id = null;
@@ -230,8 +247,8 @@ export class DinPageElement extends HTMLElement {
 
   #sendSize(): void {
     if (this.#id === null) return;
-    const width = this.clientWidth;
-    const height = this.clientHeight;
+    const width = this.#fit?.width ?? this.clientWidth;
+    const height = this.#fit?.height ?? this.clientHeight;
     if (width <= 0 || height <= 0) return;
     window.dinos?.offscreenPages?.resize(this.#id, width, height, window.devicePixelRatio || 1);
   }
@@ -259,6 +276,11 @@ export class DinPageElement extends HTMLElement {
       return;
     }
     if (event.type === 'did-attach') return;
+    if (event.type === 'enter-html-full-screen') this.#pageFullscreen = true;
+    if (event.type === 'leave-html-full-screen') {
+      this.#pageFullscreen = false;
+      if (document.fullscreenElement === this) void document.exitFullscreen().catch(() => {});
+    }
     const dom = new Event(event.type);
     Object.assign(dom, event.detail);
     this.dispatchEvent(dom);
@@ -285,6 +307,34 @@ export class DinPageElement extends HTMLElement {
     popup.style.width = width + 'px';
     popup.style.height = height + 'px';
     popup.style.display = width > 0 && height > 0 ? 'block' : 'none';
+  }
+
+  /** The desktop wouldn't put the element in full screen: the page leaves it. */
+  pageFullscreenRefused(): void {
+    if (this.#pageFullscreen) this.#exitPageFullscreen();
+  }
+
+  #exitPageFullscreen(): void {
+    if (this.#id === null) return;
+    void window.dinos?.offscreenPages
+      ?.call(this.#id, 'executeJavaScript', ['document.fullscreenElement && document.exitFullscreen().catch(() => {}); void 0', false])
+      .catch(() => {});
+  }
+
+  /**
+   * Lay the page out at a monitor's size while the element is full screen
+   * over all of them (PageFullscreenHost.tsx, which moves and clips the
+   * element onto its monitor), or at the element's own again (null).
+   */
+  fitTo(size: { width: number; height: number } | null): void {
+    if (size?.width === this.#fit?.width && size?.height === this.#fit?.height) return;
+    this.#fit = size;
+    if (this.#canvas) {
+      this.#canvas.style.width = size ? size.width + 'px' : '100%';
+      this.#canvas.style.height = size ? size.height + 'px' : '100%';
+    }
+    this.toggleAttribute('data-fitted', size !== null);
+    this.#sendSize();
   }
 
   // --- The user's input: the element's DOM events, sent on. ---
@@ -425,5 +475,10 @@ export class DinPageElement extends HTMLElement {
 
 /** Define <din-page>, once. */
 export function defineOffscreenPage(): void {
-  if (!customElements.get(OFFSCREEN_TAG)) customElements.define(OFFSCREEN_TAG, DinPageElement);
+  if (customElements.get(OFFSCREEN_TAG)) return;
+  customElements.define(OFFSCREEN_TAG, DinPageElement);
+  // Fitted onto one of several monitors, the rest of them show the desktop.
+  const style = document.createElement('style');
+  style.textContent = `${OFFSCREEN_TAG}[data-fitted]::backdrop { background: transparent; }`;
+  document.head.append(style);
 }
