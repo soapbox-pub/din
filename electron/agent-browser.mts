@@ -295,6 +295,106 @@ export function isOutOfSight(contents: Electron.WebContents): boolean {
   return outOfSight.has(contents.id);
 }
 
+// ---------------------------------------------------------------------------
+// The user's keys stay the user's. A page out of their sight can still get
+// the keyboard for a moment: the Assistant's click in it, or its own
+// autofocus, focuses it as a press would, and the desktop gives the focus
+// back only once it has heard (keepingFocus, Window's `assistant`). Whatever
+// the user typed meanwhile went into the Assistant's page, a field it was
+// filling in, and was missing from theirs. So those keys never reach the
+// page: they're held until the focus is back where the user had it, and
+// then pressed there, in the order they came.
+// ---------------------------------------------------------------------------
+
+/** While above 0, the keys sent to a page are the Assistant's own. */
+let ownKeys = 0;
+
+/** Send the Assistant's own key or character to a page. */
+function sendOwnKey(contents: Electron.WebContents, event: Electron.KeyboardInputEvent): void {
+  ownKeys++;
+  try {
+    contents.sendInputEvent(event);
+  } finally {
+    ownKeys--;
+  }
+}
+
+/** Keys main acts on itself (attachMediaKeys), whichever page has the keyboard. */
+const SYSTEM_KEY = /^(Audio|Media|Brightness|Launch|Mic)/;
+
+/** How long the user's keys are held waiting for the focus to come back. */
+const STRAY_KEYS_MS = 1000;
+
+/** The user's keys held from a page out of their sight, by its WebContents id. */
+const strayKeys = new Map<number, { keys: Electron.Input[]; since: number; timer: NodeJS.Timeout | null }>();
+
+/**
+ * Keep the user's typing out of a guest while it's out of their sight
+ * (main.mts calls it for every <webview> guest, before its other key
+ * handlers). Super's combinations go on as they were: they're the desktop's
+ * shortcuts, which the other handlers forward.
+ */
+export function keepUserKeys(contents: Electron.WebContents): void {
+  const id = contents.id;
+  contents.on('before-input-event', (event, input) => {
+    if (ownKeys > 0 || !outOfSight.has(id) || input.meta) return;
+    if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
+    // The system's keys (sound, brightness, media, switching layouts) are
+    // main's wherever they're pressed; pressed again, they'd act twice.
+    if (SYSTEM_KEY.test(input.key) || input.key === 'Unidentified') return;
+    if (input.key === ' ' && input.control) return;
+    event.preventDefault();
+    let held = strayKeys.get(id);
+    if (!held) strayKeys.set(id, (held = { keys: [], since: Date.now(), timer: null }));
+    held.keys.push(input);
+    if (!held.timer) flushStrayKeys(contents, id);
+  });
+  contents.once('destroyed', () => {
+    const held = strayKeys.get(id);
+    if (held?.timer) clearTimeout(held.timer);
+    strayKeys.delete(id);
+  });
+}
+
+/** Press the held keys where the focus is, once it has left the page. */
+function flushStrayKeys(contents: Electron.WebContents, id: number): void {
+  const held = strayKeys.get(id);
+  if (!held) return;
+  held.timer = null;
+  const gone = contents.isDestroyed();
+  if (!gone && contents.isFocused() && Date.now() - held.since < STRAY_KEYS_MS) {
+    held.timer = setTimeout(() => flushStrayKeys(contents, id), 8);
+    return;
+  }
+  strayKeys.delete(id);
+  // Still in the page after all that: the desktop never took the focus
+  // back, and there's nowhere of the user's to type them.
+  if (!gone && contents.isFocused()) return;
+  const focused = webContents.getAllWebContents().filter((wc) => !wc.isDestroyed() && wc.id !== id && wc.isFocused());
+  const target =
+    focused.find((wc) => wc.getType() === 'webview' && !outOfSight.has(wc.id)) ??
+    focused.find((wc) => wc.getType() === 'window');
+  if (!target) return;
+  for (const input of held.keys) replayKey(target, input);
+}
+
+/** Press a key the user pressed, as they pressed it, in another page. */
+function replayKey(target: Electron.WebContents, input: Electron.Input): void {
+  if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
+  const key = input.key === 'Unidentified' ? '' : input.key;
+  if (!key) return;
+  const modifiers: NonNullable<Electron.InputEvent['modifiers']> = [];
+  if (input.alt) modifiers.push('alt');
+  if (input.control) modifiers.push('control');
+  if (input.shift) modifiers.push('shift');
+  if (input.isAutoRepeat) modifiers.push('isautorepeat');
+  const keyCode = ELECTRON_KEYS[key] ?? key;
+  target.sendInputEvent({ type: input.type, keyCode, modifiers });
+  if (input.type !== 'keyDown' || input.control || input.alt) return;
+  const text = key === 'Enter' ? '\r' : [...key].length === 1 ? key : null;
+  if (text) target.sendInputEvent({ type: 'char', keyCode: text, modifiers });
+}
+
 /**
  * Whether the desktop has said whose window a tab is in yet. A tab the
  * Assistant opens straight onto a file (`din browser open` of a download)
@@ -949,9 +1049,9 @@ function pressKey(page: Page, info: KeyInfo, modifiers: number): void {
   if (modifiers & 8) mods.push('shift');
   const keyCode = ELECTRON_KEYS[info.key] ?? info.key;
   acted(page);
-  page.contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers: mods });
-  if (info.text !== undefined && (modifiers & ~8) === 0) page.contents.sendInputEvent({ type: 'char', keyCode: info.text, modifiers: mods });
-  page.contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers: mods });
+  sendOwnKey(page.contents, { type: 'keyDown', keyCode, modifiers: mods });
+  if (info.text !== undefined && (modifiers & ~8) === 0) sendOwnKey(page.contents, { type: 'char', keyCode: info.text, modifiers: mods });
+  sendOwnKey(page.contents, { type: 'keyUp', keyCode, modifiers: mods });
 }
 
 async function clickAt(dbg: Electron.Debugger, x: number, y: number, options: { button?: string; count?: number }): Promise<void> {
@@ -1081,7 +1181,7 @@ async function typeText(page: Page, ref: unknown, value: unknown, options: unkno
       returnByValue: true,
     });
     if (inserted.result.value !== true) {
-      for (const ch of value) page.contents.sendInputEvent({ type: 'char', keyCode: ch === '\n' ? '\r' : ch });
+      for (const ch of value) sendOwnKey(page.contents, { type: 'char', keyCode: ch === '\n' ? '\r' : ch });
     }
   }
   if (o.submit === true) {
