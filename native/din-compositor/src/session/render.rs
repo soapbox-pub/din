@@ -6,12 +6,12 @@
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, Kind,
+            AsRenderElements, Element, Kind,
             memory::MemoryRenderBufferRenderElement,
             render_elements,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             texture::{TextureBuffer, TextureRenderElement},
-            utils::RescaleRenderElement,
+            utils::{CropRenderElement, RescaleRenderElement},
         },
         gles::{GlesRenderer, GlesTexture},
     },
@@ -39,6 +39,7 @@ render_elements! {
 render_elements! {
     pub OutputElement<=GlesRenderer>;
     Scene=SceneElement,
+    Cropped=CropRenderElement<SceneElement>,
     Zoomed=RescaleRenderElement<SceneElement>,
 }
 
@@ -212,6 +213,24 @@ pub fn elements(
                 .map(|e| OutputElement::Zoomed(RescaleRenderElement::from_element(e, about, scene.zoom)))
                 .collect()
         }
-        None => elements.into_iter().map(OutputElement::Scene).collect(),
+        // Each cut to AREA, as the display shows it: Din's window covers
+        // every display and the Assistant's area beside them (shell.rs), so
+        // whole it's bigger than this one, and the display's primary plane
+        // takes only a buffer that fits it. Cut to it, Din's buffer is still
+        // scanned out as it is there, from where this display's part of it
+        // starts, rather than on an overlay plane above one more buffer.
+        None => {
+            let bounds = Rectangle::from_size(area.size.to_physical_precise_round(scale_xy));
+            elements
+                .into_iter()
+                .filter_map(|e| {
+                    if bounds.contains_rect(e.geometry(scale_xy)) {
+                        Some(OutputElement::Scene(e))
+                    } else {
+                        CropRenderElement::from_element(e, scale_xy, bounds).map(OutputElement::Cropped)
+                    }
+                })
+                .collect()
+        }
     }
 }
