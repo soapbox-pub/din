@@ -395,12 +395,13 @@ export function registerOffscreenPages(opts: {
   });
 
   // Input the desktop sends, the user's: from the element, in its CSS
-  // pixels. It goes in over the DevTools protocol, as a person's input
-  // does: Electron's sendInputEvent can't open a <select>'s list in an
+  // pixels. Keys and clicks go in over the DevTools protocol, as a person's
+  // input does: Electron's sendInputEvent can't open a <select>'s list in an
   // offscreen page, by mouse or by keyboard (checked on Electron 45), where
-  // the protocol's can. Clicks in a pop-up that's open are the exception:
-  // the protocol sends input to the page's own widget, and a press there
-  // closes the pop-up, so those go through sendInputEvent, which takes them
+  // the protocol's can. The wheel (below) and clicks in a pop-up that's
+  // open are the exceptions. The protocol sends input to the page's own
+  // widget, and a press there closes the pop-up, so those clicks go through
+  // sendInputEvent, which takes them
   // to the pop-up where it is (and to the page around it, closing it, as a
   // click outside does).
   ipcMain.on('offscreen:input', (event, id, raw: PageInput | null) => {
@@ -454,16 +455,32 @@ export function registerOffscreenPages(opts: {
       return;
     }
 
+    // The wheel goes as the system's would (sendInputEvent): a Ctrl+wheel
+    // the page doesn't take for itself (a map's zoom does) then zooms the
+    // tab, as a <webview>'s does (zoom-changed, main.mts). Chromium zooms
+    // only for a wheel with ticks, which the protocol's never has, and a
+    // protocol wheel that isn't taken scrolls the page instead; the
+    // protocol's plain wheels also left Chromium mid-scroll, so a native
+    // Ctrl+wheel after them went past the page (checked on Electron 45).
     if (raw.type === 'mouseWheel') {
-      command('Input.dispatchMouseEvent', {
-        type: 'mouseWheel',
-        x: x * toCss,
-        y: y * toCss,
-        deltaX: (typeof raw.deltaX === 'number' ? raw.deltaX : 0) * toCss,
-        deltaY: (typeof raw.deltaY === 'number' ? raw.deltaY : 0) * toCss,
-        modifiers,
-        pointerType: 'mouse',
-      });
+      const deltaX = typeof raw.deltaX === 'number' ? raw.deltaX : 0;
+      const deltaY = typeof raw.deltaY === 'number' ? raw.deltaY : 0;
+      try {
+        // Chromium's deltas are the way the content moves, the DOM's the way the view does.
+        contents.sendInputEvent({
+          type: 'mouseWheel',
+          x: Math.round(x * toDip),
+          y: Math.round(y * toDip),
+          deltaX: -deltaX * toDip,
+          deltaY: -deltaY * toDip,
+          wheelTicksX: -Math.sign(deltaX),
+          wheelTicksY: -Math.sign(deltaY),
+          canScroll: true,
+          modifiers: (raw.modifiers ?? []) as Electron.MouseWheelInputEvent['modifiers'],
+        });
+      } catch {
+        // Nothing to send it to.
+      }
       return;
     }
 
