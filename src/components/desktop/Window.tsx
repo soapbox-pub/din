@@ -30,7 +30,7 @@ import {
 } from '@/contexts/WindowChromeContext';
 import { isDarkThemeColor, normalizeThemeColor, themeColorAlpha, themeColorTokens } from '@/lib/themeColor';
 import { useSuperHeld } from '@/lib/superKey';
-import { beginWindowGesture, endWindowGesture, holdWindowPointer } from '@/lib/windowGestures';
+import { beginWindowGesture, endWindowGesture, holdWindowPointer, releaseWindowPointer } from '@/lib/windowGestures';
 import { registerWindowChrome, TEAR_AWAY_PX } from '@/lib/windowChromes';
 import {
   createModel,
@@ -1438,6 +1438,8 @@ export const Window = memo(function Window({
    */
   const startDrag = useCallback(
     (e: ChromePoint) => {
+      // The Assistant's windows are out of the user's reach.
+      if (win.assistant) return;
       focus(win.id);
       const ws = sectionRef.current?.parentElement?.getBoundingClientRect();
       const wsLeft = ws?.left ?? 0;
@@ -1855,7 +1857,7 @@ export const Window = memo(function Window({
    */
   const startResize = useCallback(
     (dir: ResizeDir, e: ChromePoint) => {
-      if (win.maximized || win.zoomed) return false;
+      if (win.maximized || win.zoomed || win.assistant) return false;
       if (win.tiled) {
         focus(win.id);
         stopWobble(false);
@@ -1893,7 +1895,7 @@ export const Window = memo(function Window({
       beginGesture();
       return true;
     },
-    [focus, win.id, win.x, win.y, win.width, win.height, win.maximized, win.zoomed, win.snapped, win.split, win.monitor, win.tiled, beginGesture, stopWobble],
+    [focus, win.id, win.x, win.y, win.width, win.height, win.maximized, win.zoomed, win.assistant, win.snapped, win.split, win.monitor, win.tiled, beginGesture, stopWobble],
   );
 
   const onResizePointerDown = useCallback(
@@ -2055,6 +2057,42 @@ export const Window = memo(function Window({
     },
     [onResizePointerUp, onSuperPointerUp],
   );
+
+  // A window going back to the Assistant (Hand back) ends whatever gesture
+  // the user had going on it. A drag or resize writes the window's place
+  // straight onto its element, and React, which has already drawn it in the
+  // Assistant's area and has nothing new to write there, would leave it so:
+  // let go, a drag put the window back on the user's screen, at full opacity
+  // and taking no clicks, until it next changed state. A resize is kept, a
+  // drag dropped where it began, and the window put where React has it.
+  const assistant = win.assistant === true;
+  const wasAssistant = useRef(assistant);
+  useLayoutEffect(() => {
+    const became = assistant && !wasAssistant.current;
+    wasAssistant.current = assistant;
+    if (!became) return;
+    const drag = dragState.current;
+    const resizing = resizeState.current !== null;
+    const wobbling = wobblyRef.current !== null;
+    if (!drag && !resizing && !wobbling) return;
+    if (resizing) endResize();
+    dragState.current = null;
+    if (drag?.dwell) window.clearTimeout(drag.dwell.timer);
+    setSnapHint(null);
+    setSuperDragging(false);
+    stopWobble(false);
+    endGesture();
+    if (drag || resizing) releaseWindowPointer();
+    const el = sectionRef.current;
+    if (!el) return;
+    const at = assistantArea ?? windowRect(win, areas);
+    el.style.transform = '';
+    el.style.transformOrigin = '';
+    el.style.left = `${at.x}px`;
+    el.style.top = `${at.y}px`;
+    el.style.width = `${at.width}px`;
+    el.style.height = `${at.height}px`;
+  }, [assistant, assistantArea, areas, win, endResize, stopWobble, endGesture]);
 
   // An app that draws its own title bar (WindowChromeContext) runs the same
   // gestures from its own. The context value is stable, so apps never
