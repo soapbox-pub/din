@@ -341,20 +341,37 @@ function hasCaptureBridge(): boolean {
   return !!getScreenshotBridge()?.captureRegion;
 }
 
+/** A window's snapshot: the image (its `src` the capture's data URL) and, decoded, its bitmap, which its taker closes. */
+interface Capture {
+  image: HTMLImageElement;
+  bitmap: ImageBitmap | null;
+}
+
 /**
  * Snapshot the element as it's on screen now, decoded. Null without the
- * shell's capture bridge (a plain browser).
+ * shell's capture bridge (a plain browser). Decoded off the main thread into
+ * a bitmap, which the effect uploads as it is: from the <img>, WebGL decoded
+ * the JPEG again on the main thread (3 ms a time, twice) before the first
+ * frame. The <img> is decoded only if the bitmap can't be made.
  */
-function captureSection(el: HTMLElement): Promise<HTMLImageElement> | null {
+function captureSection(el: HTMLElement): Promise<Capture> | null {
   const bridge = getScreenshotBridge();
   const captureRegion = bridge?.captureRegion?.bind(bridge);
   if (!captureRegion) return null;
   const r = el.getBoundingClientRect();
   return captureRegion({ x: r.left, y: r.top, width: r.width, height: r.height }).then(async (shot) => {
-    const snapshot = new Image();
-    snapshot.src = shot.dataUrl;
-    await snapshot.decode();
-    return snapshot;
+    const image = new Image();
+    image.src = shot.dataUrl;
+    // From the data URL's bytes, not fetch(): the desktop's CSP has no data: in connect-src.
+    const bitmap = await Promise.resolve()
+      .then(() => {
+        const comma = shot.dataUrl.indexOf(',');
+        const type = shot.dataUrl.slice(5, shot.dataUrl.indexOf(';'));
+        return createImageBitmap(new Blob([Uint8Array.fromBase64(shot.dataUrl.slice(comma + 1))], { type }));
+      })
+      .catch(() => null);
+    if (!bitmap) await image.decode();
+    return { image, bitmap };
   });
 }
 
@@ -1088,24 +1105,21 @@ export const Window = memo(function Window({
         settleZ();
       };
       capture
-        .then((snapshot) => {
-          if (cancelled) return;
+        .then(({ image, bitmap }) => {
+          if (cancelled) {
+            bitmap?.close();
+            return;
+          }
           capturing.current = false;
           dropSnapshot();
-          snapshotRef.current = snapshot;
-          playSnapshot(snapshot);
+          snapshotRef.current = image;
+          bitmapRef.current = bitmap;
+          playSnapshot(image, bitmap);
           // Kept for the next run too, should Din stop before it's restored;
           // once the effect is over, so as not to hold it up.
           window.setTimeout(() => {
-            if (snapshotRef.current === snapshot) keepWindowSnapshot(win.id, snapshot.src);
+            if (snapshotRef.current === image) keepWindowSnapshot(win.id, image.src);
           }, 1000);
-          void createImageBitmap(snapshot).then(
-            (bitmap) => {
-              if (snapshotRef.current === snapshot && !bitmapRef.current) bitmapRef.current = bitmap;
-              else bitmap.close();
-            },
-            () => {},
-          );
         })
         .catch(() => {
           if (cancelled) return;
@@ -1306,12 +1320,15 @@ export const Window = memo(function Window({
       window.clearTimeout(safety);
     };
     capture
-      .then((snapshot) => {
-        if (cancelled) return;
+      .then(({ image, bitmap }) => {
+        if (cancelled) {
+          bitmap?.close();
+          return;
+        }
         const strip = stripHeightOf(stripRef.current);
         const played = runWindowEffect(
           parent,
-          withStrip(snapshot, strip, winRect.width),
+          withStrip(bitmap ?? image, strip, winRect.width),
           effect,
           withStripRect(winRect, strip),
           null,
@@ -1320,6 +1337,8 @@ export const Window = memo(function Window({
           newSeed(),
           () => destroy(win.id),
         );
+        // On the GPU now, if it played.
+        bitmap?.close();
         if (played) el.style.visibility = 'hidden';
         else destroy(win.id);
       })
@@ -1361,9 +1380,13 @@ export const Window = memo(function Window({
         const seed = newSeed();
         let cancelled = false;
         let current: (() => void) | null = null;
+        // The snapshot's bitmap, played out and then back in, closed once it's back or called off.
+        let bitmap: ImageBitmap | null = null;
         const show = () => {
           el.style.visibility = '';
           el.style.pointerEvents = '';
+          bitmap?.close();
+          bitmap = null;
         };
         const done = () => {
           animCancel.current = null;
@@ -1377,9 +1400,13 @@ export const Window = memo(function Window({
         };
         capture
           .then((shot) => {
-            if (cancelled) return;
+            if (cancelled) {
+              shot.bitmap?.close();
+              return;
+            }
+            bitmap = shot.bitmap;
             const strip = stripHeightOf(stripRef.current);
-            const snapshot = withStrip(shot, strip, winRect.width);
+            const snapshot = withStrip(shot.bitmap ?? shot.image, strip, winRect.width);
             const rect = withStripRect(winRect, strip);
             current = runWindowEffect(parent, snapshot, effect, rect, target, 'out', stackZ, seed, () => {
               // Gone for a beat, then back.
