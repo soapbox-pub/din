@@ -11,7 +11,7 @@
 //   - window.dinos.tor: Tor's status and on/off switch for Settings, and the
 //     onion services pages name, for the Web Browser
 //   - window.dinos.firewall: the ports the user lets through the firewall,
-//     for Settings → Firewall (DinOS)
+//     for Settings > Firewall (DinOS)
 //   - window.dinos.display: multi-output arrangement (wlr-randr/xrandr) for the
 //     Settings app
 //   - window.dinos.pageFullscreen: fits a fullscreen web page to its monitor
@@ -23,8 +23,8 @@
 //   - window.dinos.datetime: the system's time zone and clock, for Settings
 //   - window.dinos.hostname: the computer's name, for Settings
 //   - window.dinos.cursor: the pointer's theme and size, for Settings
-//   - window.dinos.mouse: Settings → Mouse, for din-shell
-//   - window.dinos.accessibility: Settings → Accessibility, passed on to Linux apps
+//   - window.dinos.mouse: Settings > Mouse, for din-shell
+//   - window.dinos.accessibility: Settings > Accessibility, passed on to Linux apps
 //   - window.dinos.iconTheme: the icon theme, for Settings and Din's icons
 //   - window.dinos.tray: apps' status icons and their menus, for the menu bar
 //   - window.dinos.menus: web pages' and text fields' right-click menus, drawn by the desktop
@@ -43,7 +43,7 @@
 //   - window.dinos.speech: text to speech with Kokoro, for the desktop's voice
 //     (the assistant's spoken replies, apps' speechSynthesis)
 //   - window.dinos.localModels: AI models on this computer through Ollama, for
-//     Settings → Assistant and `din assistant models`
+//     Settings > Assistant and `din assistant models`
 //   - window.dinos.bluetooth: BlueZ adapter and devices (pairing, connecting), for
 //     the menu bar and Settings
 //   - window.dinos.phone: text messages from the user's phones over Bluetooth,
@@ -57,7 +57,7 @@
 //   - window.dinos.volumes: USB sticks and SD cards, mounted as they're plugged in
 //     and ejected from the Files sidebar
 //   - window.dinos.drive: Din Drive, the encrypted drive at ~/Drive, for
-//     Settings → Drive
+//     Settings > Drive
 //   - window.dinos.flasher: writing disk images (and DinOS) to USB drives, for
 //     `din flasher`; USB Flasher has it through its bridge port
 //   - window.dinos.torrents: BitTorrent transfers, for `din torrents`; Torrents
@@ -65,7 +65,7 @@
 //   - window.dinos.servers: Umbrel apps run as servers by rootless
 //     Podman, for `din servers`; Servers has it through its bridge port
 //   - window.dinos.grammar: checking grammar as you type in every text field,
-//     for Settings → Keyboard
+//     for Settings > Keyboard
 //   - window.dinos.systemMonitor: running processes, CPU, memory and disks, and
 //     ending them, for the System Monitor app
 //   - window.dinos.networkMonitor: pages' requests and programs' connections,
@@ -1290,7 +1290,7 @@ expose('datetime', {
 
 // Computer name bridge (window.dinos.hostname), backed by the hostname:*
 // handlers in electron/hostname.mts: the name nearby devices and the network
-// see, which Settings → About shows and changes.
+// see, which Settings > About shows and changes.
 expose('hostname', {
   /** { name, hostname, canChange }. */
   status: () => ipcRenderer.invoke('hostname:status'),
@@ -1322,7 +1322,7 @@ expose('accessibility', {
   setScreen: (settings) => ipcRenderer.invoke('accessibility:screen', settings),
 });
 
-// Mouse bridge (window.dinos.mouse), backed by electron/mouse.mts: Settings →
+// Mouse bridge (window.dinos.mouse), backed by electron/mouse.mts: Settings >
 // Mouse, for din-shell to apply.
 expose('mouse', {
   /** { available }: whether the settings do anything here (under din-shell). */
@@ -2028,7 +2028,7 @@ expose('printing', {
 });
 
 // Drive bridge (window.dinos.drive), backed by electron/drive.mts: Din Drive,
-// the encrypted drive mounted at ~/Drive, for Settings → Drive and `din drive`.
+// the encrypted drive mounted at ~/Drive, for Settings > Drive and `din drive`.
 expose('drive', {
   /** Whether din-drive is installed, and the running drive's status. */
   state: () => ipcRenderer.invoke('drive:state'),
@@ -2050,7 +2050,7 @@ expose('drive', {
 });
 
 // Grammar bridge (window.dinos.grammar), backed by electron/grammar.mts:
-// checking grammar as you type in every text field, for Settings → Keyboard
+// checking grammar as you type in every text field, for Settings > Keyboard
 // and `din grammar`.
 expose('grammar', {
   /** The settings, how many issues are ignored, and the rules turned off. */
@@ -2207,7 +2207,7 @@ expose('passkeys', {
 });
 
 // Phones (window.dinos.phone), backed by electron/phone.mts: text messages
-// from the user's phones, and files they share, for Settings → Phone,
+// from the user's phones, and files they share, for Settings > Phone,
 // notifications and the `din phone` commands; Messages has them through its bridge port. Types
 // in src/lib/phone.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
@@ -2949,7 +2949,7 @@ expose('airplay', {
 
 // System packages bridge (window.dinos.packages), backed by
 // electron/system-packages.mts: installing what a feature needs from the host
-// system's package manager. Settings → Optional Features does the same off
+// system's package manager. Settings > Optional Features does the same off
 // DinOS, through the features bridge.
 expose('packages', {
   /**
@@ -3542,7 +3542,7 @@ expose('browser', {
 
   /**
    * The search engine the user chose for the Web Browser, for a page's
-   * right-click "Search … for": its name, and its results page with `%s`
+   * right-click "Search ... for": its name, and its results page with `%s`
    * where the query goes.
    * @param {string} name
    * @param {string} url
@@ -3647,7 +3647,7 @@ expose('browser', {
 
   /**
    * Whether a download asks where to save it in Din's picker (Browser
-   * Settings → Ask where to save each download), or goes straight to
+   * Settings > Ask where to save each download), or goes straight to
    * ~/Downloads. Kept by main, in its data.
    * @returns {Promise<boolean>}
    */
@@ -4437,7 +4437,7 @@ expose('blossomHost', {
 // The OS-level nsite store (window.dinos.nsiteStore), backed by the nsite:* handlers
 // in electron/nsite.mts: the signed manifests of the sites Din has opened, and
 // which of them are installed as apps. Hosts are always canonical
-// (`npub1…` or `<pubkeyB36><dtag>`); main rejects anything else.
+// (`npub1...` or `<pubkeyB36><dtag>`); main rejects anything else.
 expose('nsiteStore', {
   /** Summaries of every installed site. */
   installed: () => ipcRenderer.invoke('nsite:installed'),
@@ -4525,7 +4525,7 @@ expose('nappHost', {
 
 // What apps, nsites and web apps do while they're closed (window.dinos.periodicSync),
 // backed by the periodic-sync:* handlers in electron/periodic-sync.mts: their
-// schedules, for Settings → Background Activity and `din background`.
+// schedules, for Settings > Background Activity and `din background`.
 expose('periodicSync', {
   /** Whether anything runs at all, and every app's schedule. */
   status: () => ipcRenderer.invoke('periodic-sync:status'),
@@ -5069,7 +5069,7 @@ expose('apps', {
    */
   revoke: (webContentsId, permission) => ipcRenderer.invoke('dinos-apps:revoke', webContentsId, permission),
   /**
-   * A URL an app window can stream a file from (din-file://<token>/…), good
+   * A URL an app window can stream a file from (din-file://<token>/...), good
    * while that window's page stays loaded.
    * @param {number} webContentsId
    * @param {string} path
