@@ -30,17 +30,28 @@ interface PageEvent {
   state: PageState | null;
 }
 
-/** One of the user's input events, as Electron's sendInputEvent takes it, in the element's CSS pixels. */
+/**
+ * One of the user's input events, in the element's CSS pixels and the
+ * DOM's names (main sends it on over the DevTools protocol).
+ */
 export interface PageInput {
-  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseEnter' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'char';
+  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp';
   x?: number;
   y?: number;
   button?: 'left' | 'middle' | 'right';
+  /** Which buttons are down, as MouseEvent.buttons has them. */
+  buttons?: number;
   clickCount?: number;
+  /** Scrolled by, in CSS pixels, as WheelEvent's deltas (down and right are positive). */
   deltaX?: number;
   deltaY?: number;
-  canScroll?: boolean;
-  keyCode?: string;
+  key?: string;
+  code?: string;
+  keyCode?: number;
+  /** What the key types, if anything. */
+  text?: string;
+  location?: number;
+  repeat?: boolean;
   modifiers?: string[];
 }
 
@@ -55,7 +66,7 @@ export interface OffscreenPagesBridge {
     pixelRatio: number;
   }): Promise<number | null>;
   destroy(id: number): void;
-  attachCanvas(id: number, canvas: HTMLCanvasElement): void;
+  attachCanvas(id: number, canvas: HTMLCanvasElement, popupCanvas: HTMLCanvasElement): void;
   resize(id: number, width: number, height: number, pixelRatio: number): void;
   setVisible(id: number, visible: boolean): void;
   input(id: number, input: PageInput): void;
@@ -86,17 +97,6 @@ function listen(bridge: OffscreenPagesBridge): void {
   listening = true;
   bridge.onEvent((event) => byId.get(event.id)?.pageEvent(event));
 }
-
-/** Electron's names for the keys whose DOM names it doesn't take. */
-const KEY_NAMES: Record<string, string> = {
-  ' ': 'Space',
-  ArrowUp: 'Up',
-  ArrowDown: 'Down',
-  ArrowLeft: 'Left',
-  ArrowRight: 'Right',
-  Meta: 'Super',
-  OS: 'Super',
-};
 
 /** Chromium's cursor names (cursor-changed) as CSS cursors, where they differ or exist. */
 const CURSORS: Record<string, string> = {
@@ -129,12 +129,6 @@ function modifiersOf(e: MouseEvent | KeyboardEvent): string[] {
   if (e.ctrlKey) mods.push('control');
   if (e.altKey) mods.push('alt');
   if (e.metaKey) mods.push('meta');
-  if (e instanceof KeyboardEvent && e.repeat) mods.push('isautorepeat');
-  if (e instanceof MouseEvent) {
-    if (e.buttons & 1) mods.push('leftbuttondown');
-    if (e.buttons & 2) mods.push('rightbuttondown');
-    if (e.buttons & 4) mods.push('middlebuttondown');
-  }
   return mods;
 }
 
@@ -151,6 +145,8 @@ export class DinPageElement extends HTMLElement {
   #creating = false;
   #state: PageState = { url: '', canGoBack: false, canGoForward: false };
   #canvas: HTMLCanvasElement | null = null;
+  /** The page's own pop-up (a <select>'s list, a picker), over the page where Chromium put it. */
+  #popup: HTMLCanvasElement | null = null;
   #resize: ResizeObserver | null = null;
   #zoom = 1;
   #visible = true;
@@ -176,6 +172,13 @@ export class DinPageElement extends HTMLElement {
     canvas.style.pointerEvents = 'none';
     this.appendChild(canvas);
     this.#canvas = canvas;
+    const popup = document.createElement('canvas');
+    popup.style.position = 'absolute';
+    popup.style.display = 'none';
+    popup.style.pointerEvents = 'none';
+    this.appendChild(popup);
+    this.#popup = popup;
+    if (getComputedStyle(this).position === 'static') this.style.position = 'relative';
     if (!this.hasAttribute('tabindex')) this.tabIndex = -1;
     this.style.overflow = 'hidden';
     this.style.outline = 'none';
@@ -207,7 +210,7 @@ export class DinPageElement extends HTMLElement {
     }
     this.#id = id;
     byId.set(id, this);
-    if (this.#canvas) bridge.attachCanvas(id, this.#canvas);
+    if (this.#canvas && this.#popup) bridge.attachCanvas(id, this.#canvas, this.#popup);
     if (this.#zoom !== 1) void bridge.call(id, 'setZoomFactor', [this.#zoom]).catch(() => {});
     if (!this.#visible) bridge.setVisible(id, false);
     this.#resize = new ResizeObserver(() => this.#sendSize());
@@ -247,10 +250,41 @@ export class DinPageElement extends HTMLElement {
       this.style.cursor = CSS_CURSORS.has(css) ? css : 'default';
       return;
     }
+    if (event.type === 'popup-anchor') {
+      this.#placePopup(event.detail);
+      return;
+    }
+    if (event.type === 'popup-closed') {
+      if (this.#popup) this.#popup.style.display = 'none';
+      return;
+    }
     if (event.type === 'did-attach') return;
     const dom = new Event(event.type);
     Object.assign(dom, event.detail);
     this.dispatchEvent(dom);
+  }
+
+  /**
+   * Put the page's pop-up where Chromium does, which is where it takes
+   * clicks: under the element it's for, from its left edge, or over the
+   * element where there's no room under it; kept in the page.
+   */
+  #placePopup(anchor: Record<string, unknown>): void {
+    const popup = this.#popup;
+    if (!popup) return;
+    const ratio = window.devicePixelRatio || 1;
+    const width = popup.width / ratio;
+    const height = popup.height / ratio;
+    const x = Number(anchor.x) || 0;
+    const y = Number(anchor.y) || 0;
+    const below = y + (Number(anchor.height) || 0);
+    const top = below + height > this.clientHeight && y - height >= 0 ? y - height : below;
+    const left = Math.max(0, Math.min(x, this.clientWidth - width));
+    popup.style.left = left + 'px';
+    popup.style.top = top + 'px';
+    popup.style.width = width + 'px';
+    popup.style.height = height + 'px';
+    popup.style.display = width > 0 && height > 0 ? 'block' : 'none';
   }
 
   // --- The user's input: the element's DOM events, sent on. ---
@@ -277,47 +311,40 @@ export class DinPageElement extends HTMLElement {
       // A press gives the page the keyboard, as it would a field: the
       // desktop's focus, which is the only focus there is.
       if (document.activeElement !== this) this.focus({ preventScroll: true });
-      this.#send({ type: 'mouseDown', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', clickCount: e.detail || 1, modifiers: modifiersOf(e) });
+      this.#send({ type: 'mouseDown', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
       e.preventDefault();
     });
     this.addEventListener('mouseup', (e) => {
-      this.#send({ type: 'mouseUp', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', clickCount: e.detail || 1, modifiers: modifiersOf(e) });
+      this.#send({ type: 'mouseUp', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
     });
-    this.addEventListener('mousemove', (e) => this.#send({ type: 'mouseMove', ...this.#at(e), modifiers: modifiersOf(e) }));
-    this.addEventListener('mouseenter', (e) => this.#send({ type: 'mouseEnter', ...this.#at(e), modifiers: modifiersOf(e) }));
-    this.addEventListener('mouseleave', (e) => this.#send({ type: 'mouseLeave', ...this.#at(e), modifiers: modifiersOf(e) }));
+    this.addEventListener('mousemove', (e) => this.#send({ type: 'mouseMove', ...this.#at(e), buttons: e.buttons, modifiers: modifiersOf(e) }));
+    this.addEventListener('mouseleave', () => this.#send({ type: 'mouseLeave' }));
     // The page's own right-click menu comes from its right press (main draws it).
     this.addEventListener('contextmenu', (e) => e.preventDefault());
     this.addEventListener('wheel', (e) => {
       e.preventDefault();
       const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? this.clientHeight : 1;
-      this.#send({
-        type: 'mouseWheel',
-        ...this.#at(e),
-        deltaX: -e.deltaX * unit,
-        deltaY: -e.deltaY * unit,
-        canScroll: true,
-        modifiers: modifiersOf(e),
-      });
+      this.#send({ type: 'mouseWheel', ...this.#at(e), deltaX: e.deltaX * unit, deltaY: e.deltaY * unit, modifiers: modifiersOf(e) });
     }, { passive: false });
-    this.addEventListener('keydown', (e) => {
-      if (e.isComposing) return;
-      const keyCode = KEY_NAMES[e.key] ?? e.key;
-      if (!keyCode || keyCode === 'Unidentified' || keyCode === 'Dead') return;
+    const key = (type: 'keyDown' | 'keyUp', e: KeyboardEvent) => {
+      if (e.isComposing || e.key === 'Dead' || e.key === 'Process') return;
       // The page's, not the desktop's: Tab moves focus in the page, keys
       // don't scroll the window it's in.
       e.preventDefault();
-      const modifiers = modifiersOf(e);
-      this.#send({ type: 'keyDown', keyCode, modifiers });
-      const text = typedText(e);
-      if (text !== null) this.#send({ type: 'char', keyCode: text, modifiers });
-    });
-    this.addEventListener('keyup', (e) => {
-      const keyCode = KEY_NAMES[e.key] ?? e.key;
-      if (!keyCode || keyCode === 'Unidentified' || keyCode === 'Dead') return;
-      e.preventDefault();
-      this.#send({ type: 'keyUp', keyCode, modifiers: modifiersOf(e) });
-    });
+      const text = type === 'keyDown' ? typedText(e) : null;
+      this.#send({
+        type,
+        key: e.key,
+        code: e.code,
+        keyCode: e.keyCode,
+        ...(text !== null ? { text } : {}),
+        location: e.location,
+        repeat: e.repeat,
+        modifiers: modifiersOf(e),
+      });
+    };
+    this.addEventListener('keydown', (e) => key('keyDown', e));
+    this.addEventListener('keyup', (e) => key('keyUp', e));
     this.addEventListener('focus', () => {
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'focus', []).catch(() => {});
     });

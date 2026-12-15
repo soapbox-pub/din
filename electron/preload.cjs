@@ -1128,7 +1128,7 @@ function gpuDraw(id) {
 sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, buffer) => {
   // An offscreen page's frame (electron/offscreen-pages.mts), drawn and let go.
   if (buffer && typeof buffer === 'object' && typeof buffer.page === 'number') {
-    offscreenDraw(buffer.page, importedSharedTexture);
+    offscreenDraw(buffer.page, importedSharedTexture, buffer.popup === true);
     return;
   }
   gpuTextures.set(buffer, importedSharedTexture);
@@ -1145,13 +1145,16 @@ sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, buffer)
 
 /** @type {Map<number, HTMLCanvasElement>} page id -> canvas */
 const offscreenCanvases = new Map();
+/** @type {Map<number, HTMLCanvasElement>} page id -> its pop-up's canvas */
+const offscreenPopupCanvases = new Map();
 
 /**
  * @param {number} id
  * @param {Electron.SharedTextureImported} texture
+ * @param {boolean} popup a frame of the page's pop-up (a <select>'s list), not of the page
  */
-function offscreenDraw(id, texture) {
-  const canvas = offscreenCanvases.get(id);
+function offscreenDraw(id, texture, popup) {
+  const canvas = (popup ? offscreenPopupCanvases : offscreenCanvases).get(id);
   if (!canvas) {
     texture.release();
     return;
@@ -1171,8 +1174,8 @@ function offscreenDraw(id, texture) {
   }
 }
 
-/** The input events a page may be sent, as Electron's sendInputEvent takes them. */
-const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseEnter', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'char']);
+/** The input events a page may be sent (see offscreen:input in electron/offscreen-pages.mts). */
+const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp']);
 
 expose('offscreenPages', {
   /**
@@ -1192,15 +1195,18 @@ expose('offscreenPages', {
   /** @param {number} id */
   destroy: (id) => {
     offscreenCanvases.delete(id);
+    offscreenPopupCanvases.delete(id);
     ipcRenderer.send('offscreen:destroy', id);
   },
   /**
-   * Draw the page's frames into this canvas from now on.
+   * Draw the page's frames into this canvas from now on, and its pop-ups' into the other.
    * @param {number} id
    * @param {HTMLCanvasElement} canvas
+   * @param {HTMLCanvasElement} popupCanvas
    */
-  attachCanvas: (id, canvas) => {
+  attachCanvas: (id, canvas, popupCanvas) => {
     if (canvas instanceof HTMLCanvasElement) offscreenCanvases.set(id, canvas);
+    if (popupCanvas instanceof HTMLCanvasElement) offscreenPopupCanvases.set(id, popupCanvas);
   },
   /**
    * The element's size in CSS pixels, and its devicePixelRatio.
@@ -1224,13 +1230,13 @@ expose('offscreenPages', {
     if (!input || !OFFSCREEN_INPUT_TYPES.has(input.type)) return;
     /** @type {Record<string, unknown>} */
     const event = { type: input.type };
-    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'clickCount']) {
-      if (typeof input[key] === 'number') event[key] = input[key];
+    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'clickCount', 'buttons', 'keyCode', 'location']) {
+      if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];
     }
-    for (const key of ['button', 'keyCode']) {
+    for (const key of ['button', 'key', 'code', 'text']) {
       if (typeof input[key] === 'string') event[key] = input[key];
     }
-    if (input.canScroll === true) event.canScroll = true;
+    if (input.repeat === true) event.repeat = true;
     if (Array.isArray(input.modifiers)) event.modifiers = input.modifiers.filter((m) => typeof m === 'string');
     ipcRenderer.send('offscreen:input', id, event);
   },
@@ -1253,7 +1259,10 @@ expose('offscreenPages', {
      * @param {{ id: number, type: string, detail: Record<string, unknown>, state: { url: string, canGoBack: boolean, canGoForward: boolean } | null }} payload
      */
     const listener = (_event, payload) => {
-      if (payload && payload.type === 'destroyed') offscreenCanvases.delete(payload.id);
+      if (payload && payload.type === 'destroyed') {
+        offscreenCanvases.delete(payload.id);
+        offscreenPopupCanvases.delete(payload.id);
+      }
       callback(payload);
     };
     ipcRenderer.on('offscreen:event', listener);

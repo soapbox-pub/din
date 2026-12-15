@@ -31,9 +31,13 @@ export function makingOffscreenGuest<T extends { webContents: Electron.WebConten
   }
 }
 
-/** The WebContents being made right now (in 'web-contents-created') is an offscreen page's. */
+/**
+ * The WebContents being made right now (in 'web-contents-created') is an
+ * offscreen page's. Electron calls every offscreen window's 'offscreen', ours
+ * or not, so it takes being made here too.
+ */
 function beingMadeOffscreen(contents: Electron.WebContents): boolean {
-  return makingOffscreen && contents.getType() === 'window' && !offscreenIds.has(contents.id);
+  return makingOffscreen && contents.getType() === 'offscreen' && !offscreenIds.has(contents.id);
 }
 
 /** Whether a WebContents is an offscreen page (offscreen-pages.mts). */

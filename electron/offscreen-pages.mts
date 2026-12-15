@@ -22,6 +22,10 @@
 
 import { BrowserWindow, ipcMain, session, sharedTexture } from 'electron';
 import { makingOffscreenGuest } from './guest-kind.mts';
+import { holdDebugger } from './guest-debugger.mts';
+
+/** Our hold on a page's DevTools connection (guest-debugger.mts), for the user's input. */
+const INPUT_HOLDER = 'offscreen-input';
 
 /** What the desktop asks for, as a <webview>'s attributes would. */
 interface PageRequest {
@@ -47,9 +51,51 @@ interface Page {
   inFlight: number;
   /** The CSS size and ratio the desktop last gave. */
   size: { width: number; height: number; pixelRatio: number };
+  /** A pop-up of the page's own is open (a <select>'s list, a picker). */
+  popupOpen: boolean;
 }
 
 const pages = new Map<number, Page>();
+
+/**
+ * Run in a page: the place of the element whose pop-up is open (a <select>,
+ * or an input's picker), in the page's CSS pixels, or null when none is.
+ */
+const OPEN_POPUP_OWNER = `(() => {
+  let open = null;
+  try { open = document.querySelector('select:open, input:open'); } catch { return null; }
+  if (!open) return null;
+  const r = open.getBoundingClientRect();
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
+})()`;
+
+/**
+ * Run in a page: tell it whether it's hidden (HIDDEN is replaced), as a
+ * background tab's is. An offscreen page is always visible to Chromium, and
+ * nothing Electron has changes that (hiding or minimizing its window, the
+ * internal message a <webview>'s guest takes, stopPainting: checked on
+ * Electron 45), so its document says so itself, and fires visibilitychange
+ * as Chromium would. Painting stops with it, and with that its animation frames.
+ */
+const SET_VISIBILITY = `(() => {
+  const hidden = HIDDEN;
+  const key = Symbol.for('din.visibility');
+  const d = document;
+  if (!d[key]) {
+    Object.defineProperty(d, key, { value: { hidden: false } });
+    Object.defineProperty(d, 'visibilityState', { configurable: true, get: () => (d[key].hidden ? 'hidden' : 'visible') });
+    Object.defineProperty(d, 'hidden', { configurable: true, get: () => d[key].hidden });
+  }
+  if (d[key].hidden === hidden) return;
+  d[key].hidden = hidden;
+  d.dispatchEvent(new Event('visibilitychange'));
+})(); void 0`;
+
+/** Tell a page whether it shows, now (and each new document, while hidden). */
+function tellVisibility(page: Page): void {
+  if (page.contents.isDestroyed()) return;
+  page.contents.executeJavaScript(SET_VISIBILITY.replace('HIDDEN', String(!page.visible))).catch(() => {});
+}
 
 /** Frames handed to the shell and not yet taken: more and the page waits. */
 const MAX_IN_FLIGHT = 2;
@@ -69,18 +115,41 @@ const FORWARDED = [
   'render-process-gone',
 ] as const;
 
-/** The input events the desktop may send a page. */
-const INPUT_TYPES = new Set([
-  'mouseDown',
-  'mouseUp',
-  'mouseMove',
-  'mouseEnter',
-  'mouseLeave',
-  'mouseWheel',
-  'keyDown',
-  'keyUp',
-  'char',
-]);
+/**
+ * The user's input, as the desktop sends it from <din-page>'s DOM events:
+ * in its CSS pixels, with the DOM's names for keys and buttons.
+ */
+interface PageInput {
+  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp';
+  x?: number;
+  y?: number;
+  button?: 'left' | 'middle' | 'right';
+  buttons?: number;
+  clickCount?: number;
+  deltaX?: number;
+  deltaY?: number;
+  key?: string;
+  code?: string;
+  keyCode?: number;
+  text?: string;
+  location?: number;
+  repeat?: boolean;
+  modifiers?: string[];
+}
+
+const INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp']);
+
+/** The DevTools protocol's modifier bits. */
+function modifierBits(modifiers: string[] | undefined): number {
+  let bits = 0;
+  for (const m of modifiers ?? []) {
+    if (m === 'alt') bits |= 1;
+    else if (m === 'control') bits |= 2;
+    else if (m === 'meta') bits |= 4;
+    else if (m === 'shift') bits |= 8;
+  }
+  return bits;
+}
 
 /** A page's navigation state, sent with every event so the element can answer synchronously. */
 function stateOf(contents: Electron.WebContents) {
@@ -149,19 +218,68 @@ export function registerOffscreenPages(opts: {
             session: session.fromPartition(request.partition),
             // Pages paint on, though no window shows them: the desktop does.
             backgroundThrottling: false,
+            // A page's full screen is the desktop's to show: its window
+            // stays as it is, and out of sight (see enter-html-full-screen).
+            disableHtmlFullscreenWindowResize: true,
             offscreen: { useSharedTexture: true, deviceScaleFactor: size.pixelRatio / zoom },
           },
         }),
     );
     const contents = win.webContents;
     const id = contents.id;
-    const page: Page = { win, contents, visible: true, inFlight: 0, size };
+    const page: Page = { win, contents, visible: true, inFlight: 0, size, popupOpen: false };
+    // The user's input goes in over the DevTools protocol (see offscreen:input).
+    holdDebugger(contents, INPUT_HOLDER);
     pages.set(id, page);
     contents.setFrameRate(60);
+
+    // A pop-up of the page's own (a <select>'s list, a date or color
+    // picker) comes as frames of its own, with no word of where it is. It
+    // goes where Chromium put it: under the element it's for, or over it
+    // where there's no room below, which the desktop works out from the
+    // element's place, asked of the page while it's open.
+    let popupWatch: NodeJS.Timeout | null = null;
+    const popupClosed = () => {
+      if (popupWatch) clearInterval(popupWatch);
+      popupWatch = null;
+      page.popupOpen = false;
+      send(id, 'popup-closed');
+    };
+    const popupOpened = () => {
+      if (popupWatch) return;
+      page.popupOpen = true;
+      const locate = async () => {
+        if (contents.isDestroyed()) return popupClosed();
+        const rect = await contents.executeJavaScript(OPEN_POPUP_OWNER).catch(() => null);
+        if (!rect) return popupClosed();
+        // The page's CSS pixels, zoomed, are DIPs; the desktop's CSS pixels are those over the shell's zoom.
+        const scale = contents.getZoomFactor() / shellZoom(opts.shell());
+        send(id, 'popup-anchor', {
+          x: rect.x * scale,
+          y: rect.y * scale,
+          width: rect.width * scale,
+          height: rect.height * scale,
+        });
+      };
+      popupWatch = setInterval(() => void locate(), 150);
+      void locate();
+    };
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument && popupWatch) popupClosed();
+    });
+    // A new document starts out visible: a hidden page's is told otherwise.
+    contents.on('dom-ready', () => {
+      if (!page.visible) tellVisibility(page);
+    });
+    contents.once('destroyed', () => {
+      if (popupWatch) clearInterval(popupWatch);
+    });
 
     contents.on('paint', (event) => {
       const texture = event.texture;
       if (!texture) return;
+      const popup = texture.textureInfo.widgetType === 'popup';
+      if (popup) popupOpened();
       const shell = opts.shell();
       if (!page.visible || page.inFlight >= MAX_IN_FLIGHT || !shell || shell.isDestroyed()) {
         texture.release();
@@ -179,7 +297,7 @@ export function registerOffscreenPages(opts: {
       }
       page.inFlight++;
       sharedTexture
-        .sendSharedTexture({ frame: shell.mainFrame, importedSharedTexture: imported }, { page: id })
+        .sendSharedTexture({ frame: shell.mainFrame, importedSharedTexture: imported }, { page: id, popup })
         .catch(() => {})
         .finally(() => {
           page.inFlight--;
@@ -193,6 +311,19 @@ export function registerOffscreenPages(opts: {
       });
     }
     contents.on('cursor-changed', (_event, type) => send(id, 'cursor-changed', { cursorType: type }));
+    // A page going full screen puts its window into full screen, which shows
+    // it: on the user's screen, as a native window of its own. It never shows.
+    const keepHidden = () => {
+      if (win.isDestroyed()) return;
+      if (win.isFullScreen()) win.setFullScreen(false);
+      if (win.isVisible()) win.hide();
+    };
+    win.on('show', keepHidden);
+    // Nothing closes it but the desktop (destroy(), which skips 'close'): a
+    // page's window.close() is main's to route, like a <webview>'s.
+    win.on('close', (event) => event.preventDefault());
+    win.on('enter-full-screen', keepHidden);
+    contents.on('enter-html-full-screen', keepHidden);
     contents.once('destroyed', () => {
       pages.delete(id);
       send(id, 'destroyed');
@@ -240,22 +371,95 @@ export function registerOffscreenPages(opts: {
     } else {
       page.contents.stopPainting();
     }
+    tellVisibility(page);
   });
 
   // Input the desktop sends, the user's: from the element, in its CSS
-  // pixels, laid out in the page's DIPs here.
-  ipcMain.on('offscreen:input', (event, id, input: { type?: unknown } | null) => {
+  // pixels. It goes in over the DevTools protocol, as a person's input
+  // does: Electron's sendInputEvent can't open a <select>'s list in an
+  // offscreen page, by mouse or by keyboard (checked on Electron 45), where
+  // the protocol's can. Clicks in a pop-up that's open are the exception:
+  // the protocol sends input to the page's own widget, and a press there
+  // closes the pop-up, so those go through sendInputEvent, which takes them
+  // to the pop-up where it is (and to the page around it, closing it, as a
+  // click outside does).
+  ipcMain.on('offscreen:input', (event, id, raw: PageInput | null) => {
     const page = pageFor(event, id);
-    if (!page || !input || typeof input.type !== 'string' || !INPUT_TYPES.has(input.type)) return;
-    const zoom = shellZoom(opts.shell());
-    const out: Record<string, unknown> = { ...input };
-    if (typeof out.x === 'number') out.x = Math.round(out.x * zoom);
-    if (typeof out.y === 'number') out.y = Math.round(out.y * zoom);
-    try {
-      page.contents.sendInputEvent(out as unknown as Electron.MouseInputEvent);
-    } catch {
-      // A key name Electron doesn't know: nothing to press.
+    if (!page || !raw || typeof raw.type !== 'string' || !INPUT_TYPES.has(raw.type)) return;
+    const contents = page.contents;
+    const dbg = contents.debugger;
+    // Desktop CSS pixels to DIPs, and DIPs to the page's CSS pixels.
+    const toDip = shellZoom(opts.shell());
+    const toCss = toDip / (contents.getZoomFactor() || 1);
+    const x = typeof raw.x === 'number' ? raw.x : 0;
+    const y = typeof raw.y === 'number' ? raw.y : 0;
+    const modifiers = modifierBits(raw.modifiers);
+    const command = (method: string, params: Record<string, unknown>) => {
+      if (!dbg.isAttached()) holdDebugger(contents, INPUT_HOLDER);
+      dbg.sendCommand(method, params).catch(() => {});
+    };
+
+    if (raw.type === 'keyDown' || raw.type === 'keyUp') {
+      const text = raw.type === 'keyDown' && typeof raw.text === 'string' ? raw.text : '';
+      command('Input.dispatchKeyEvent', {
+        type: raw.type === 'keyUp' ? 'keyUp' : text ? 'keyDown' : 'rawKeyDown',
+        modifiers,
+        key: typeof raw.key === 'string' ? raw.key : '',
+        code: typeof raw.code === 'string' ? raw.code : '',
+        windowsVirtualKeyCode: typeof raw.keyCode === 'number' ? raw.keyCode : 0,
+        nativeVirtualKeyCode: typeof raw.keyCode === 'number' ? raw.keyCode : 0,
+        text,
+        unmodifiedText: text,
+        autoRepeat: raw.repeat === true,
+        location: typeof raw.location === 'number' ? raw.location : 0,
+      });
+      return;
     }
+
+    if (page.popupOpen && (raw.type === 'mouseDown' || raw.type === 'mouseUp' || raw.type === 'mouseMove')) {
+      const electronModifiers = [...(raw.modifiers ?? [])];
+      if (raw.type === 'mouseDown') electronModifiers.push(`${raw.button ?? 'left'}buttondown`);
+      try {
+        contents.sendInputEvent({
+          type: raw.type,
+          x: Math.round(x * toDip),
+          y: Math.round(y * toDip),
+          button: raw.button ?? 'left',
+          clickCount: typeof raw.clickCount === 'number' ? raw.clickCount : 1,
+          modifiers: electronModifiers as Electron.MouseInputEvent['modifiers'],
+        });
+      } catch {
+        // Nothing to send it to.
+      }
+      return;
+    }
+
+    if (raw.type === 'mouseWheel') {
+      command('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: x * toCss,
+        y: y * toCss,
+        deltaX: (typeof raw.deltaX === 'number' ? raw.deltaX : 0) * toCss,
+        deltaY: (typeof raw.deltaY === 'number' ? raw.deltaY : 0) * toCss,
+        modifiers,
+        pointerType: 'mouse',
+      });
+      return;
+    }
+
+    const type = raw.type === 'mouseDown' ? 'mousePressed' : raw.type === 'mouseUp' ? 'mouseReleased' : 'mouseMoved';
+    // Gone from the page: the pointer is nowhere over it, so nothing stays hovered.
+    const away = raw.type === 'mouseLeave';
+    command('Input.dispatchMouseEvent', {
+      type,
+      x: away ? -1 : x * toCss,
+      y: away ? -1 : y * toCss,
+      button: type === 'mouseMoved' ? 'none' : (raw.button ?? 'left'),
+      buttons: typeof raw.buttons === 'number' ? raw.buttons : 0,
+      clickCount: typeof raw.clickCount === 'number' ? raw.clickCount : type === 'mouseMoved' ? 0 : 1,
+      modifiers,
+      pointerType: 'mouse',
+    });
   });
 
   ipcMain.handle('offscreen:call', async (event, id, method: unknown, args: unknown[]) => {
