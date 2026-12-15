@@ -54,6 +54,7 @@ import type { MailBridge } from '@/lib/mail';
 import type { VolumesBridge } from '@/lib/volumes';
 import type { DriveSetupBridge } from '@/lib/drive';
 import type { PasswordsBridge } from '@/lib/passwords';
+import type { GpgBridge } from '@/shared/fileSignatures';
 import type { PhoneAppBridge } from '@/lib/phone';
 import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
@@ -1481,6 +1482,16 @@ export function installDin(transport: Transport): void {
         }
         p.onChanged = (cb: (state: unknown) => void) => sys.on('passwords', 'passwords:changed', (s) => cb(s));
         system.passwords = p as unknown as PasswordsBridge;
+      }
+      if (permissions.has('gpg')) {
+        await sys.ready('gpg');
+        const g: Record<string, unknown> = {};
+        const channels = { keyring: 'keyring', createKey: 'create-key', previewKeyData: 'preview-key-data', importKeyData: 'import-key-data', publicKey: 'public-key', removeKey: 'remove-key' };
+        for (const [m, channel] of Object.entries(channels)) {
+          g[m] = (...args: unknown[]) => sys.call('gpg', `file-signatures:${channel}`, args);
+        }
+        g.onChanged = (cb: () => void) => sys.on('gpg', 'file-signatures:changed', () => cb());
+        system.gpg = g as unknown as GpgBridge;
       }
       if (permissions.has('vms')) {
         await sys.ready('vms');

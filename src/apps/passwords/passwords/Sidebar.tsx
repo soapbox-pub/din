@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
-import { CreditCard, Folder, FolderPlus, KeyRound, Lock, Pencil, Settings, ShieldCheck, Star, StickyNote, Trash2 } from 'lucide-react';
+import { CreditCard, Folder, FolderPlus, Key, KeyRound, Lock, Pencil, Settings, ShieldCheck, Star, StickyNote, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { cn } from '@/lib/utils';
@@ -64,6 +64,7 @@ export function Sidebar({
   onEmptyTrash,
   onSettings,
   onLock,
+  keyCount,
   actions,
   className,
 }: {
@@ -76,6 +77,8 @@ export function Sidebar({
   onEmptyTrash: () => void;
   onSettings: () => void;
   onLock: () => void;
+  /** How many GnuPG keys there are, or null where there's no keyring to show (no `gpg`). */
+  keyCount: number | null;
   /** The app's actions, beside its name. */
   actions?: ReactNode;
   className?: string;
@@ -92,6 +95,10 @@ export function Sidebar({
           {FIXED.map(({ section: s, name, badge }) => (
             <Row key={name} active={sameSection(s, section)} onClick={() => onSection(s)} badge={badge} name={name} count={itemsIn(list, s).length} />
           ))}
+          {/* GnuPG's keys, beside the vault as Keychain Access keeps them. */}
+          {keyCount !== null && (
+            <Row active={section.type === 'keys'} onClick={() => onSection({ type: 'keys' })} badge={<Badge icon={Key} />} name="Keys" count={keyCount} />
+          )}
         </div>
 
         <div className="space-y-0.5">

@@ -9,7 +9,7 @@ export const filesArea: Area = {
   name: 'files',
   summary: 'Files: create and verify detached OpenPGP signatures',
   commands: [
-    command('files', 'signing-keys', 'List GnuPG signing keys and their fingerprints', [], async () => {
+    command('files', 'signing-keys', 'List GnuPG keys that can sign, with their fingerprints (din gpg list shows the whole keyring, and din gpg create makes one)', [], async () => {
       const bridge = need(getSignatureBridge(), 'File signatures');
       const keys = await call(bridge.keys());
       return {

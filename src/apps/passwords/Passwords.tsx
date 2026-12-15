@@ -24,6 +24,8 @@ import { toast } from '@/shared/toast';
 import { ContentPane, SearchField, ToolButton } from '@/shared/appChrome';
 import { flushPane, focusRing, listRowClass, titleSearch, toolIcon } from '@/shared/appChromeStyles';
 import { ImportWindow } from './passwords/ImportWindow';
+import { ImportKeysWindow, KeysNewMenu, KeysPane, NewKeyWindow } from './passwords/Keys';
+import { openKeysWindow, useGpg, useKeyring } from './passwords/gpgKeys';
 import { ItemDetail } from './passwords/ItemDetail';
 import { ItemEditor } from './passwords/ItemEditor';
 import { ItemIcon } from './passwords/ItemIcon';
@@ -57,8 +59,13 @@ function launchedItem({ params }: Launch): string | null {
   return typeof params.item === 'string' ? params.item : null;
 }
 
-function windowKind({ params }: Launch): PasswordsWindow | null {
-  return params.window === 'settings' || params.window === 'import' ? params.window : null;
+function windowKind({ params }: Launch): PasswordsWindow | 'new-key' | 'import-keys' | null {
+  return params.window === 'settings' || params.window === 'import' || params.window === 'new-key' || params.window === 'import-keys' ? params.window : null;
+}
+
+/** Whether a launch asks for the Keys section (Sign File's "Open Passwords", `din gpg open`). */
+function launchedKeys({ params }: Launch): boolean {
+  return params.section === 'keys';
 }
 
 function TitleBar({ children, className }: { children?: React.ReactNode; className?: string }) {
@@ -88,7 +95,19 @@ export function Passwords() {
   const { data: state, isLoading } = useVaultState();
   // A window opened for the app's settings or an import, rather than the vault.
   const [kind] = useState(() => windowKind(windowLaunch()));
-  useWindowTitle(kind === 'settings' ? 'Passwords Settings' : kind === 'import' ? 'Import Passwords' : 'Passwords');
+  const gpg = useGpg();
+  // The Keys section, shown even while the vault's locked or not made yet.
+  const [keysOpen, setKeysOpen] = useState(() => launchedKeys(windowLaunch()));
+  useOnLaunch((launch) => {
+    if (launchedKeys(launch)) setKeysOpen(true);
+  });
+  useWindowTitle(
+    kind === 'settings' ? 'Passwords Settings' : kind === 'import' ? 'Import Passwords' : kind === 'new-key' ? 'New Key' : kind === 'import-keys' ? 'Import Keys' : 'Passwords',
+  );
+
+  // GnuPG's windows need GnuPG, not the vault.
+  if (kind === 'new-key') return <NewKeyWindow />;
+  if (kind === 'import-keys') return <ImportKeysWindow />;
 
   let body: React.ReactNode;
   if (!bridge) {
@@ -100,10 +119,12 @@ export function Passwords() {
         <Skeleton className="h-6 w-56" />
       </div>
     );
+  } else if ((!state.exists || state.locked) && gpg && keysOpen && !kind) {
+    return <LockedKeys onBack={() => setKeysOpen(false)} />;
   } else if (!state.exists) {
-    body = <SetupScreen computerPassword={state.computerPassword} />;
+    body = <SetupScreen computerPassword={state.computerPassword} onKeys={gpg ? () => setKeysOpen(true) : undefined} />;
   } else if (state.locked) {
-    body = <LockScreen />;
+    body = <LockScreen onKeys={gpg ? () => setKeysOpen(true) : undefined} />;
   } else if (kind === 'settings') {
     return <SettingsWindow state={state} />;
   } else if (kind === 'import') {
@@ -113,7 +134,7 @@ export function Passwords() {
       // No background of its own: the sidebar sits on the window's glass, and
       // the list and item on the solid pane beside it.
       <div className="@container/passwords relative flex h-full w-full text-foreground">
-        <Vault state={state} />
+        <Vault state={state} keysLaunched={keysOpen} />
       </div>
     );
   }
@@ -123,6 +144,30 @@ export function Passwords() {
       <ContentPane inset={false} className="border-t-0">
         {body}
       </ContentPane>
+    </div>
+  );
+}
+
+/**
+ * The Keys section while the vault's locked (or not made yet): GnuPG's
+ * keys aren't the vault's, and its lock doesn't keep them, so they're
+ * reachable without unlocking it.
+ */
+function LockedKeys({ onBack }: { onBack: () => void }) {
+  const [search, setSearch] = useState('');
+  return (
+    <div className="@container/passwords flex h-full w-full flex-col text-foreground">
+      <TitleBar>
+        <Button variant="ghost" size="sm" onClick={onBack}>
+          <ChevronLeft className="size-4.5" strokeWidth={1.75} aria-hidden />
+          Passwords
+        </Button>
+        <SearchField aria-label="Search Keys" placeholder="Search Keys" value={search} onValueChange={setSearch} className={titleSearch} />
+        <KeysNewMenu />
+      </TitleBar>
+      <div className={cn('flex min-h-0 min-w-0 flex-1 overflow-hidden border-t border-border/60 bg-background @3xl/passwords:mx-2 @3xl/passwords:mb-2 @3xl/passwords:rounded-2xl @3xl/passwords:border-t-0 @3xl/passwords:clay', flushPane)}>
+        <KeysPane search={search} />
+      </div>
     </div>
   );
 }
@@ -148,10 +193,12 @@ type Editing = { initial: PasswordItem | BlankItem } | null;
 /** A name typed for a new folder or a renamed one. */
 type FolderPrompt = { mode: 'new' } | { mode: 'rename'; id: string; name: string } | null;
 
-function Vault({ state }: { state: PasswordsState }) {
+function Vault({ state, keysLaunched }: { state: PasswordsState; keysLaunched: boolean }) {
   const bridge = useBridge()!;
   const { data: list } = useVaultList(true);
-  const [section, setSection] = useState<Section>({ type: 'all' });
+  const gpg = useGpg();
+  const { data: keys } = useKeyring(!!gpg);
+  const [section, setSection] = useState<Section>(() => (keysLaunched && gpg ? { type: 'keys' } : { type: 'all' }));
   const [chosen, setSelected] = useState<string | null>(() => launchedItem(windowLaunch()));
   const [editing, setEditing] = useState<Editing>(null);
   const [search, setSearch] = useState('');
@@ -165,6 +212,13 @@ function Vault({ state }: { state: PasswordsState }) {
   const listRef = useRef<HTMLUListElement>(null);
 
   useOnLaunch((launch) => {
+    if (launchedKeys(launch) && gpg) {
+      setSection({ type: 'keys' });
+      setSearch('');
+      setEditing(null);
+      setSelected(null);
+      return;
+    }
     const item = launchedItem(launch);
     if (!item) return;
     setSection({ type: 'all' });
@@ -236,7 +290,8 @@ function Vault({ state }: { state: PasswordsState }) {
       searchRef.current?.focus();
     } else if (mod && e.key.toLowerCase() === 'n' && !editing) {
       e.preventDefault();
-      startNew('login');
+      if (section.type === 'keys') openKeysWindow('new-key');
+      else startNew('login');
     } else if (mod && e.key.toLowerCase() === 'l') {
       e.preventDefault();
       void bridge.lock();
@@ -273,7 +328,9 @@ function Vault({ state }: { state: PasswordsState }) {
 
   // New (or, in Recently Deleted, Delete All): beside the name in the
   // sidebar's title, or the search while the sidebar's hidden.
-  const newItem = section.type === 'trash' ? (
+  const newItem = section.type === 'keys' ? (
+    <KeysNewMenu />
+  ) : section.type === 'trash' ? (
     <Button variant="ghost" size="sm" disabled={items.length === 0} onClick={() => setEmptying(true)}>
       Delete All
     </Button>
@@ -325,6 +382,7 @@ function Vault({ state }: { state: PasswordsState }) {
             onEmptyTrash={() => setEmptying(true)}
             onSettings={() => openPasswordsWindow('settings')}
             onLock={() => void bridge.lock()}
+            keyCount={gpg ? (keys?.length ?? 0) : null}
             actions={newItem}
             className={cn(
               sidebarOpen ? 'absolute inset-y-0 left-0 z-30 flex bg-background shadow-xl' : 'hidden',
@@ -388,6 +446,10 @@ function Vault({ state }: { state: PasswordsState }) {
             </TitleBar>
           </div>
           <div className={cn('flex min-h-0 min-w-0 flex-1 overflow-hidden border-t border-border/60 bg-background @3xl/passwords:mr-2 @3xl/passwords:mb-2 @3xl/passwords:rounded-2xl @3xl/passwords:border-t-0 @3xl/passwords:clay', flushPane)}>
+          {section.type === 'keys' ? (
+            <KeysPane search={search} />
+          ) : (
+          <>
           <section
             aria-label={sectionTitle(section, list)}
             className={cn(
@@ -449,6 +511,8 @@ function Vault({ state }: { state: PasswordsState }) {
               )}
             </div>
           </main>
+          </>
+          )}
           </div>
         </div>
       </div>
@@ -473,7 +537,7 @@ function Vault({ state }: { state: PasswordsState }) {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => deleting && void bridge.deleteForever(deleting).catch(fail)}
             >
               Delete
@@ -493,7 +557,7 @@ function Vault({ state }: { state: PasswordsState }) {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => removingPasskey && void bridge.removePasskey(removingPasskey).catch(fail)}
             >
               Remove Passkey
@@ -510,7 +574,7 @@ function Vault({ state }: { state: PasswordsState }) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={() => void bridge.emptyTrash().catch(fail)}>
+            <AlertDialogAction variant="destructive" onClick={() => void bridge.emptyTrash().catch(fail)}>
               Delete All
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -528,7 +592,7 @@ function Vault({ state }: { state: PasswordsState }) {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => {
                 if (!deletingFolder) return;
                 if (section.type === 'folder' && section.id === deletingFolder) selectSection({ type: 'all' });

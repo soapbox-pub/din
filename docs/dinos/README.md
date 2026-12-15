@@ -33,7 +33,7 @@ interface Dinos {
 
   // Files and terminals
   fs: FsBridge;
-  fileSignatures: FileSignaturesBridge; // Linux only; not granted to app ports
+  fileSignatures: FileSignaturesBridge; // OpenPGP keyring and signatures; Linux, desktop only
   volumes: VolumesBridge;
   pty: PtyBridge;
   indd: InddBridge;
@@ -151,7 +151,7 @@ directly by components.
 | Area | Namespaces |
 |---|---|
 | Session and boot | `boot`, `session`, `bootScreen`, `lock`, `erase`, `power`, `installer`, `updater`, `features`, `firmware` |
-| Files and terminals | `fs`, `volumes`, `drive`, `flasher`, `torrents`, `pty`, `indd`, `passwords` |
+| Files and terminals | `fs`, `fileSignatures`, `volumes`, `drive`, `flasher`, `torrents`, `pty`, `indd`, `passwords` |
 | Network | `wifi`, `vpn`, `tor`, `siteLocations`, `bluetooth`, `bluetoothLogin`, `phone`, `airplay` |
 | Displays and input | `display`, `monitors`, `zoom`, `brightness`, `keyboard`, `mouse`, `cursor`, `iconTheme`, `screenshot`, `dictation`, `shellShortcuts` |
 | Sound and media | `audio`, `media`, `capture` (Studio's takes and live streams) |
