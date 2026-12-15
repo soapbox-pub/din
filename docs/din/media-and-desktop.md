@@ -43,7 +43,9 @@ without changing its aspect ratio.
 Turn off **Wobbly Picture-in-Picture** in Settings → Effects to stop the
 video window wobbling without changing other windows. Reduce Motion also
 turns off wobble. Security Options temporarily hides the video window.
-Closing the source tab ends Picture-in-Picture.
+Closing the source tab ends Picture-in-Picture, and so does the page removing
+the video (a site moving on to another of its pages): the video stops, as the
+HTML spec has it, rather than playing on with nothing left to control it.
 
 From a shell, use `din browser pip <tab-id>` or add `--off` to return the video
 to its tab. `din browser audio` lists the IDs of tabs making sound.
