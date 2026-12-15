@@ -147,7 +147,8 @@ const STATUS_ITEMS = {
   account: AccountMenuItem,
 } satisfies Record<Exclude<TaskbarItem, 'start' | 'apps' | 'clock'>, React.ComponentType>;
 
-const STATUS_SELECTOR = '[data-taskbar-status] button';
+/** The arrow keys go along every button on the bar but the apps', which go among themselves. */
+const BAR_BUTTONS = 'button:not([data-focus-area="dock"] button)';
 
 function TaskbarSurface() {
   const { config } = useAppContext();
@@ -204,8 +205,11 @@ function TaskbarSurface() {
     <footer
       ref={barRef}
       aria-label="Taskbar"
-      data-focus-area="status"
-      onKeyDown={(e) => moveAmongItems(e, STATUS_SELECTOR, vertical ? 'vertical' : 'horizontal')}
+      // Ctrl+F2 lands on its Start button, as the menu bar's Apps button
+      // (with Start hidden, the clock, or else the first item there is),
+      // and Ctrl+F8 on its status icons.
+      data-focus-area="menu-bar"
+      onKeyDown={(e) => moveAmongItems(e, BAR_BUTTONS, vertical ? 'vertical' : 'horizontal')}
       className={cn(
         'z-20 grid shrink-0 cursor-default select-none items-stretch gap-1 tracking-tight',
         // Give the apps the spare room. Balance the ends when the center has a visible button.
@@ -233,61 +237,57 @@ function TaskbarSurface() {
       </ContextMenu>
       {layout.hidden.includes('start') && <StartMenu sizes={sizes} hidden />}
       {TASKBAR_ALIGNMENTS.map((alignment) => (
-          <div
-            key={alignment}
-            data-taskbar-zone={alignment}
-            className={cn(
-              // Empty space hits the taskbar menu; controls keep their own menus.
-              'pointer-events-none z-0 flex gap-1 [&_button]:pointer-events-auto',
-              vertical && 'flex-col',
-              alignment === 'center' && 'justify-center-safe',
-              alignment === 'end' && 'justify-end-safe',
-            )}
-          >
-            {groupStatusItems(layout[alignment]).map((item) => {
-              if (item === 'start') {
-                return (
-                  <div key={item} data-focus-area="menu-bar" className="contents">
-                    <StartMenu sizes={sizes} />
-                  </div>
-                );
-              }
-              if (item === 'apps') {
-                return (
-                  <TaskButtons
-                    key={item}
-                    sizes={sizes}
-                    alignment={alignment}
-                    separate={config.taskbarButtons === 'separate'}
-                    unpinnedOrder={unpinnedOrder}
-                    setUnpinnedOrder={setUnpinnedOrder}
-                  />
-                );
-              }
-              if (item === 'clock') {
-                return (
-                  <div key={item} data-taskbar-fixed data-taskbar-status className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
-                    <ClockMenuItem />
-                  </div>
-                );
-              }
+        <div
+          key={alignment}
+          data-taskbar-zone={alignment}
+          className={cn(
+            // Empty space hits the taskbar menu; controls keep their own menus.
+            'pointer-events-none z-0 flex gap-1 [&_button]:pointer-events-auto',
+            vertical && 'flex-col',
+            alignment === 'center' && 'justify-center-safe',
+            alignment === 'end' && 'justify-end-safe',
+          )}
+        >
+          {groupStatusItems(layout[alignment]).map((item) => {
+            if (item === 'start') {
+              return <StartMenu key={item} sizes={sizes} />;
+            }
+            if (item === 'apps') {
               return (
-                <div
-                  key={item[0]}
-                  data-taskbar-fixed
-                  data-taskbar-status
-                  role="group"
-                  aria-label="Status"
-                  className={cn('flex shrink-0 items-center gap-1 empty:hidden', vertical ? 'flex-wrap justify-center px-1' : 'pl-1')}
-                >
-                  {item.map((id) => {
-                    const Indicator = STATUS_ITEMS[id];
-                    return <Indicator key={id} />;
-                  })}
+                <TaskButtons
+                  key={item}
+                  sizes={sizes}
+                  alignment={alignment}
+                  separate={config.taskbarButtons === 'separate'}
+                  unpinnedOrder={unpinnedOrder}
+                  setUnpinnedOrder={setUnpinnedOrder}
+                />
+              );
+            }
+            if (item === 'clock') {
+              return (
+                <div key={item} data-taskbar-fixed className={cn('flex shrink-0 items-stretch', vertical ? 'px-0.5' : 'py-0.5')}>
+                  <ClockMenuItem />
                 </div>
               );
-            })}
-          </div>
+            }
+            return (
+              <div
+                key={item[0]}
+                data-taskbar-fixed
+                data-focus-area="status"
+                role="group"
+                aria-label="Status"
+                className={cn('flex shrink-0 items-center gap-1 empty:hidden', vertical ? 'flex-wrap justify-center px-1' : 'pl-1')}
+              >
+                {item.map((id) => {
+                  const Indicator = STATUS_ITEMS[id];
+                  return <Indicator key={id} />;
+                })}
+              </div>
+            );
+          })}
+        </div>
       ))}
     </footer>
   );

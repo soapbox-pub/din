@@ -38,9 +38,12 @@ export function currentArea(): FocusArea | null {
 
 /** Give the keyboard to a part of the desktop; false when it isn't on screen. */
 export function focusArea(area: FocusArea): boolean {
-  const areas = document.querySelectorAll<HTMLElement>(`[data-focus-area="${area}"]`);
-  const first = Array.from(areas).flatMap((el) =>
-    focusablesIn(el).filter((item) => item.closest('[data-focus-area]') === el))[0];
+  // Its own first control, ahead of one in a part nested in it (the
+  // taskbar's Start button before its status icons); but with all of its own
+  // hidden (a bar laid out without them), the first one in it at all.
+  const areas = [...document.querySelectorAll<HTMLElement>(`[data-focus-area="${area}"]`)];
+  const first = areas.flatMap((el) => focusablesIn(el).filter((item) => item.closest('[data-focus-area]') === el))[0]
+    ?? areas.flatMap((el) => focusablesIn(el))[0];
   if (!first) return false;
   if (!currentArea()) {
     const active = document.activeElement;
