@@ -167,7 +167,7 @@ import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
-import { claimFileChooser, isAssistantDownload, isAssistantInput, isOutOfSight, isTabReported, keepUserKeys, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
+import { claimFileChooser, isAssistantDownload, isAssistantInput, isOutOfSight, isTabReported, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
@@ -8364,10 +8364,6 @@ app.on('web-contents-created', (_event, contents) => {
   contents.setMaxListeners(30);
   if (isWindows) translateSends(contents);
 
-  // The user's typing never goes into a page of the Assistant's, out of
-  // their sight, which had the keyboard for a moment: first, so no other
-  // handler takes it for theirs.
-  if (contents.getType() === 'webview') keepUserKeys(contents);
   // Brightness and volume keys arrive as ordinary keyboard input to whichever
   // contents holds focus (shell or any guest), so hook them everywhere.
   attachMediaKeys(contents);
