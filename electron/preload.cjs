@@ -1149,6 +1149,16 @@ const offscreenCanvases = new Map();
 const offscreenPopupCanvases = new Map();
 
 /**
+ * The newest frame of each canvas not yet drawn. Frames are drawn once a
+ * screen refresh, the newest of them: a page that paints faster than the
+ * screen shows (a game, an animation catching up) costs one draw a refresh,
+ * and the frames it skips go back to the page at once.
+ * @type {Map<HTMLCanvasElement, Electron.SharedTextureImported>}
+ */
+const offscreenPending = new Map();
+let offscreenDrawQueued = false;
+
+/**
  * @param {number} id
  * @param {Electron.SharedTextureImported} texture
  * @param {boolean} popup a frame of the page's pop-up (a <select>'s list), not of the page
@@ -1159,6 +1169,23 @@ function offscreenDraw(id, texture, popup) {
     texture.release();
     return;
   }
+  offscreenPending.get(canvas)?.release();
+  offscreenPending.set(canvas, texture);
+  if (offscreenDrawQueued) return;
+  offscreenDrawQueued = true;
+  requestAnimationFrame(() => {
+    offscreenDrawQueued = false;
+    const frames = [...offscreenPending];
+    offscreenPending.clear();
+    for (const [target, newest] of frames) offscreenDrawNow(target, newest);
+  });
+}
+
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {Electron.SharedTextureImported} texture
+ */
+function offscreenDrawNow(canvas, texture) {
   const frame = texture.getVideoFrame();
   try {
     if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
@@ -1194,8 +1221,13 @@ expose('offscreenPages', {
   }),
   /** @param {number} id */
   destroy: (id) => {
-    offscreenCanvases.delete(id);
-    offscreenPopupCanvases.delete(id);
+    for (const canvases of [offscreenCanvases, offscreenPopupCanvases]) {
+      const canvas = canvases.get(id);
+      if (!canvas) continue;
+      offscreenPending.get(canvas)?.release();
+      offscreenPending.delete(canvas);
+      canvases.delete(id);
+    }
     ipcRenderer.send('offscreen:destroy', id);
   },
   /**
