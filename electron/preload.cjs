@@ -4980,6 +4980,12 @@ expose('apps', {
    */
   grantPreview: (webContentsId) => ipcRenderer.invoke('dinos-apps:grantPreview', webContentsId),
   /**
+   * The app's manifest has `din.ownsZoomKeys`: Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 reach its page instead of zooming it.
+   * @param {number} webContentsId
+   * @returns {Promise<void>}
+   */
+  ownZoomKeys: (webContentsId) => ipcRenderer.invoke('dinos-apps:ownZoomKeys', webContentsId),
+  /**
    * An app's service worker opened a window (clients.openWindow: `url`) or
    * focused one (WindowClient.focus: `focus`), after a click on one of its
    * notifications. Returns an unsubscribe fn.

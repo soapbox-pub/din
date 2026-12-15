@@ -30,6 +30,7 @@ import {
   backgroundGrant,
   isAppGuest as isDinAppGuest,
   isBridgeEvent,
+  ownsZoomKeys,
   registerDinApps,
 } from './din-apps.mts';
 import { registerDinAppWorkers } from './din-app-workers.mts';
@@ -4613,12 +4614,12 @@ const GUEST_WHEEL_INTERVAL_MS = 250;
 /**
  * The shell's own shortcuts, pressed in a built-in app or a widget, go to the
  * shell, and in an app (`zoom`) Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0
- * zoom it.
+ * zoom it, unless its manifest keeps them (`din.ownsZoomKeys`).
  */
 function forwardShellShortcuts(contents: Electron.WebContents, zoom: boolean): void {
   contents.on('before-input-event', (event, input) => {
     const shortcut = shellShortcutForInput(input);
-    if (zoom && forwardAppZoom(contents, event, input, shortcut)) return;
+    if (zoom && !ownsZoomKeys(contents) && forwardAppZoom(contents, event, input, shortcut)) return;
     if (
       shortcut?.action === 'cycle-windows' ||
       shortcut?.action === 'assistant' ||

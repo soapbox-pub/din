@@ -1269,11 +1269,17 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         });
     };
 
+    // The app zoom's keys stay the app's (din.ownsZoomKeys), told main
+    // before anything else is awaited, so a key pressed early reaches it.
+    const apps = getAppsBridge();
+    if (apps && webContentsId !== null && manifest.din.ownsZoomKeys) {
+      void apps.ownZoomKeys(webContentsId).catch((e: unknown) => console.error('din: keeping zoom keys:', e));
+    }
+
     // Launch files first: with file-folders, their folders are what fs reaches.
     const launch = await launchOf(params, false);
 
     // The bridges it's granted get their own ports to main, before hello.
-    const apps = getAppsBridge();
     const fs = getFsBridge();
     let fsUrlBase: string | null = null;
     let fetchGranted = false;

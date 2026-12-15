@@ -13,6 +13,7 @@
     "client_mode": "navigate-new"
   },
   "din": {
+    "ownsZoomKeys": true,
     "window": {
       "size": {
         "width": 1280,

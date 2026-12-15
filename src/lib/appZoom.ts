@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { AppDefinition } from '@/lib/apps';
 import { announceZoom } from '@/lib/zoomHud';
+import { dinManifest } from '@/lib/dinApps';
 
 /**
  * Each app's own zoom, on top of the interface zoom: Ctrl+Shift+= and
@@ -90,6 +91,15 @@ export function isZoomableWindow(windowId: string): boolean {
  */
 export function isZoomableApp(app: AppDefinition): boolean {
   return !app.native && app.id !== 'web-browser';
+}
+
+/**
+ * Whether Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 zoom an app's windows:
+ * not where its manifest keeps them for itself (`din.ownsZoomKeys`: the
+ * office apps' Superscript, Terminal's font size).
+ */
+export function zoomKeysZoom(appId: string): boolean {
+  return !dinManifest(appId)?.din.ownsZoomKeys;
 }
 
 function subscribe(listener: () => void): () => void {

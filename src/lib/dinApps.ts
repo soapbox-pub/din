@@ -38,6 +38,8 @@ export interface AppsBridge {
   grantMicrophone(webContentsId: number): Promise<void>;
   /** `preview`: the app's page may frame a server on this computer and pages it's given URLs for (`pageUrl`). */
   grantPreview(webContentsId: number): Promise<void>;
+  /** The app's manifest has `din.ownsZoomKeys`: Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 reach its page instead of zooming it. */
+  ownZoomKeys(webContentsId: number): Promise<void>;
   /** An app's worker opened (`url`) or focused (`focus`) a window, after a click on one of its notifications. */
   onWorkerOpen(callback: (request: { appId: string; url: string | null; focus: boolean }) => void): () => void;
   /** Another folder an app's scoped fs grant reaches. */
