@@ -222,9 +222,25 @@ class Keyboard:
             self.tap(code, [MODIFIERS['shift']] if shift else [])
 
 
+def hold(display):
+    """Be the screen's keyboard for as long as it runs: a headless sway has
+    none, and a program whose window opened on a seat with no keyboard got
+    its keymap only with the first key pressed, which Electron's (45)
+    doesn't expect: it crashed in xkb_state_update_mask on the first key."""
+    keyboard = Keyboard(display)
+    while True:
+        keyboard.client.read()
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[2] == '--hold':
+        try:
+            hold(sys.argv[1])
+        except (OSError, RuntimeError):
+            # The screen went away.
+            return 0
     if len(sys.argv) != 3:
-        print('usage: virtual-keyboard.py <wayland-display> <actions as JSON>', file=sys.stderr)
+        print('usage: virtual-keyboard.py <wayland-display> <actions as JSON> | --hold', file=sys.stderr)
         return 2
     actions = json.loads(sys.argv[2])
     try:

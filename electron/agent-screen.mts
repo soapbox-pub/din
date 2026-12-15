@@ -204,6 +204,10 @@ function config(): string {
     'focus_on_window_activation focus',
     'default_floating_border normal 2',
     'xwayland enable',
+    // A keyboard for as long as it runs (virtual-keyboard.py --hold), there
+    // before any program's window: Electron's crashed on the first key on a
+    // seat that had none when its window opened.
+    `exec python3 -I '${KEYBOARD_HELPER.replaceAll("'", `'\\''`)}' "$WAYLAND_DISPLAY" --hold`,
     `exec sh -c '${ready.replaceAll("'", `'\\''`)}'`,
     '',
   ].join('\n');
