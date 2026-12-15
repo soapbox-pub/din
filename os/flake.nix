@@ -58,9 +58,9 @@
       # system's own nixpkgs, so it shares the system's libraries. It has to
       # be 43.7.8 or later: Electron 41's find-in-page looped forever when the
       # shell had an iframe, freezing the desktop on Ctrl+F
-      # (electron/electron#54199). Keep package.json's electron on the same
-      # version.
-      electron = { _module.args.electron = pkgs.electron_43; };
+      # (electron/electron#54199). It's 45, the newest nixpkgs packages. Keep
+      # package.json's electron on the same version.
+      electron = { _module.args.electron = pkgs.electron_45; };
 
       # ngit signs through nostrd (NIP-5F): `ngit account login --socket`
       # logs it in to an account the user picks in Din's prompt, and it asks

@@ -1397,18 +1397,18 @@ function totp(uri: string, now = Date.now()): string {
 let clipboardTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Put a value on the clipboard; a secret is taken off again in a minute and a half, if it's still there. */
-function copy(value: string, secret: boolean): void {
-  clipboard.writeText(value);
+async function copy(value: string, secret: boolean): Promise<void> {
   if (clipboardTimer) clearTimeout(clipboardTimer);
   clipboardTimer = null;
+  await clipboard.writeText(value);
   if (!secret) return;
-  clipboardTimer = setTimeout(() => {
+  clipboardTimer = setTimeout(async () => {
     clipboardTimer = null;
-    if (clipboard.readText() === value) clipboard.clear();
+    if (await clipboard.readText() === value) clipboard.clear();
   }, CLIPBOARD_CLEAR_MS);
 }
 
-function copyField(entry: KdbxEntry, field: CopyField): void {
+function copyField(entry: KdbxEntry, field: CopyField): Promise<void> {
   if (field === 'username') return copy(fieldText(entry, 'UserName'), false);
   if (field === 'password') return copy(fieldText(entry, 'Password'), true);
   if (field === 'otp') return copy(totp(otpOf(entry)), true);
@@ -2252,7 +2252,7 @@ export function registerPasswordsHandlers(opts: Options): void {
   handle('generate', (raw) => generatePassword((raw ?? {}) as GenerateOptions));
   handle('copy', (id, field) => serial(async () => {
     const db = openVault();
-    copyField(findEntry(db, id), field as CopyField);
+    await copyField(findEntry(db, id), field as CopyField);
   }));
 
   // The browser's: what the toolbar shows for a page, and the autofill.

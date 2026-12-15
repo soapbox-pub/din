@@ -55,7 +55,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import netSocket from 'node:net';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, ipcMain, protocol, net, session, webContents, screen, globalShortcut, Menu, MenuItem, nativeImage, nativeTheme } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, protocol, net, session, webContents, screen, globalShortcut, Menu, MenuItem, nativeImage, nativeTheme } from 'electron';
 import { BROWSER_ACTION_PRELOAD, ElectronChromeExtensions } from './chrome-extensions.mts';
 import { setupChromeWebStore } from './chrome-web-store.mts';
 import { registerBrowserExtensionHandlers } from './browser-extensions.mts';
@@ -4298,14 +4298,15 @@ function registerScreenshotHandlers(): void {
   // navigator.clipboard in the renderer, which refuses unless the shell
   // document has focus - and a Print Screen pressed inside a <webview> guest
   // leaves the focus in the guest.
-  ipcMain.handle('screenshot:copy', (event, dataUrl) => {
+  ipcMain.handle('screenshot:copy', async (event, dataUrl) => {
     assertShellSender(event);
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) {
       throw new Error('Invalid image');
     }
     const image = nativeImage.createFromDataURL(dataUrl);
     if (image.isEmpty()) throw new Error('Invalid image');
-    clipboard.writeImage(image);
+    const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' });
+    await clipboard.write([new ClipboardItem({ 'image/png': png })]);
   });
 }
 
@@ -8783,7 +8784,7 @@ app.on('web-contents-created', (_event, contents) => {
         new MenuItem({ label: 'Copy Image', click: () => contents.copyImageAt(params.x, params.y) }),
       );
       if (linked) {
-        items.push(new MenuItem({ label: 'Copy image address', click: () => clipboard.writeText(src) }));
+        items.push(new MenuItem({ label: 'Copy image address', click: () => void clipboard.writeText(src) }));
       }
       // https only: the URL may go into the user's profile theme as is.
       if (/^https:\/\//i.test(src)) {
