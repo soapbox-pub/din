@@ -258,15 +258,24 @@ does the same from the command line.
 
 ## OpenPGP keys and signatures
 
-On DinOS, open **GPG Keys** from the app launcher. It uses the same GnuPG
-keyring as Files and Git. You can create a signing key, import a key file,
-copy a fingerprint, or export an armored public key. Din shows fingerprints
-and flags private key material before importing. Removing a key deletes it
-from this keyring without revoking copies elsewhere. GnuPG handles passphrase
-prompts.
+The GnuPG keyring Files signs with (and Git uses) is in **Passwords →
+Keys**, beside the vault as Keychain Access keeps keys beside passwords. It
+lists each key's name and address, fingerprint, whether its secret half is
+here, and when it expires; **New Key…** and **Import Keys…** open windows of
+Passwords' own, and a key's ⋯ and right-click menus export its public key,
+copy its fingerprint or delete it (asking first). An import shows every key
+and revocation in the file, with its fingerprint and whether it holds
+secret keys, before anything changes. Deleting a key removes it from this
+keyring without revoking copies elsewhere. GnuPG's pinentry asks for
+passphrases.
 
-To sign or verify from GPG Keys, use the toolbar to choose a file. You can
-also start from a file's right-click menu in Files.
+Keys aren't the vault's: they're shown whether Passwords is locked or not
+(**GnuPG Keys** on its lock screen), since the vault's lock never protected
+them; a secret key's own passphrase does. Passwords reaches them through
+the `gpg` permission ([permissions.md](permissions.md)), which takes a key
+file's bytes and hands back a public key's text, so the app never names a
+path, and never signs. Sign File's **Open Keys** (when there's no signing
+key yet) and `din gpg open` open Passwords on its Keys.
 
 On Linux, right-click a regular file and choose **Sign File…**. Choose a key
 from your GnuPG keyring and confirm. Din writes a detached `.sig` next to

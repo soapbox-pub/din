@@ -1,4 +1,5 @@
 import { getSignatureBridge, gpgKeyName, GPG_IMPORT_WARNING, GPG_REMOVE_WARNING, visibleSignatureText } from '@/lib/fileSignatures';
+import { PASSWORDS_KEYS_PARAMS } from '@/shared/fileSignatures';
 import { resolvePath } from './parse';
 import { CommandError, type Area, type Param } from './types';
 import { call, command, need } from './util';
@@ -8,30 +9,25 @@ const FINGERPRINT = { name: 'fingerprint', type: 'string', positional: true, hel
 
 export const gpgArea: Area = {
   name: 'gpg',
-  summary: 'Manage the local OpenPGP keyring',
+  summary: 'The GnuPG keyring, as Passwords → Keys shows it',
   commands: [
-    command('gpg', 'list', 'List primary OpenPGP keys and their fingerprints', [], async () => {
-      const keys = await call(need(getSignatureBridge(), 'GPG Keys').keyring());
+    command('gpg', 'list', 'List the keyring\'s primary keys: fingerprint, secret or public, status and user ID (din files signing-keys lists only those that can sign)', [], async () => {
+      const keys = await call(need(getSignatureBridge(), 'The GnuPG keyring').keyring());
       return {
         data: keys,
-        text: keys.map((key) => `${key.fingerprint}\t${key.hasSecret ? 'personal' : 'public'}\t${key.status}\t${gpgKeyName(key)}`).join('\n'),
+        text: keys.map((key) => `${key.fingerprint}\t${key.hasSecret ? 'secret' : 'public'}\t${key.status}\t${gpgKeyName(key)}`).join('\n'),
       };
     }),
-    command('gpg', 'create', 'Create a signing key (asks on screen first)', [
+    command('gpg', 'create', 'Create an Ed25519 signing key for two years (GnuPG asks for its passphrase on screen)', [
       { name: 'name', type: 'string', positional: true, help: 'Name for the key' },
       { name: 'email', type: 'string', positional: true, help: 'Email address for the key' },
-    ], async (args, ctx) => {
-      const bridge = need(getSignatureBridge(), 'GPG Keys');
-      const name = args.string('name');
-      const email = args.string('email');
-      if (!(await ctx.confirm({ title: 'Create a GPG signing key?', description: visibleSignatureText(`${name} <${email}>`), action: 'Create Key' }))) {
-        throw new CommandError('Key creation cancelled.');
-      }
-      await call(bridge.createKey(name, email));
+    ], async (args) => {
+      const bridge = need(getSignatureBridge(), 'The GnuPG keyring');
+      await call(bridge.createKey(args.string('name'), args.string('email')));
       return { text: 'Signing key created.' };
     }),
     command('gpg', 'import', 'Import OpenPGP keys from a file (asks on screen first)', [FILE], async (args, ctx) => {
-      const bridge = need(getSignatureBridge(), 'GPG Keys');
+      const bridge = need(getSignatureBridge(), 'The GnuPG keyring');
       const file = resolvePath(args.string('file'), ctx.cwd);
       const { digest, keys, revocations } = await call(bridge.prepareImport(file));
       const details = [
@@ -47,13 +43,13 @@ export const gpgArea: Area = {
       return { text: 'Key file imported.' };
     }),
     command('gpg', 'export', 'Save an armored public key to a new file', [FINGERPRINT, FILE], async (args, ctx) => {
-      const bridge = need(getSignatureBridge(), 'GPG Keys');
+      const bridge = need(getSignatureBridge(), 'The GnuPG keyring');
       const file = resolvePath(args.string('file'), ctx.cwd);
       await call(bridge.exportKey(args.string('fingerprint'), file));
       return { data: { file }, text: visibleSignatureText(file) };
     }),
     command('gpg', 'remove', 'Remove a key from this keyring (asks on screen first)', [FINGERPRINT], async (args, ctx) => {
-      const bridge = need(getSignatureBridge(), 'GPG Keys');
+      const bridge = need(getSignatureBridge(), 'The GnuPG keyring');
       const fingerprint = args.string('fingerprint').toUpperCase();
       if (!(await ctx.confirm({
         title: 'Remove this GPG key?',
@@ -65,6 +61,10 @@ export const gpgArea: Area = {
       }
       await call(bridge.removeKey(fingerprint));
       return { text: 'Key removed.' };
+    }),
+    command('gpg', 'open', 'Open Passwords on its Keys', [], (_args, ctx) => {
+      ctx.actions.open('passwords', { ...PASSWORDS_KEYS_PARAMS, nonce: Date.now() });
+      return { text: 'Opened Passwords → Keys' };
     }),
   ],
 };

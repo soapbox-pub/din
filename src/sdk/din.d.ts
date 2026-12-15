@@ -30,6 +30,7 @@ import type { MailBridge } from '@/lib/mail';
 import type { VolumesBridge } from '@/lib/volumes';
 import type { DriveSetupBridge } from '@/lib/drive';
 import type { PasswordsBridge } from '@/lib/passwords';
+import type { GpgBridge } from '@/shared/fileSignatures';
 import type { PhoneAppBridge } from '@/lib/phone';
 import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
@@ -1200,6 +1201,12 @@ export type Permission =
   | 'phone'
   /** The password vault: its items, locking, generating (`din.system.passwords`). Passwords. */
   | 'passwords'
+  /**
+   * The GnuPG keyring (`din.system.gpg`): listing, making, importing and
+   * removing keys, and a key's public half. Never signing, and no paths.
+   * Built-in apps only. Passwords.
+   */
+  | 'gpg'
   /** QEMU virtual machines in ~/VMs: running them, their screens, snapshots (`din.system.vms`). Virtual Machines. */
   | 'vms'
   /** The games in ~/roms, and playing them full screen in emulators Din sets up (`din.system.games`). Games. */
@@ -1337,6 +1344,8 @@ export interface DinSystem {
   /** Phones' messages. Adding, pairing and forgetting phones are Settings', not the app's. */
   phone?: PhoneAppBridge;
   passwords?: PasswordsBridge;
+  /** The GnuPG keyring Files signs with: keys, never signing. */
+  gpg?: GpgBridge;
   vms?: VmsBridge;
   games?: GamesBridge;
   flasher?: FlasherBridge;

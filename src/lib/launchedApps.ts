@@ -96,6 +96,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   mail: 'Read and send email from your mail accounts',
   phone: 'Read and send text messages from your phones',
   passwords: 'See and change all your saved passwords',
+  gpg: 'Make, import, export and delete your GnuPG keys',
   vms: 'Run virtual machines, with any of your files as their disks',
   games: 'Play the games in your games folder',
   flasher: 'Erase USB drives and memory cards, and write disk images to them',
@@ -112,7 +113,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
 };
 
 /** Permissions only a built-in app's reviewed manifest gets, never one the user is asked about. */
-const BUILT_IN_ONLY: ReadonlySet<Permission> = new Set(['assistant-sudo', 'flasher', 'torrents', 'servers', 'features', 'store']);
+const BUILT_IN_ONLY: ReadonlySet<Permission> = new Set(['assistant-sudo', 'gpg', 'flasher', 'torrents', 'servers', 'features', 'store']);
 
 const FRAMES: readonly FrameMode[] = ['standard', 'custom', 'none'];
 

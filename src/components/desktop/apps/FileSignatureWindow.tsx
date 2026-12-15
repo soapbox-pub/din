@@ -11,7 +11,7 @@ import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
 import { getSignatureBridge, signatureMessage, visibleSignatureText, type FileSignaturesBridge } from '@/lib/fileSignatures';
 import { cleanFsError, parentPath } from '@/lib/fs';
-import { GPG_KEYS_APP_ID } from '@/shared/fileSignatures';
+import { PASSWORDS_KEYS_PARAMS } from '@/shared/fileSignatures';
 import { PanelButton, PanelError, PanelField, PanelGroup, PanelNote, PanelRow, PanelWindow } from '@/shared/panelWindow';
 
 const pathClass = 'break-all font-mono text-xs text-muted-foreground';
@@ -70,9 +70,9 @@ function SignForm({ file, bridge, windowId }: { file: string; bridge: FileSignat
       {request.isPending && <Skeleton className="h-24 w-full rounded-xl" />}
       {request.error && <PanelError>{cleanFsError(request.error)}</PanelError>}
       {approval?.keys.length === 0 && (
-        <PanelGroup label="Signing key" note="Create or import one, then reopen Sign File.">
+        <PanelGroup label="Signing key" note="Make or import one in Passwords → Keys, then reopen Sign File.">
           <PanelRow label="No signing keys">
-            <PanelButton size="sm" onClick={() => open(GPG_KEYS_APP_ID)}>Open GPG Keys</PanelButton>
+            <PanelButton size="sm" onClick={() => open('passwords', { ...PASSWORDS_KEYS_PARAMS, nonce: Date.now() })}>Open Keys</PanelButton>
           </PanelRow>
         </PanelGroup>
       )}

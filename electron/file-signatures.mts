@@ -326,7 +326,26 @@ async function keyFile(file: unknown, profile: string): Promise<Buffer> {
 }
 
 async function prepareKeyImport(file: unknown, profile: string): Promise<GpgImport> {
-  const bytes = await keyFile(file, profile);
+  return previewKeys(await keyFile(file, profile));
+}
+
+async function importKeys(file: unknown, digest: unknown, profile: string): Promise<void> {
+  return importKeyBytes(await keyFile(file, profile), digest);
+}
+
+/** Bytes an app read from a file the user handed it (the `gpg` permission's import). */
+function keyData(value: unknown): Buffer {
+  if (!(value instanceof Uint8Array || value instanceof ArrayBuffer)) {
+    throw new Error('Choose an OpenPGP key file.');
+  }
+  const bytes = Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value);
+  if (bytes.length > MAX_KEY_FILE_BYTES) {
+    throw new Error('Choose an OpenPGP key file smaller than 16 MiB.');
+  }
+  return bytes;
+}
+
+async function previewKeys(bytes: Buffer): Promise<GpgImport> {
   const preview = parseKeyring(await keyCommand(
     ['--with-colons', '--with-fingerprint', '--import-options', 'show-only', '--dry-run', '--import'],
     'GnuPG could not read the key file.', { input: bytes },
@@ -337,12 +356,21 @@ async function prepareKeyImport(file: unknown, profile: string): Promise<GpgImpo
   return { digest: createHash('sha256').update(bytes).digest('hex'), ...preview };
 }
 
-async function importKeys(file: unknown, digest: unknown, profile: string): Promise<void> {
-  const bytes = await keyFile(file, profile);
+async function importKeyBytes(bytes: Buffer, digest: unknown): Promise<void> {
   if (digest !== createHash('sha256').update(bytes).digest('hex')) {
     throw new Error(IMPORT_FILE_CHANGED);
   }
   await keyCommand(['--import'], 'GnuPG could not import the file.', { input: bytes, pinentry: 'graphical' });
+}
+
+/** A key's armored public key, for an app to save where the user picks. */
+async function publicKey(value: unknown): Promise<string> {
+  const fingerprint = await primaryFingerprint(value);
+  const output = await keyCommand(['--armor', '--export', '--', fingerprint], 'GnuPG could not export the public key.');
+  if (!output.length) {
+    throw new Error('No public key matches that fingerprint.');
+  }
+  return output.toString();
 }
 
 async function exportKey(value: unknown, destination: unknown, profile: string): Promise<void> {
@@ -497,10 +525,26 @@ async function verifyFile(file: unknown, signature: unknown, profile: string): P
   }
 }
 
-export function registerSignatureHandlers({ assertShellSender, profilePath }: {
+/**
+ * The keyring's handlers. `file-signatures:keyring`, `create-key`,
+ * `public-key`, `preview-key-data`, `import-key-data` and `remove-key` are
+ * also the `gpg` permission's (electron/din-apps.mts, Passwords), which
+ * hears `file-signatures:changed`; the ones that take paths, and signing,
+ * stay the desktop's.
+ */
+export function registerSignatureHandlers({ assertShellSender, sendToShell, profilePath }: {
   assertShellSender: (event: IpcMainInvokeEvent) => void;
+  sendToShell: (channel: string, payload?: unknown) => void;
   profilePath: string;
 }): void {
+  /** Tell the desktop and Passwords the keyring changed, whatever came of the change. */
+  const changing = async <T,>(work: Promise<T>): Promise<T> => {
+    try {
+      return await work;
+    } finally {
+      sendToShell('file-signatures:changed');
+    }
+  };
   ipcMain.handle('file-signatures:keys', (event) => {
     assertShellSender(event);
     return listSigningKeys();
@@ -511,7 +555,7 @@ export function registerSignatureHandlers({ assertShellSender, profilePath }: {
   });
   ipcMain.handle('file-signatures:create-key', (event, name: unknown, email: unknown) => {
     assertShellSender(event);
-    return createKey(name, email);
+    return changing(createKey(name, email));
   });
   ipcMain.handle('file-signatures:prepare-import', async (event, file: unknown) => {
     assertShellSender(event);
@@ -519,15 +563,27 @@ export function registerSignatureHandlers({ assertShellSender, profilePath }: {
   });
   ipcMain.handle('file-signatures:import-keys', async (event, file: unknown, digest: unknown) => {
     assertShellSender(event);
-    return importKeys(file, digest, await realpath(profilePath));
+    return changing(realpath(profilePath).then((profile) => importKeys(file, digest, profile)));
+  });
+  ipcMain.handle('file-signatures:preview-key-data', (event, data: unknown) => {
+    assertShellSender(event);
+    return previewKeys(keyData(data));
+  });
+  ipcMain.handle('file-signatures:import-key-data', (event, data: unknown, digest: unknown) => {
+    assertShellSender(event);
+    return changing(importKeyBytes(keyData(data), digest));
   });
   ipcMain.handle('file-signatures:export-key', async (event, fingerprint: unknown, file: unknown) => {
     assertShellSender(event);
     return exportKey(fingerprint, file, await realpath(profilePath));
   });
+  ipcMain.handle('file-signatures:public-key', (event, fingerprint: unknown) => {
+    assertShellSender(event);
+    return publicKey(fingerprint);
+  });
   ipcMain.handle('file-signatures:remove-key', (event, fingerprint: unknown) => {
     assertShellSender(event);
-    return removeKey(fingerprint);
+    return changing(removeKey(fingerprint));
   });
   ipcMain.handle('file-signatures:prepare', async (event, file: unknown) => {
     assertShellSender(event);

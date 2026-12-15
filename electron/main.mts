@@ -7585,7 +7585,7 @@ app.whenReady().then(async () => {
   registerFsHandlers();
   registerFileOpsHandlers({ assertShellSender, sendToShell });
   if (process.platform === 'linux') {
-    registerSignatureHandlers({ assertShellSender, profilePath: app.getPath('userData') });
+    registerSignatureHandlers({ assertShellSender, sendToShell, profilePath: app.getPath('userData') });
   }
   registerProjectHandlers({ assertShellSender });
   registerLocalFileProtocol(SHELL_ORIGIN);
