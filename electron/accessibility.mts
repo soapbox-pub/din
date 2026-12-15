@@ -25,6 +25,7 @@
 // syntax only, like the rest of electron/.
 
 import fs from 'node:fs/promises';
+import { isGuest } from './guest-kind.mts';
 import path from 'node:path';
 import { app, ipcMain, webContents } from 'electron';
 import { settingsOwner } from './desktop-settings.mts';
@@ -78,7 +79,7 @@ async function gsettings(...args: string[]): Promise<void> {
 }
 
 function applyMediaFeatures(contents: Electron.WebContents): void {
-  if (contents.isDestroyed() || contents.getType() !== 'webview') return;
+  if (contents.isDestroyed() || !isGuest(contents)) return;
   const send = () => contents.debugger.sendCommand('Emulation.setEmulatedMedia', { features }).catch(() => {});
   if (features.some((f) => f.value)) {
     if (holdDebugger(contents, HOLDER, () => applyMediaFeatures(contents))) void send();
@@ -95,7 +96,7 @@ export function registerAccessibilityHandlers(options: {
 
   // Every new document (a guest's first, a reload, a crash's recovery) gets them.
   app.on('web-contents-created', (_event, contents) => {
-    if (contents.getType() !== 'webview') return;
+    if (!isGuest(contents)) return;
     contents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument && features.some((f) => f.value)) applyMediaFeatures(contents);
     });

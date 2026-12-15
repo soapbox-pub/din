@@ -1126,9 +1126,139 @@ function gpuDraw(id) {
 }
 
 sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, buffer) => {
+  // An offscreen page's frame (electron/offscreen-pages.mts), drawn and let go.
+  if (buffer && typeof buffer === 'object' && typeof buffer.page === 'number') {
+    offscreenDraw(buffer.page, importedSharedTexture);
+    return;
+  }
   gpuTextures.set(buffer, importedSharedTexture);
   // A present can beat its buffer here; draw whoever was waiting on it.
   for (const [id, showing] of gpuShowing) if (showing === buffer) gpuDraw(id);
+});
+
+// Offscreen pages (window.dinos.offscreenPages), backed by
+// electron/offscreen-pages.mts: web pages rendered out of any window, which
+// the desktop's <din-page> element (src/platform/offscreenPage.ts) shows and
+// sends input to, so that a page never holds the keyboard. Their frames
+// arrive here as shared textures, one per frame, and each is drawn into its
+// page's canvas on the GPU, the canvas taking the frame's size.
+
+/** @type {Map<number, HTMLCanvasElement>} page id -> canvas */
+const offscreenCanvases = new Map();
+
+/**
+ * @param {number} id
+ * @param {Electron.SharedTextureImported} texture
+ */
+function offscreenDraw(id, texture) {
+  const canvas = offscreenCanvases.get(id);
+  if (!canvas) {
+    texture.release();
+    return;
+  }
+  const frame = texture.getVideoFrame();
+  try {
+    if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
+    if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
+    const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    if (context) {
+      context.globalCompositeOperation = 'copy';
+      context.drawImage(frame, 0, 0);
+    }
+  } finally {
+    frame.close();
+    texture.release();
+  }
+}
+
+/** The input events a page may be sent, as Electron's sendInputEvent takes them. */
+const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseEnter', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'char']);
+
+expose('offscreenPages', {
+  /**
+   * Make a page, as putting a <webview> in the document makes its guest.
+   * @param {{ partition: string, src: string, webpreferences?: string, allowPopups?: boolean, width: number, height: number, pixelRatio: number }} request
+   * @returns {Promise<number | null>} its id (its WebContents id), or null if refused
+   */
+  create: (request) => ipcRenderer.invoke('offscreen:create', {
+    partition: String(request.partition),
+    src: String(request.src),
+    webpreferences: typeof request.webpreferences === 'string' ? request.webpreferences : undefined,
+    allowPopups: request.allowPopups === true,
+    width: Number(request.width),
+    height: Number(request.height),
+    pixelRatio: Number(request.pixelRatio),
+  }),
+  /** @param {number} id */
+  destroy: (id) => {
+    offscreenCanvases.delete(id);
+    ipcRenderer.send('offscreen:destroy', id);
+  },
+  /**
+   * Draw the page's frames into this canvas from now on.
+   * @param {number} id
+   * @param {HTMLCanvasElement} canvas
+   */
+  attachCanvas: (id, canvas) => {
+    if (canvas instanceof HTMLCanvasElement) offscreenCanvases.set(id, canvas);
+  },
+  /**
+   * The element's size in CSS pixels, and its devicePixelRatio.
+   * @param {number} id
+   * @param {number} width
+   * @param {number} height
+   * @param {number} pixelRatio
+   */
+  resize: (id, width, height, pixelRatio) => ipcRenderer.send('offscreen:resize', id, width, height, pixelRatio),
+  /**
+   * @param {number} id
+   * @param {boolean} visible
+   */
+  setVisible: (id, visible) => ipcRenderer.send('offscreen:visible', id, visible === true),
+  /**
+   * The user's input, in the element's CSS pixels.
+   * @param {number} id
+   * @param {{ type: string, [key: string]: unknown }} input
+   */
+  input: (id, input) => {
+    if (!input || !OFFSCREEN_INPUT_TYPES.has(input.type)) return;
+    /** @type {Record<string, unknown>} */
+    const event = { type: input.type };
+    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'clickCount']) {
+      if (typeof input[key] === 'number') event[key] = input[key];
+    }
+    for (const key of ['button', 'keyCode']) {
+      if (typeof input[key] === 'string') event[key] = input[key];
+    }
+    if (input.canScroll === true) event.canScroll = true;
+    if (Array.isArray(input.modifiers)) event.modifiers = input.modifiers.filter((m) => typeof m === 'string');
+    ipcRenderer.send('offscreen:input', id, event);
+  },
+  /**
+   * A page's navigation and page controls, as a <webview>'s methods.
+   * @param {number} id
+   * @param {string} method
+   * @param {unknown[]} args
+   * @returns {Promise<unknown>}
+   */
+  call: (id, method, args) => ipcRenderer.invoke('offscreen:call', id, String(method), Array.isArray(args) ? args : []),
+  /**
+   * Every page's events, as a <webview>'s DOM events, with its navigation state.
+   * @param {(event: { id: number, type: string, detail: Record<string, unknown>, state: { url: string, canGoBack: boolean, canGoForward: boolean } | null }) => void} callback
+   * @returns {() => void}
+   */
+  onEvent: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ id: number, type: string, detail: Record<string, unknown>, state: { url: string, canGoBack: boolean, canGoForward: boolean } | null }} payload
+     */
+    const listener = (_event, payload) => {
+      if (payload && payload.type === 'destroyed') offscreenCanvases.delete(payload.id);
+      callback(payload);
+    };
+    ipcRenderer.on('offscreen:event', listener);
+    return () => ipcRenderer.removeListener('offscreen:event', listener);
+  },
 });
 
 ipcRenderer.on('native-display:drop', (_event, buffer) => {

@@ -14,6 +14,8 @@
 // First: post-quantum key exchange for every TLS connection main makes,
 // before any module can open one.
 import './pq-tls.mts';
+import { guestHost, isGuest, isOffscreenGuest, setGuestShell } from './guest-kind.mts';
+import { registerOffscreenPages } from './offscreen-pages.mts';
 // Then: it records every IPC handler as it's registered, for apps' bridge
 // ports (electron/din-apps.mts).
 import './ipc-registry.mts';
@@ -1671,8 +1673,8 @@ function registerDisplayHandlers(): void {
 function shellGuestFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
-  if (!contents || contents.isDestroyed() || contents.getType() !== 'webview') return null;
-  return contents.hostWebContents?.id === shellContentsId ? contents : null;
+  if (!contents || contents.isDestroyed() || !isGuest(contents)) return null;
+  return guestHost(contents)?.id === shellContentsId ? contents : null;
 }
 
 /** Guests laid out at a monitor's size, waiting to leave fullscreen. */
@@ -1893,6 +1895,9 @@ function registerGuestVisibilityHandlers(): void {
     if (!isShellSender(event)) return;
     const guest = shellGuestFromId(wcId);
     if (!guest || typeof hidden !== 'boolean') return;
+    // An offscreen page isn't Electron's guest: it stops painting instead
+    // (offscreen-pages.mts, offscreen:visible).
+    if (isOffscreenGuest(guest)) return;
     const id = guest.id;
     if (hidden === hiddenGuests.has(id)) return;
     if (hidden) {
@@ -4766,7 +4771,7 @@ function registerPointerLockReports(): void {
   ipcMain.on('guest:pointer-lock', (event, locked) => {
     const contents = event.sender;
     const frame = event.senderFrame;
-    if (contents.getType() !== 'webview' || !frame) return;
+    if (!isGuest(contents) || !frame) return;
     const key = frameKey(frame.processId, frame.routingId);
     if (locked === true) {
       pointerLockFrames.set(contents.id, { frame, key });
@@ -4868,7 +4873,7 @@ function browserTabFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
   if (!contents || contents.isDestroyed()) return null;
-  if (contents.getType() !== 'webview') return null;
+  if (!isGuest(contents)) return null;
   if (contents.session !== browserSession() || isAppGuest(contents)) return null;
   return contents;
 }
@@ -4883,7 +4888,7 @@ function anyBrowserTabFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
   if (!contents || contents.isDestroyed()) return null;
-  if (contents.getType() !== 'webview') return null;
+  if (!isGuest(contents)) return null;
   if (!isBrowserTabSession(contents.session) || isAppGuest(contents)) return null;
   return contents;
 }
@@ -4903,7 +4908,7 @@ function isAppGuest(contents: Electron.WebContents | null | undefined): boolean 
   return (
     !!contents &&
     !contents.isDestroyed() &&
-    contents.getType() === 'webview' &&
+    isGuest(contents) &&
     contents.session === browserSession() &&
     appGuests.has(contents.id)
   );
@@ -7132,7 +7137,7 @@ function devtoolsHostFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
   if (!contents || contents.isDestroyed()) return null;
-  if (contents.getType() !== 'webview') return null;
+  if (!isGuest(contents)) return null;
   if (contents.session !== devtoolsSession()) return null;
   return contents;
 }
@@ -7730,7 +7735,7 @@ app.whenReady().then(async () => {
     session: browserSession,
     sendToShell,
     assertShellSender,
-    isSiteGuest: (contents) => contents.getType() === 'webview' && contents.session === browserSession(),
+    isSiteGuest: (contents) => isGuest(contents) && contents.session === browserSession(),
     permission: (origin, capability) => {
       const allowed = decisionsFor(browserSession()).get(decisionKey(origin, capability));
       return allowed === undefined ? 'default' : allowed ? 'granted' : 'denied';
@@ -7820,7 +7825,7 @@ app.whenReady().then(async () => {
     // A browser tab: a <webview> in one of the browser's sessions that's
     // neither an installed app's window nor an extension's page.
     profileOf: (contents) => {
-      if (contents.getType() !== 'webview' || isAppGuest(contents) || /^chrome-extension:/i.test(contents.getURL())) return null;
+      if (!isGuest(contents) || isAppGuest(contents) || /^chrome-extension:/i.test(contents.getURL())) return null;
       const s = contents.session;
       return s === browserSession() ? 'you' : s === privateBrowserSession() ? 'private' : s === torBrowserSession() ? 'tor' : null;
     },
@@ -7838,7 +7843,7 @@ app.whenReady().then(async () => {
   app.on('will-quit', cleanUpPrinting);
   registerResourceAlertHandlers({ assertShellSender, sendToShell });
   const monitorPageKind = (contents: Electron.WebContents) => {
-    if (contents.getType() !== 'webview') return 'page';
+    if (!isGuest(contents)) return 'page';
     if (isAppGuest(contents)) return 'web-app';
     if (contents.session === browserSession()) return 'browser-tab';
     if (isEphemeralBrowserSession(contents.session)) return 'private-tab';
@@ -7974,7 +7979,7 @@ app.whenReady().then(async () => {
   setupPopups({
     sessions: [browserSession(), privateBrowserSession(), torBrowserSession()],
     extensionSessions: [browserSession()],
-    isWebGuest: (contents) => contents.getType() === 'webview' && isBrowserTabSession(contents.session),
+    isWebGuest: (contents) => isGuest(contents) && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
     onTopLevelResponse: (_s, url, headers) => {
@@ -7993,7 +7998,7 @@ app.whenReady().then(async () => {
   // in the tab or web app's window it's for (electron/http-auth.mts).
   setupHttpAuth({
     isGuest: (contents) =>
-      contents.getType() === 'webview' && isBrowserTabSession(contents.session),
+      isGuest(contents) && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
   });
@@ -8002,7 +8007,7 @@ app.whenReady().then(async () => {
   // window it's in (electron/page-dialogs.mts).
   setupPageDialogs({
     isGuest: (contents) =>
-      contents.getType() === 'webview' && isBrowserTabSession(contents.session),
+      isGuest(contents) && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
   });
@@ -8052,6 +8057,10 @@ app.whenReady().then(async () => {
 
   shellContentsId = win.webContents.id;
   shellWindow = win;
+  // Pages drawn by the desktop, out of any window (offscreen-pages.mts).
+  const shellContents = () => (shellWindow && !shellWindow.isDestroyed() ? shellWindow.webContents : null);
+  setGuestShell(shellContents);
+  registerOffscreenPages({ shell: shellContents, isShellSender, sendToShell, harden: hardenGuest });
   // The desktop's own uploads (an avatar, a key file to sign in with) go to
   // its picker too: a native dialog for this window would leave it taking no
   // input, picker and all.
@@ -8095,110 +8104,7 @@ app.whenReady().then(async () => {
   // Keep every guest locked down (sandboxed, no Node), and give browser tabs
   // their highlight preload.
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    // Every guest must live in one of Din's own partitions. A guest in the
-    // default session would share the shell's app:// origin - and with it the
-    // shell's storage, including any locally stored nsec.
-    if (!GUEST_PARTITIONS.has(params.partition)) {
-      event.preventDefault();
-      return;
-    }
-    // A built-in app's window: din:// (or din+file://) only, sandboxed, no extra preloads, and
-    // transparent, so an app can draw its own window's shape.
-    if (params.partition === DIN_APPS_PARTITION) {
-      if (!appIdOf(typeof params.src === 'string' ? params.src : '')) {
-        event.preventDefault();
-        return;
-      }
-      attachingGuestSrc = params.src;
-      attachingGuestIsApp = false;
-      webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      delete webPreferences.preload;
-      return;
-    }
-    // A widget: widget://, napplet:// or widget+file:// only, sandboxed, no extra preloads.
-    if (params.partition === WIDGETS_PARTITION) {
-      if (!widgetOf(typeof params.src === 'string' ? params.src : '')) {
-        event.preventDefault();
-        return;
-      }
-      attachingGuestSrc = params.src;
-      attachingGuestIsApp = false;
-      webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      delete webPreferences.preload;
-      return;
-    }
-    // Electron spreads the element's `webpreferences` into these, so the
-    // shell's mark would reach the guest's own preferences: take it out.
-    const isApp = typeof params.webpreferences === 'string' &&
-      params.webpreferences.split(',').some((entry) => entry.trim() === APP_GUEST_MARK);
-    delete (webPreferences as Record<string, unknown>)[APP_GUEST_MARK.split('=')[0]];
-    // An installed app's window is a page in the browser's profile, nowhere else.
-    if (isApp && params.partition !== WEBBROWSER_PARTITION) {
-      event.preventDefault();
-      return;
-    }
-    // Handed to the web-contents-created hook, which Electron runs next.
-    attachingGuestSrc = typeof params.src === 'string' ? params.src : '';
-    attachingGuestIsApp = isApp;
-    popupAttaching(attachingGuestSrc);
-    webPreferences.nodeIntegration = false;
-    webPreferences.contextIsolation = true;
-    webPreferences.sandbox = true;
-    // Guests are transparent by default, so a page that leaves its canvas to
-    // the color scheme (a dark-scheme page with no background, a page-source
-    // view in dark mode) shows the host's white through it under dark text.
-    // Opaque, Chromium paints the canvas to match the scheme as Chrome does.
-    // Extension popups keep transparency for their own shapes.
-    if (!attachingGuestSrc.startsWith('chrome-extension://')) {
-      webPreferences.transparent = false;
-      // Web pages' uploads go to Din's file picker by intercepting the file
-      // chooser (attachFileChooserInterception), and with that on, Chromium
-      // fails every showOpenFilePicker, showSaveFilePicker and
-      // showDirectoryPicker with an AbortError, so a site's Open button did
-      // nothing. Without them, sites do as they do in Firefox and Safari: an
-      // <input type=file> to open, which reaches the picker, and a download to save.
-      webPreferences.disableBlinkFeatures = [webPreferences.disableBlinkFeatures, 'FileSystemAccessLocal']
-        .filter(Boolean)
-        .join(',');
-    }
-    // The ad blocker's engine, before the tab's first request.
-    const ephemeralTab =
-      params.partition === WEBBROWSER_PRIVATE_PARTITION || params.partition === WEBBROWSER_TOR_PARTITION;
-    if (params.partition === WEBBROWSER_PARTITION || ephemeralTab) {
-      ensureAdblockEngine();
-    }
-    // Every frame of a web page needs PRINT_PRELOAD: a frame from another
-    // origin calling its own print() would otherwise open Chromium's GTK
-    // print dialog, which takes over the whole screen under din-shell. The other
-    // session preloads guard themselves to the top document.
-    if (ephemeralTab) {
-      webPreferences.nodeIntegrationInSubFrames = true;
-    }
-    // Onion sites run as https (electron/onion-proxy.mts) but still name
-    // http:// and ws:// onion addresses, which Tor already encrypts and
-    // authenticates; Tor Browser lets them load. Plain http to anywhere else
-    // goes to https or nowhere (onionRequest in tor.mts).
-    if (params.partition === WEBBROWSER_TOR_PARTITION) {
-      webPreferences.allowRunningInsecureContent = true;
-    }
-    if (params.partition === WEBBROWSER_PARTITION) {
-      // Load frame preloads into sub-frames, not just the top document, so the
-      // chrome.* API preload (session-registered by chrome-extensions.mts
-      // as type:'frame') reaches extension web_accessible_resource iframes -
-      // e.g. Bitwarden's inline-autofill overlay, a chrome-extension:// iframe
-      // the content script embeds in the page. Without this the overlay's own
-      // bundle has no chrome.runtime and the fill prompt never renders. The
-      // guest stays sandboxed with no Node, so this only widens preload reach.
-      // The NIP-07 preload (NOSTR_PRELOAD) stays inert in iframes, and main
-      // refuses calls from anything but a top document either way.
-      webPreferences.nodeIntegrationInSubFrames = true;
-    }
+    if (!hardenGuest(webPreferences, params)) event.preventDefault();
   });
 
   // With no window manager, the shell won't follow a resolution change on its
@@ -8292,6 +8198,116 @@ app.on('will-quit', () => {
   stopCapture();
 });
 
+/**
+ * Lock a guest down (sandboxed, no Node, in one of Din's own partitions) and
+ * hand its src on to web-contents-created, which Electron runs next: a
+ * <webview>'s, from will-attach-webview, or an offscreen page's
+ * (offscreen-pages.mts). False refuses it.
+ */
+function hardenGuest(webPreferences: Electron.WebPreferences, params: Record<string, string>): boolean {
+  // Every guest must live in one of Din's own partitions. A guest in the
+  // default session would share the shell's app:// origin - and with it the
+  // shell's storage, including any locally stored nsec.
+  if (!GUEST_PARTITIONS.has(params.partition)) {
+    return false;
+  }
+  // A built-in app's window: din:// (or din+file://) only, sandboxed, no extra preloads, and
+  // transparent, so an app can draw its own window's shape.
+  if (params.partition === DIN_APPS_PARTITION) {
+    if (!appIdOf(typeof params.src === 'string' ? params.src : '')) {
+      return false;
+    }
+    attachingGuestSrc = params.src;
+    attachingGuestIsApp = false;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    delete webPreferences.preload;
+    return true;
+  }
+  // A widget: widget://, napplet:// or widget+file:// only, sandboxed, no extra preloads.
+  if (params.partition === WIDGETS_PARTITION) {
+    if (!widgetOf(typeof params.src === 'string' ? params.src : '')) {
+      return false;
+    }
+    attachingGuestSrc = params.src;
+    attachingGuestIsApp = false;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    delete webPreferences.preload;
+    return true;
+  }
+  // Electron spreads the element's `webpreferences` into these, so the
+  // shell's mark would reach the guest's own preferences: take it out.
+  const isApp = typeof params.webpreferences === 'string' &&
+    params.webpreferences.split(',').some((entry) => entry.trim() === APP_GUEST_MARK);
+  delete (webPreferences as Record<string, unknown>)[APP_GUEST_MARK.split('=')[0]];
+  // An installed app's window is a page in the browser's profile, nowhere else.
+  if (isApp && params.partition !== WEBBROWSER_PARTITION) {
+    return false;
+  }
+  // Handed to the web-contents-created hook, which Electron runs next.
+  attachingGuestSrc = typeof params.src === 'string' ? params.src : '';
+  attachingGuestIsApp = isApp;
+  popupAttaching(attachingGuestSrc);
+  webPreferences.nodeIntegration = false;
+  webPreferences.contextIsolation = true;
+  webPreferences.sandbox = true;
+  // Guests are transparent by default, so a page that leaves its canvas to
+  // the color scheme (a dark-scheme page with no background, a page-source
+  // view in dark mode) shows the host's white through it under dark text.
+  // Opaque, Chromium paints the canvas to match the scheme as Chrome does.
+  // Extension popups keep transparency for their own shapes.
+  if (!attachingGuestSrc.startsWith('chrome-extension://')) {
+    webPreferences.transparent = false;
+    // Web pages' uploads go to Din's file picker by intercepting the file
+    // chooser (attachFileChooserInterception), and with that on, Chromium
+    // fails every showOpenFilePicker, showSaveFilePicker and
+    // showDirectoryPicker with an AbortError, so a site's Open button did
+    // nothing. Without them, sites do as they do in Firefox and Safari: an
+    // <input type=file> to open, which reaches the picker, and a download to save.
+    webPreferences.disableBlinkFeatures = [webPreferences.disableBlinkFeatures, 'FileSystemAccessLocal']
+      .filter(Boolean)
+      .join(',');
+  }
+  // The ad blocker's engine, before the tab's first request.
+  const ephemeralTab =
+    params.partition === WEBBROWSER_PRIVATE_PARTITION || params.partition === WEBBROWSER_TOR_PARTITION;
+  if (params.partition === WEBBROWSER_PARTITION || ephemeralTab) {
+    ensureAdblockEngine();
+  }
+  // Every frame of a web page needs PRINT_PRELOAD: a frame from another
+  // origin calling its own print() would otherwise open Chromium's GTK
+  // print dialog, which takes over the whole screen under din-shell. The other
+  // session preloads guard themselves to the top document.
+  if (ephemeralTab) {
+    webPreferences.nodeIntegrationInSubFrames = true;
+  }
+  // Onion sites run as https (electron/onion-proxy.mts) but still name
+  // http:// and ws:// onion addresses, which Tor already encrypts and
+  // authenticates; Tor Browser lets them load. Plain http to anywhere else
+  // goes to https or nowhere (onionRequest in tor.mts).
+  if (params.partition === WEBBROWSER_TOR_PARTITION) {
+    webPreferences.allowRunningInsecureContent = true;
+  }
+  if (params.partition === WEBBROWSER_PARTITION) {
+    // Load frame preloads into sub-frames, not just the top document, so the
+    // chrome.* API preload (session-registered by chrome-extensions.mts
+    // as type:'frame') reaches extension web_accessible_resource iframes -
+    // e.g. Bitwarden's inline-autofill overlay, a chrome-extension:// iframe
+    // the content script embeds in the page. Without this the overlay's own
+    // bundle has no chrome.runtime and the fill prompt never renders. The
+    // guest stays sandboxed with no Node, so this only widens preload reach.
+    // The NIP-07 preload (NOSTR_PRELOAD) stays inert in iframes, and main
+    // refuses calls from anything but a top document either way.
+    webPreferences.nodeIntegrationInSubFrames = true;
+  }
+  return true;
+}
+
 const VIEW_SOURCE_LINE_WRAP_CSS = `
   form:has(.line-wrap-control input:checked) ~ table {
     width: 100%;
@@ -8377,6 +8393,7 @@ app.on('web-contents-created', (_event, contents) => {
   // comes up.
   // Super+A's release is forwarded too, when it was pressed here: holding it
   // dictates into the assistant's prompt until it comes up.
+  // An offscreen page's keys come from the desktop, which has seen them first.
   if (contents.getType() === 'webview') {
     attachPageFullscreen(contents);
     let assistantKeyDown = false;
@@ -8419,14 +8436,15 @@ app.on('web-contents-created', (_event, contents) => {
     });
   }
 
-  if (contents.getType() !== 'webview') {
+  if (!isGuest(contents)) {
     // The shell renderer (address bar, inputs, etc.) gets no context menu by
     // default: editable fields get spelling and Cut/Copy/Paste/Select All.
     contents.on('context-menu', (_e, params) => popupEditMenu(contents, params));
     return;
   }
 
-  forwardGuestInput(contents);
+  // An offscreen page's input is the desktop's own, which it saw first.
+  if (contents.getType() === 'webview') forwardGuestInput(contents);
 
   // A built-in app's window (electron/din-apps.mts): none of what follows,
   // which is for web pages.

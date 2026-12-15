@@ -142,6 +142,11 @@ export interface BrowserViewProps {
   /** The URL to display when the surface mounts. */
   src: string;
   /**
+   * A page Din draws itself, which never holds the keyboard (GuestSurface's
+   * `offscreen`; webview surface only). Fixed.
+   */
+  offscreen?: boolean;
+  /**
    * Electron session partition for the guest (webview surface only). Defaults
    * to the Web Browser's shared partition.
    */
@@ -312,6 +317,7 @@ const WebviewSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
   function WebviewSurface(
     {
       src,
+      offscreen = false,
       partition = WEBBROWSER_PARTITION,
       installedApp = false,
       onLoadStart,
@@ -441,6 +447,7 @@ const WebviewSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
           ref={surface}
           src={src}
           partition={partition}
+          offscreen={offscreen}
           webpreferences={installedApp ? APP_GUEST_MARK : undefined}
           // Guest-initiated popups, which main routes into tabs and apps.
           allowPopups

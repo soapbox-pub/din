@@ -11,6 +11,7 @@ import {
   guestSessionReady,
   isGuestFullscreen,
   prepareGuestSession,
+  setGuestHidden,
   type GuestElement,
   type GuestLoadOptions,
 } from '@/platform/guest';
@@ -57,6 +58,11 @@ export interface GuestSurfaceProps {
   webpreferences?: string;
   /** Let the page open windows (main routes them). Fixed. */
   allowPopups?: boolean;
+  /**
+   * A page Din draws itself, which never holds the keyboard (createGuest's
+   * `offscreen`), where the shell can. Fixed.
+   */
+  offscreen?: boolean;
   /** Classes for the guest element. Fixed. */
   guestClassName?: string;
   className?: string;
@@ -145,6 +151,7 @@ function PreparedGuestSurface({
   partition,
   webpreferences,
   allowPopups = false,
+  offscreen = false,
   guestClassName = 'h-full w-full',
   className,
   style,
@@ -169,7 +176,7 @@ function PreparedGuestSurface({
   const zoomFactor = (config.zoomLevel / 100) * pageZoom;
   const containerRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<GuestElement | null>(null);
-  const initial = useRef({ src, partition, webpreferences, allowPopups, guestClassName });
+  const initial = useRef({ src, partition, webpreferences, allowPopups, offscreen, guestClassName });
 
   // Built off-DOM and appended fully configured: see createGuest.
   useLayoutEffect(() => {
@@ -180,6 +187,7 @@ function PreparedGuestSurface({
       partition: initial.current.partition,
       webpreferences: initial.current.webpreferences,
       allowPopups: initial.current.allowPopups,
+      offscreen: initial.current.offscreen,
       className: initial.current.guestClassName,
     });
     elRef.current = el;
@@ -293,12 +301,8 @@ function PreparedGuestSurface({
   // guestVisibility in electron/main.mts). Restated once it attaches.
   useEffect(() => {
     const el = elRef.current;
-    const bridge = window.dinos?.guestVisibility;
-    if (!el || !bridge) return;
-    const report = () => {
-      const id = guestId(el);
-      if (id !== null) bridge.set(id, pageHidden);
-    };
+    if (!el) return;
+    const report = () => setGuestHidden(el, pageHidden);
     report();
     el.addEventListener(GUEST_EVENTS.attach, report);
     el.addEventListener(GUEST_EVENTS.domReady, report);

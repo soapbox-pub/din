@@ -1,10 +1,13 @@
 /**
- * The engine underneath every guest (an app, a web page, an extension popup,
- * DevTools): today Electron's <webview>. This file and GuestSurface.tsx are
- * the only places that know it; everything else talks about guests, by
- * element or by id. docs/guest-surfaces.md.
+ * The engines underneath every guest (an app, a web page, an extension
+ * popup, DevTools): Electron's <webview>, or a page Din draws itself
+ * (<din-page>, offscreenPage.ts), which never takes the keyboard. This file,
+ * GuestSurface.tsx and offscreenPage.ts are the only places that know them;
+ * everything else talks about guests, by element or by id.
+ * docs/guest-surfaces.md.
  */
 import { isWebviewAvailable } from '@/lib/isElectron';
+import { DinPageElement, defineOffscreenPage, OFFSCREEN_TAG, offscreenPagesAvailable } from '@/platform/offscreenPage';
 
 /** Tells main whether a guest is showing (it can't see the desktop's windows). */
 export interface GuestVisibilityBridge {
@@ -106,6 +109,11 @@ export interface CreateGuestOptions {
   /** Let the page open windows (which main routes into tabs). */
   allowPopups?: boolean;
   className?: string;
+  /**
+   * A page Din draws itself (<din-page>), where the shell has them: the
+   * keyboard stays with the desktop, and a click in the page can't take it.
+   */
+  offscreen?: boolean;
 }
 
 /**
@@ -114,6 +122,17 @@ export interface CreateGuestOptions {
  * at attach and ignores later changes.
  */
 export function createGuest(options: CreateGuestOptions): GuestElement {
+  if (options.offscreen && offscreenPagesAvailable()) {
+    defineOffscreenPage();
+    const page = document.createElement(OFFSCREEN_TAG);
+    page.setAttribute('partition', options.partition);
+    if (options.webpreferences) page.setAttribute('webpreferences', options.webpreferences);
+    if (options.allowPopups) page.setAttribute('allowpopups', 'true');
+    page.setAttribute('src', options.src);
+    if (options.className) page.className = options.className;
+    page.style.display = 'block';
+    return page as GuestElement;
+  }
   const el = document.createElement(TAG);
   el.setAttribute('partition', options.partition);
   if (options.webpreferences) el.setAttribute('webpreferences', options.webpreferences);
@@ -153,12 +172,17 @@ export function guestId(el: GuestElement): number | null {
 
 /** Whether an element is a guest's host element. */
 export function isGuestElement(el: Element | null | undefined): el is GuestElement {
-  return !!el && el.tagName === TAG.toUpperCase();
+  return !!el && (el.tagName === TAG.toUpperCase() || el.tagName === OFFSCREEN_TAG.toUpperCase());
+}
+
+/** Whether a guest is a page Din draws itself (<din-page>), which never holds the keyboard. */
+export function isOffscreenGuest(el: GuestElement): boolean {
+  return el instanceof DinPageElement;
 }
 
 /** Every guest in the desktop's document. */
 export function guestElements(): GuestElement[] {
-  return [...document.querySelectorAll<HTMLElement>(TAG)] as GuestElement[];
+  return [...document.querySelectorAll<HTMLElement>(TAG + ', ' + OFFSCREEN_TAG)] as GuestElement[];
 }
 
 /** The host element of the guest with this id, or null. */
@@ -176,7 +200,22 @@ export function guestWindowId(id: number): string | null {
  * fullscreen page is this frame, which PageFullscreenHost moves and clips.
  */
 export function guestFrame(el: GuestElement): HTMLElement | null {
+  if (el instanceof DinPageElement) return null;
   return el.shadowRoot?.querySelector('iframe') ?? null;
+}
+
+/**
+ * Tell a guest's page whether it's showing (a background tab, a minimized
+ * window's aren't): a <webview>'s through main (guestVisibility), a
+ * <din-page>'s by its own element, which stops drawing it.
+ */
+export function setGuestHidden(el: GuestElement, hidden: boolean): void {
+  if (el instanceof DinPageElement) {
+    el.setVisible(!hidden);
+    return;
+  }
+  const id = guestId(el);
+  if (id !== null) window.dinos?.guestVisibility?.set(id, hidden);
 }
 
 /**

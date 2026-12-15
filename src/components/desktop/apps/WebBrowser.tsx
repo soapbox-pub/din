@@ -491,6 +491,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   useLayoutEffect(() => {
     assistantRef.current = assistant;
   }, [assistant]);
+
   // Session partition threaded to every tab surface. Normal windows use the
   // BrowserView default (the shared persistent browser session); private
   // windows use the ephemeral private partition.
@@ -2488,6 +2489,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             id={tab.id}
             initialSrc={tab.initialSrc}
             zoom={tab.zoom}
+            assistantWindow={assistant}
             partition={tab.tor ? WEBBROWSER_TOR_PARTITION : tabPartition}
             isPrivate={isPrivate}
             active={tab.id === activeId}
@@ -4456,6 +4458,7 @@ const TabSurface = memo(function TabSurface({
   id,
   initialSrc,
   zoom,
+  assistantWindow,
   partition,
   isPrivate,
   active,
@@ -4494,6 +4497,8 @@ const TabSurface = memo(function TabSurface({
   initialSrc: string;
   /** The tab's page zoom; 1 is 100%. */
   zoom: number;
+  /** The window is the Assistant's, out of the user's sight. */
+  assistantWindow: boolean;
   /** Session partition for this tab's surface (private windows override it). */
   partition?: string;
   /** Whether this tab lives in a private window (styles the new-tab page). */
@@ -4552,6 +4557,12 @@ const TabSurface = memo(function TabSurface({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [resizing, setResizing] = useState(false);
+  // The engine of the tab's page, decided when its surface is made and kept
+  // for its life: one made in the Assistant's window is a page Din draws
+  // itself, so the Assistant's clicks in it can't take the user's keyboard
+  // (src/platform/offscreenPage.ts), and handed to the user it's the same
+  // live page.
+  const [offscreen] = useState(assistantWindow);
 
   const onLoadStart = useCallback(
     () => onEvent(id, { kind: 'loading', value: true }),
@@ -4651,6 +4662,7 @@ const TabSurface = memo(function TabSurface({
         <BrowserView
           ref={ref}
           src={initialSrc}
+          offscreen={offscreen}
           partition={partition}
           pageZoom={zoom}
           hidden={!active}
