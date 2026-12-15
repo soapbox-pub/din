@@ -8380,11 +8380,20 @@ app.on('web-contents-created', (_event, contents) => {
   contents.setMaxListeners(30);
   if (isWindows) translateSends(contents);
 
+  // A page Din draws itself gets its keys from the desktop, whose own
+  // handlers (and the shell's, below) have seen each one already: none of
+  // the shortcuts taken from a page's keys here is taken again from its
+  // (offscreen-pages.mts). The Assistant's keys in a page of its own reach
+  // that page alone, too, as the user's would on another computer.
+  const keysFromDesktop = isOffscreenGuest(contents);
+
   // Brightness and volume keys arrive as ordinary keyboard input to whichever
   // contents holds focus (shell or any guest), so hook them everywhere.
-  attachMediaKeys(contents);
-  // Ctrl+Space and Ctrl+Alt+Space switch keyboard layouts, wherever focus is.
-  attachLayoutKeys(contents);
+  if (!keysFromDesktop) {
+    attachMediaKeys(contents);
+    // Ctrl+Space and Ctrl+Alt+Space switch keyboard layouts, wherever focus is.
+    attachLayoutKeys(contents);
+  }
 
   // Holding Super lets the shell drag windows from anywhere, but it can't
   // see the key while focus is inside a guest, so forward its presses (not
@@ -8683,7 +8692,7 @@ app.on('web-contents-created', (_event, contents) => {
   // too: left to Chromium, the devtools toggle opens DevTools in a window of
   // its own, which din-shell can't show next to Din.
   if (isAnyBrowserTab) {
-    contents.on('before-input-event', (event, input) => {
+    if (!keysFromDesktop) contents.on('before-input-event', (event, input) => {
       if (isDevtoolsToggleInput(input)) {
         claimGuestKey(contents, event, input);
         sendToShell('devtools:toggleRequested', { wcId: contents.id });
@@ -8723,7 +8732,7 @@ app.on('web-contents-created', (_event, contents) => {
   // Installed apps' windows aren't browser tabs, but focus still lands inside
   // them, so the shell's window management, assistant, System Monitor
   // and screenshot shortcuts must be forwarded too.
-  if (isAppWindow) {
+  if (isAppWindow && !keysFromDesktop) {
     contents.on('before-input-event', (event, input) => {
       if (isPrintInput(input)) {
         claimGuestKey(contents, event, input);
