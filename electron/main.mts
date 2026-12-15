@@ -99,7 +99,7 @@ import { attachLayoutKeys, handleLayoutHotkey, registerKeyboardHandlers } from '
 import { registerDateTimeHandlers } from './datetime.mts';
 import { captivePortalNetworkChanged, registerCaptivePortal } from './captive-portal.mts';
 import { registerHostnameHandlers } from './hostname.mts';
-import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers } from './network.mts';
+import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers, watchNetworkManager } from './network.mts';
 import { isOnionProxyCertificate } from './onion-proxy.mts';
 import { registerFirewallHandlers } from './firewall.mts';
 import {
@@ -3513,7 +3513,7 @@ function registerSystemEvents(): void {
   void syncMicMuteLed();
   void refreshSinkState();
   followAudioDevices();
-  watchCommand('network', 'nmcli', ['monitor'], () => changed('network'));
+  watchNetworkManager(() => changed('network'));
   watchCommand('audio', 'pactl', ['subscribe'], (line) => {
     if (AUDIO_EVENT.test(line)) changed('audio', AUDIO_CARD_REMOVED.test(line));
   });
