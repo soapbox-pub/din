@@ -20,7 +20,7 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
 import type { SnapZone } from '@/lib/monitors';
 import type { Direction } from '@/lib/wmBindings';
-import { appZoom, isZoomableWindow } from '@/lib/appZoom';
+import { isZoomableWindow, useAppZooms } from '@/lib/appZoom';
 import { AppZoomMenuItems } from '@/components/desktop/AppZoomMenuItems';
 
 const CORNERS: { zone: SnapZone; label: string }[] = [
@@ -82,8 +82,8 @@ export function WindowMenuItems({
   const { monitors } = useMonitors();
 
   const from = homeArea(areas, win);
-  // Read when the menu opens, which is when this mounts.
-  const zoom = isZoomableWindow(win.id) ? appZoom(win.appId) : null;
+  const zooms = useAppZooms();
+  const zoom = isZoomableWindow(win.id) ? (zooms[win.appId] ?? 1) : null;
   const snappedTo = win.maximized ? null : win.snapped;
   const snap = (zone: SnapZone) => {
     if (!from) return;

@@ -113,7 +113,14 @@ export const appsArea: Area = {
       { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
       { name: 'level', type: 'string', positional: true, optional: true, help: `in, out, reset, or a percent (${MIN_ZOOM * 100}–${MAX_ZOOM * 100})` },
     ], (args, ctx) => {
-      const app = pick(ctx.apps.apps.filter(isZoomableApp), args.string('app'), (entry) => [entry.id, entry.name], 'app that zooms');
+      const app = pick(ctx.apps.apps, args.string('app'), (entry) => [entry.id, entry.name], 'app');
+      if (!isZoomableApp(app)) {
+        throw new CommandError(
+          app.native
+            ? `${app.name} is a Linux app, which draws itself: zoom it in its own settings`
+            : `${app.name}’s tabs each have their own zoom, which Ctrl+= and Ctrl+- (with Shift too) change in the tab`,
+        );
+      }
       const level = args.optString('level')?.trim().toLowerCase().replace(/%$/, '');
       let zoom = appZoom(app.id);
       if (level === 'in' || level === 'out') zoom = stepAppZoom(app.id, level === 'in' ? 1 : -1);
