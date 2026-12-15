@@ -537,7 +537,7 @@ function Vault({ state, keysLaunched }: { state: PasswordsState; keysLaunched: b
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => deleting && void bridge.deleteForever(deleting).catch(fail)}
             >
               Delete
@@ -557,7 +557,7 @@ function Vault({ state, keysLaunched }: { state: PasswordsState; keysLaunched: b
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => removingPasskey && void bridge.removePasskey(removingPasskey).catch(fail)}
             >
               Remove Passkey
@@ -574,7 +574,7 @@ function Vault({ state, keysLaunched }: { state: PasswordsState; keysLaunched: b
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={() => void bridge.emptyTrash().catch(fail)}>
+            <AlertDialogAction variant="destructive" onClick={() => void bridge.emptyTrash().catch(fail)}>
               Delete All
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -592,7 +592,7 @@ function Vault({ state, keysLaunched }: { state: PasswordsState; keysLaunched: b
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => {
                 if (!deletingFolder) return;
                 if (section.type === 'folder' && section.id === deletingFolder) selectSection({ type: 'all' });
