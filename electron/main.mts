@@ -166,7 +166,7 @@ import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
-import { claimFileChooser, isAssistantInput, registerAgentBrowserHandlers } from './agent-browser.mts';
+import { claimFileChooser, isAssistantDownload, isAssistantInput, registerAgentBrowserHandlers, trackDownload } from './agent-browser.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
@@ -6251,7 +6251,10 @@ function registerCertificateHandling(): void {
 // dialog: see the session-created handler below), starting in the folder the
 // last one went to, ~/Downloads at first. The file comes down while the
 // picker is open, into a folder of its own under Din's data, and moves where
-// it was asked to go once both are done. The browser sessions report each
+// it was asked to go once both are done; a page has one picker at a time.
+// With Browser Settings → Ask where to save each download off, and for the
+// Assistant's own downloads (agent-browser.mts), it goes straight to
+// ~/Downloads instead, without asking. The browser sessions report each
 // download to the Web Browser app so it can show a download shelf with
 // progress and open / show-in-folder actions - otherwise a file link would
 // save silently and leave a blank tab, with no sign anything happened.
@@ -6306,40 +6309,90 @@ app.on('session-created', (s) => {
   });
 });
 
-/** Files the browser's downloads were saved to outside ~/Downloads, which the shelf may open. */
-const savedDownloads = new Set<string>();
+/**
+ * Files the shelf may run that downloads were saved to outside ~/Downloads,
+ * by download id. Dropped once the shelf no longer shows the download
+ * (browser:forgetDownloads), so a file put at the same path later isn't
+ * runnable on a stale say-so.
+ */
+const savedDownloads = new Map<number, string>();
 
 /** Whether `p` is a file a download was saved to (guards the open IPC). */
 function isDownloadedPath(p: unknown): p is string {
   if (typeof p !== 'string' || !p) return false;
   const dir = path.resolve(app.getPath('downloads'));
   const resolved = path.resolve(p);
-  return resolved.startsWith(dir + path.sep) || savedDownloads.has(resolved);
+  if (resolved.startsWith(dir + path.sep)) return true;
+  for (const saved of savedDownloads.values()) if (saved === resolved) return true;
+  return false;
 }
 
-/** Where browser downloads come down while the user picks where they go. */
-function pendingDownloadsDir(): string {
+/**
+ * This run's folder, under Din's data, where browser downloads come down
+ * while the user picks where they go. Each run has its own, so clearing what
+ * an earlier one left can't race a download starting now.
+ */
+const stagingRun = String(Date.now());
+function pendingDownloadsRoot(): string {
   return path.join(app.getPath('userData'), 'pending-downloads');
 }
+function pendingDownloadsDir(): string {
+  return path.join(pendingDownloadsRoot(), stagingRun);
+}
 
-/** The folder the last download was saved to, where the next one's picker opens. */
-let lastDownloadDir: string | null = null;
+// The Web Browser's download preferences, kept in Din's data: whether a
+// download asks where it goes (Browser Settings → Ask where to save each
+// download; `din browser ask-where-to-save`), and the folder the last one
+// went to, where the next one's picker opens.
+interface DownloadPrefs {
+  ask: boolean;
+  lastFolder: string | null;
+}
+const downloadPrefs: DownloadPrefs = { ask: true, lastFolder: null };
+let downloadPrefsLoaded: Promise<void> = Promise.resolve();
+let downloadPrefsWrite: Promise<void> = Promise.resolve();
+
+function downloadPrefsFile(): string {
+  return path.join(app.getPath('userData'), 'downloads.json');
+}
+
+async function loadDownloadPrefs(): Promise<void> {
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(downloadPrefsFile(), 'utf8')) as Partial<DownloadPrefs> | null;
+    if (typeof raw?.ask === 'boolean') downloadPrefs.ask = raw.ask;
+    if (typeof raw?.lastFolder === 'string' && path.isAbsolute(raw.lastFolder)) downloadPrefs.lastFolder = raw.lastFolder;
+  } catch {
+    // None saved yet: it asks, starting in ~/Downloads.
+  }
+}
+
+function saveDownloadPrefs(): void {
+  const data = JSON.stringify(downloadPrefs);
+  downloadPrefsWrite = downloadPrefsWrite
+    .then(async () => {
+      const file = downloadPrefsFile();
+      await fs.promises.writeFile(`${file}.tmp`, data);
+      await fs.promises.rename(`${file}.tmp`, file);
+    })
+    .catch((err: unknown) => console.warn('[downloads] Couldn’t save the download settings:', err));
+}
 
 const BLOB_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The name a download's picker suggests: the one Chromium chose, unless it
  * had nothing to go on and named it after a blob's id (a file a page made
- * itself, without a name), or "download"; then the page's title.
+ * itself, without a name), or "download"; then the page's title. Never "."
+ * or "..", or one with dots or spaces at its ends.
  */
 function suggestedDownloadName(filename: string, contents: Electron.WebContents | undefined): string {
-  const name = path.basename(filename) || 'download';
+  const name = path.basename(filename).replace(/^[\s.]+|[\s.]+$/g, '') || 'download';
   const ext = path.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   if (stem && stem !== 'download' && !BLOB_NAME.test(stem)) return name;
   const title = contents && !contents.isDestroyed() ? contents.getTitle() : '';
   // eslint-disable-next-line no-control-regex
-  const clean = title.replace(/[/\\:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const clean = title.replace(/[/\\:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').slice(0, 120).replace(/^[\s.]+|[\s.]+$/g, '');
   return (clean || 'download') + ext;
 }
 
@@ -6363,16 +6416,100 @@ async function moveDownload(from: string, to: string): Promise<void> {
   await fs.promises.rm(from, { force: true });
 }
 
+/** Why a download couldn't be put where the user chose, for its chip on the shelf. */
+function saveFailure(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  const why =
+    code === 'EACCES' || code === 'EPERM'
+      ? 'Din isn’t allowed to write in that folder'
+      : code === 'ENOSPC' || code === 'EDQUOT'
+        ? 'the disk is full'
+        : code === 'EROFS'
+          ? 'the disk is read-only'
+          : code === 'ENOENT'
+            ? 'the folder is gone'
+            : code ?? (err instanceof Error ? err.message : String(err));
+  return `Couldn’t be saved there: ${why}`;
+}
+
+/** A download waiting its turn at its page's picker. */
+interface QueuedDownload {
+  /** Its turn: open its picker. */
+  start: () => void;
+  /** Stop it without asking: its page is gone, or the user cancelled one before it. */
+  cancel: () => void;
+}
+
+/**
+ * Each page's downloads waiting for the picker it has open to be answered,
+ * by its WebContents id (-1 for none): a page gets one picker at a time, and
+ * what it downloads meanwhile waits here, paused, so it can't put up a
+ * stack of pickers, or fill the disk with files nobody asked for.
+ */
+const pickerQueues = new Map<number, { asking: boolean; waiting: QueuedDownload[] }>();
+/** How many downloads a page may have waiting; more are cancelled. */
+const MAX_WAITING_DOWNLOADS = 20;
+
+/** Ask now if the page has no picker open, or wait (paused) until it hasn't. */
+function queueForPicker(wcId: number, page: Electron.WebContents | undefined, item: Electron.DownloadItem, entry: QueuedDownload): void {
+  let queue = pickerQueues.get(wcId);
+  if (!queue) {
+    queue = { asking: false, waiting: [] };
+    pickerQueues.set(wcId, queue);
+    // A closed page's waiting downloads go with it; its open picker stays.
+    page?.once('destroyed', () => {
+      const gone = pickerQueues.get(wcId);
+      pickerQueues.delete(wcId);
+      for (const waiting of gone?.waiting.splice(0) ?? []) waiting.cancel();
+    });
+  }
+  if (!queue.asking) {
+    queue.asking = true;
+    entry.start();
+    return;
+  }
+  if (queue.waiting.length >= MAX_WAITING_DOWNLOADS) {
+    entry.cancel();
+    return;
+  }
+  item.pause();
+  queue.waiting.push(entry);
+}
+
+/**
+ * A page's picker was answered or withdrawn: the next download waiting asks.
+ * When the user cancelled it (`cancelRest`), the rest waiting are cancelled
+ * too: a page doesn't get to ask again and again.
+ */
+function nextPicker(wcId: number, cancelRest: boolean): void {
+  const queue = pickerQueues.get(wcId);
+  if (!queue) return;
+  if (cancelRest) for (const waiting of queue.waiting.splice(0)) waiting.cancel();
+  const next = queue.waiting.shift();
+  if (next) next.start();
+  else queue.asking = false;
+}
+
 /**
  * Attach the `will-download` handler to the browser sessions and register
  * the IPC the download shelf calls. Each download is tagged with the
  * initiating guest's WebContents id so the app can route it to the
- * window/tab that started it (matches Tab.wcId); the shelf hears of it once
- * the user has said where it goes.
+ * window/tab that started it (matches Tab.wcId); the shelf hears of one
+ * that asks where it goes once the user has said.
  */
 function registerBrowserDownloadHandlers(): void {
-  // What a quit left mid-download, or never placed.
-  fs.rmSync(pendingDownloadsDir(), { recursive: true, force: true });
+  downloadPrefsLoaded = loadDownloadPrefs();
+  // What an earlier run left mid-download, or never placed.
+  void fs.promises
+    .readdir(pendingDownloadsRoot())
+    .then((runs) =>
+      Promise.all(
+        runs
+          .filter((run) => run !== stagingRun)
+          .map((run) => fs.promises.rm(path.join(pendingDownloadsRoot(), run), { recursive: true, force: true })),
+      ),
+    )
+    .catch(() => {});
   const onWillDownload = (
     _event: Electron.Event,
     item: Electron.DownloadItem,
@@ -6383,28 +6520,11 @@ function registerBrowserDownloadHandlers(): void {
     const wcId = page ? page.id : -1;
     const url = item.getURL();
     const name = suggestedDownloadName(item.getFilename(), page);
-    const staging = path.join(pendingDownloadsDir(), String(id));
-    fs.mkdirSync(staging, { recursive: true });
-    const stagedPath = path.join(staging, name);
-    item.setSavePath(stagedPath);
+    // The Assistant's `din browser downloads`, for a tab it has worked in.
+    const track = trackDownload(page, url);
     activeDownloads.set(id, item);
 
-    let host = '';
-    try {
-      host = new URL((page && page.getURL()) || url).host;
-    } catch {
-      // No address to name: the picker's title leaves it out.
-    }
-    const folder = lastDownloadDir && fs.existsSync(lastDownloadDir) ? lastDownloadDir : app.getPath('downloads');
-    fs.mkdirSync(folder, { recursive: true });
-    const ask = askSavePath(host ? `Save a file from ${host}` : 'Save a file', name, folder);
-    /** Where the user chose to save it; null until they have. */
-    let target: string | null = null;
-    /** How the download itself ended, once it has. */
-    let ended: 'completed' | 'cancelled' | 'interrupted' | null = null;
-
-    const report = (state: string, error?: string) => {
-      const savePath = target ?? path.join(folder, name);
+    const report = (savePath: string, state: string, error?: string) => {
       sendToShell('browser:download', {
         id,
         wcId,
@@ -6415,34 +6535,102 @@ function registerBrowserDownloadHandlers(): void {
         paused: item.isPaused(),
         receivedBytes: item.getReceivedBytes(),
         totalBytes: item.getTotalBytes(),
-        error,
+        ...(error ? { error } : {}),
       });
     };
+
+    // Straight to ~/Downloads, without asking: when the user said not to
+    // ask, and for the Assistant's own downloads, whose picker would pop up
+    // on the user's screen for a page they can't see.
+    if (!downloadPrefs.ask || (page && isAssistantDownload(page))) {
+      const savePath = uniqueDownloadPath(name);
+      item.setSavePath(savePath);
+      report(savePath, 'progressing');
+      track?.({ state: 'progressing', file: savePath });
+      item.on('updated', (_e, state) => report(savePath, state === 'interrupted' ? 'interrupted' : 'progressing'));
+      item.once('done', (_e, state) => {
+        activeDownloads.delete(id);
+        report(savePath, state);
+        track?.({ state, file: savePath });
+      });
+      return;
+    }
+
+    const staging = path.join(pendingDownloadsDir(), String(id));
+    fs.mkdirSync(staging, { recursive: true });
+    const stagedPath = path.join(staging, name);
+    item.setSavePath(stagedPath);
+
+    /** Its picker, once it's had its turn. */
+    let ask: { path: Promise<string | null>; close: () => void } | null = null;
+    /** The picker went because the download ended, not by the user's Cancel. */
+    let withdrawn = false;
+    /** Its picker has been answered or withdrawn, and the page's next one may ask. */
+    let asked = false;
+    /** Where the user chose to save it; null until they have. */
+    let target: string | null = null;
+    /** How the download itself ended, once it has. */
+    let ended: 'completed' | 'cancelled' | 'interrupted' | null = null;
+
+    const reportHere = (state: string, error?: string) =>
+      report(target ?? path.join(app.getPath('downloads'), name), state, error);
     const discard = () => fs.rm(staging, { recursive: true, force: true }, () => {});
+    const doneAsking = (cancelRest: boolean) => {
+      if (asked) return;
+      asked = true;
+      nextPicker(wcId, cancelRest);
+    };
     const place = (to: string) => {
       moveDownload(stagedPath, to).then(
         () => {
-          savedDownloads.add(path.resolve(to));
-          report('completed');
+          savedDownloads.set(id, path.resolve(to));
+          reportHere('completed');
+          track?.({ state: 'completed', file: to });
         },
-        (err: unknown) => report('interrupted', `It couldn’t be saved there: ${err instanceof Error ? err.message : String(err)}`),
+        (err: unknown) => {
+          reportHere('interrupted', saveFailure(err));
+          track?.({ state: 'interrupted' });
+        },
       ).finally(discard);
     };
 
-    void ask.path.then((chosen) => {
-      if (ended === 'cancelled' || ended === 'interrupted') return;
-      if (!chosen) {
-        if (ended === 'completed') discard();
-        else item.cancel();
+    const start = () => {
+      // It failed or was stopped while it waited: nothing to ask about.
+      if (ended === 'cancelled' || ended === 'interrupted') {
+        doneAsking(false);
         return;
       }
-      target = chosen;
-      lastDownloadDir = path.dirname(chosen);
-      report('progressing');
-      if (ended === 'completed') place(chosen);
-    });
+      if (item.isPaused()) item.resume();
+      let host = '';
+      try {
+        host = new URL((page && !page.isDestroyed() && page.getURL()) || url).host;
+      } catch {
+        // No address to name: the picker's title leaves it out.
+      }
+      const last = downloadPrefs.lastFolder;
+      const folder = last && fs.existsSync(last) ? last : app.getPath('downloads');
+      fs.mkdirSync(folder, { recursive: true });
+      const picker = askSavePath(host ? `Save a file from ${host}` : 'Save a file', name, folder);
+      ask = picker;
+      void picker.path.then((chosen) => {
+        doneAsking(!chosen && !withdrawn);
+        if (ended === 'cancelled' || ended === 'interrupted') return;
+        if (!chosen) {
+          if (ended === 'completed') discard();
+          else item.cancel();
+          return;
+        }
+        target = chosen;
+        downloadPrefs.lastFolder = path.dirname(chosen);
+        saveDownloadPrefs();
+        reportHere('progressing');
+        track?.({ state: 'progressing' });
+        if (ended === 'completed') place(chosen);
+      });
+    };
+
     item.on('updated', (_e, state) => {
-      if (target) report(state === 'interrupted' ? 'interrupted' : 'progressing');
+      if (target) reportHere(state === 'interrupted' ? 'interrupted' : 'progressing');
     });
     item.once('done', (_e, state) => {
       activeDownloads.delete(id);
@@ -6452,15 +6640,21 @@ function registerBrowserDownloadHandlers(): void {
         return;
       }
       discard();
+      track?.({ state });
       if (target) {
-        report(state);
+        reportHere(state);
         return;
       }
       // It ended before the user said where it goes: there's nothing left to
-      // save, so the picker goes, and a failure shows on the shelf.
-      ask.close();
-      if (state === 'interrupted') report(state);
+      // save, so its picker goes (one still waiting its turn leaves the queue
+      // when it comes), and a failure shows on the shelf.
+      if (ask) {
+        withdrawn = true;
+        ask.close();
+      }
+      if (state === 'interrupted') reportHere(state);
     });
+    queueForPicker(wcId, page, item, { start, cancel: () => item.cancel() });
   };
   browserSession().on('will-download', onWillDownload);
   privateBrowserSession().on('will-download', onWillDownload);
@@ -6472,6 +6666,27 @@ function registerBrowserDownloadHandlers(): void {
     assertShellSender(event);
     if (typeof id !== 'number') return;
     if (!cancelVideoDownload(id)) activeDownloads.get(id)?.cancel();
+  });
+
+  // The shelf stopped showing these (dismissed, cleared, its window closed):
+  // their files are no longer the shelf's to run.
+  ipcMain.on('browser:forgetDownloads', (event, ids: unknown) => {
+    if (!isShellSender(event) || !Array.isArray(ids)) return;
+    for (const id of ids) if (typeof id === 'number') savedDownloads.delete(id);
+  });
+
+  // Browser Settings → Ask where to save each download.
+  ipcMain.handle('browser:getAskWhereToSave', async (event) => {
+    assertShellSender(event);
+    await downloadPrefsLoaded;
+    return downloadPrefs.ask;
+  });
+  ipcMain.handle('browser:setAskWhereToSave', async (event, ask: unknown) => {
+    assertShellSender(event);
+    if (typeof ask !== 'boolean') throw new Error('Ask is on or off');
+    await downloadPrefsLoaded;
+    downloadPrefs.ask = ask;
+    saveDownloadPrefs();
   });
 
   // Download Video (video-download.mts): a tab's page (`wcId`), or any

@@ -234,13 +234,18 @@ export interface BrowserBridge {
    */
   onFilesDropped(callback: (drop: { wcId: number; paths: string[] }) => void): () => void;
   /**
-   * Subscribe to download progress for browser tabs. Every download saves to
-   * ~/Downloads; updates arrive keyed by a stable `id`, tagged with the
-   * initiating tab's `wcId`. Returns an unsubscribe fn.
+   * Subscribe to download progress for browser tabs. A download saves where
+   * the user picks (or to ~/Downloads); updates arrive keyed by a stable
+   * `id`, tagged with the initiating tab's `wcId`. Returns an unsubscribe fn.
    */
   onDownload(callback: (info: DownloadInfo) => void): () => void;
   /** Run a completed download that is a Windows program. */
   openDownload(savePath: string): Promise<void>;
+  /** The shelf no longer shows these downloads: their files can't be run from it. */
+  forgetDownloads(ids: number[]): void;
+  /** Whether a download asks where to save it, or goes straight to ~/Downloads. */
+  getAskWhereToSave(): Promise<boolean>;
+  setAskWhereToSave(ask: boolean): Promise<void>;
   /** Stop a download in flight; its last update arrives as 'cancelled'. */
   cancelDownload(id: number): Promise<void>;
   /**

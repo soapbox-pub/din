@@ -129,6 +129,8 @@ const RELEASE_MS = 60_000;
 const HANDOFF_WAIT_MS = 15 * 60_000;
 /** How soon after the Assistant's own click or key a page's request for files is the Assistant's. */
 const OWN_CHOOSER_MS = 2000;
+/** How soon after the Assistant's own click or key a download is the Assistant's (a server may be slow to answer). */
+const OWN_DOWNLOAD_MS = 10_000;
 const HOLDER = 'assistant';
 
 let profileOf: (contents: Electron.WebContents) => Profile | null = () => null;
@@ -136,8 +138,8 @@ let sendToShell: (channel: string, payload?: unknown) => void = () => {};
 let pressed: (contents: Electron.WebContents) => void = () => {};
 
 const pages = new Map<number, Page>();
-/** Sessions whose downloads are told to the tabs that started them. */
-const downloadWatched = new WeakSet<Electron.Session>();
+/** Tabs in the Assistant's own windows, until they're handed to the user. */
+const outOfSight = new Set<number>();
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -226,22 +228,58 @@ function adopt(page: Page): void {
   contents.on('did-navigate', () => {
     page.chooser = null;
   });
-  if (!downloadWatched.has(contents.session)) {
-    downloadWatched.add(contents.session);
-    contents.session.on('will-download', onDownload);
-  }
   contents.once('destroyed', () => forget(page));
 }
 
-function onDownload(_event: Electron.Event, item: Electron.DownloadItem, contents: Electron.WebContents): void {
+/**
+ * A download a tab started, for `din browser downloads`, when the Assistant
+ * has worked in the tab: main's download handler (main.mts) tells the
+ * returned function how it goes, and the file's path once it's where it
+ * stays (never the folder it comes down into while the user picks where it
+ * goes). Null for a tab the Assistant hasn't been in.
+ */
+export function trackDownload(
+  contents: Electron.WebContents | undefined,
+  url: string,
+): ((update: { state: string; file?: string }) => void) | null {
   const page = contents ? pages.get(contents.id) : undefined;
-  if (!page) return;
-  const entry = { file: '', url: item.getURL(), state: 'progressing' };
+  if (!page) return null;
+  const entry = { file: '', url, state: 'progressing' };
   page.downloads.push(entry);
-  item.once('done', (_e, state) => {
-    entry.file = item.getSavePath();
-    entry.state = state;
-  });
+  return (update) => {
+    entry.state = update.state;
+    if (update.file !== undefined) entry.file = update.file;
+  };
+}
+
+/**
+ * Whether a download a tab starts is the Assistant's, not the user's: the
+ * tab is in one of the Assistant's windows, out of the user's sight (the
+ * desktop says which, setOutOfSight), or the Assistant pressed or typed in
+ * it a moment ago and hasn't handed it to the user. Main saves those
+ * straight to ~/Downloads rather than asking where on the user's screen.
+ */
+export function isAssistantDownload(contents: Electron.WebContents): boolean {
+  if (outOfSight.has(contents.id)) return true;
+  const page = pages.get(contents.id);
+  if (!page || page.handoff) return false;
+  return page.inputting > 0 || Date.now() - page.actedAt < OWN_DOWNLOAD_MS;
+}
+
+/** The desktop's word on which tabs are in the Assistant's windows, out of the user's sight. */
+function setOutOfSight(ids: unknown, hidden: unknown): void {
+  if (!Array.isArray(ids)) return;
+  for (const id of ids) {
+    if (typeof id !== 'number') continue;
+    if (hidden !== true) {
+      outOfSight.delete(id);
+      continue;
+    }
+    const contents = webContents.fromId(id);
+    if (!contents || contents.isDestroyed() || profileOf(contents) === null || outOfSight.has(id)) continue;
+    outOfSight.add(id);
+    contents.once('destroyed', () => outOfSight.delete(id));
+  }
 }
 
 function forget(page: Page): void {
@@ -1319,4 +1357,5 @@ export function registerAgentBrowserHandlers(options: {
   handle('handOff', (id, reason, wait) => handOff(id, reason, wait));
   handle('done', (id) => userEnded(id, 'done'));
   handle('stop', (id) => userEnded(id, 'stop'));
+  handle('setOutOfSight', (ids, hidden) => setOutOfSight(ids, hidden));
 }
