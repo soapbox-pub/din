@@ -194,6 +194,7 @@ import { registerSystemPackageHandlers } from './system-packages.mts';
 import { registerLoginSessionHandlers } from './login-session.mts';
 import { registerAssistantHandlers } from './assistant.mts';
 import { registerDictationHandlers } from './dictation.mts';
+import { emojiMenuItem, registerEmojiPickerHandlers } from './emoji-picker.mts';
 import { registerLocalModelsHandlers } from './local-models.mts';
 import { registerSpeechHandlers } from './speech.mts';
 import { allowScreenSharing, registerScreenShareHandlers } from './screen-share.mts';
@@ -4724,6 +4725,11 @@ function popupEditMenu(contents: Electron.WebContents, params: Electron.ContextM
     );
     menu.append(new MenuItem({ type: 'separator' }));
   }
+  const emoji = emojiMenuItem(contents, params);
+  if (emoji) {
+    menu.append(emoji);
+    menu.append(new MenuItem({ type: 'separator' }));
+  }
   if (editFlags.canCut) menu.append(new MenuItem({ role: 'cut' }));
   if (editFlags.canCopy) menu.append(new MenuItem({ role: 'copy' }));
   if (editFlags.canPaste) menu.append(new MenuItem({ role: 'paste' }));
@@ -7858,6 +7864,12 @@ app.whenReady().then(async () => {
   registerNostrdHandlers({ assertShellSender, sendToShell });
   registerAssistantHandlers({ assertShellSender, sendToShell });
   registerDictationHandlers({ assertShellSender, guestFromId: shellGuestFromId });
+  registerEmojiPickerHandlers({
+    assertShellSender,
+    sendToShell,
+    shellContentsId: () => (shellContentsId === -1 ? null : shellContentsId),
+    guestFromId: shellGuestFromId,
+  });
   registerLocalModelsHandlers({ assertShellSender, sendToShell });
   registerSpeechHandlers({ assertShellSender });
   registerBootScreenHandlers({ assertShellSender });
@@ -8876,6 +8888,16 @@ app.on('web-contents-created', (_event, contents) => {
         }),
       );
       menu = replaced;
+    }
+    // "Emoji…" heading a text field's own items (Undo, Cut, Copy…), under
+    // any spelling suggestions, as macOS has it.
+    const emoji = emojiMenuItem(contents, params);
+    if (emoji) {
+      const redo = menu.items.findIndex((item) => item.label === 'Redo');
+      const cut = menu.items.findIndex((item) => item.label === 'Cut');
+      const at = redo !== -1 ? redo : cut !== -1 ? cut : menu.items.length;
+      menu.insert(at, new MenuItem({ type: 'separator' }));
+      menu.insert(at, emoji);
     }
     // The fixes for a grammar issue right-clicked in a field, first, as
     // spelling's are.

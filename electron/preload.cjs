@@ -2992,6 +2992,29 @@ expose('dictation', {
   insertIntoGuest: (wcId, text) => ipcRenderer.invoke('dictation:insert-guest', wcId, text),
 });
 
+// The emoji picker (see electron/emoji-picker.mts / src/lib/emojiPicker.ts).
+expose('emoji', {
+  /**
+   * Where the caret is in a web page's focused field, in its viewport's CSS
+   * pixels with the viewport's width, or null.
+   * @param {number} wcId The page's WebContents id.
+   */
+  caret: (wcId) => ipcRenderer.invoke('emoji:caret', wcId),
+  /**
+   * "Emoji…" chosen on a text field's right-click menu. Returns an unsubscribe fn.
+   * @param {(request: unknown) => void} callback
+   */
+  onOpen: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {unknown} request
+     */
+    const handler = (_event, request) => callback(request);
+    ipcRenderer.on('emoji:open', handler);
+    return () => ipcRenderer.removeListener('emoji:open', handler);
+  },
+});
+
 // Local models bridge (window.dinos.localModels), backed by
 // electron/local-models.mts: Ollama's server, which the assistant's Ollama
 // provider finds, and the models it has.

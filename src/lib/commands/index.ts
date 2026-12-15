@@ -34,6 +34,7 @@ import { serversArea } from './servers';
 import { nsiteArea } from './nsite';
 import { speakArea } from './speech';
 import { grammarArea } from './grammar';
+import { emojiArea } from './emoji';
 import { walletArea } from './wallet';
 import { linksArea } from './links';
 import { CommandError, type Area, type Command, type CommandContext, type CommandSpec } from './types';
@@ -80,6 +81,7 @@ export const AREAS: readonly Area[] = [
   displayArea,
   brightnessArea,
   keyboardArea,
+  emojiArea,
   grammarArea,
   printersArea,
   disksArea,

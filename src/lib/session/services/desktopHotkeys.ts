@@ -6,6 +6,7 @@ import {
   toggleAssistantPrompt,
 } from '@/lib/assistantPrompt';
 import { cancelDictation, finishDictation, getDictationState, isDictating, toggleDictation } from '@/lib/dictation';
+import { toggleEmojiPicker } from '@/lib/emojiPicker';
 import { publishBrowserHotkey, type BrowserHotkey } from '@/lib/browserTabBus';
 import { getShellShortcuts } from '@/lib/shellShortcuts';
 import { isSecurityOptionsActive, showSecurityOptions } from '@/lib/securityOptions';
@@ -129,6 +130,8 @@ function isAssistantKeyPressed(): boolean {
  *   nothing.
  * - Super+H dictates into whatever has focus (src/lib/dictation.ts), or
  *   finishes; Esc cancels.
+ * - Super+. (a binding, so it can be changed) opens the emoji picker by
+ *   the caret, to type an emoji there (src/lib/emojiPicker.ts).
  * - Ctrl+Shift+Escape opens the System Monitor, or brings it forward, as
  *   on Windows.
  * - Ctrl+F2 gives the keyboard to the menu bar (the taskbar's Start
@@ -273,6 +276,8 @@ export default function desktopHotkeys(ctx: SessionContext): () => void {
         return cursorEffects.toggleShowMouse();
       case 'clear-fire-paint':
         return cursorEffects.clearPaint();
+      case 'emoji-picker':
+        return toggleEmojiPicker();
     }
   };
 

@@ -8,6 +8,7 @@ import { Announcer } from './Announcer';
 import { SystemNotificationsHost } from './SystemNotificationsHost';
 import { ShareSheetHost } from './ShareSheetHost';
 import { MenuHost } from '@/components/desktop/MenuHost';
+import { EmojiPickerHost } from './EmojiPickerHost';
 import { CursorEffectsLayer } from './CursorEffectsLayer';
 import { DinDragOverlay } from './DinDragOverlay';
 import { FilePickerBridgeHost } from './FilePickerBridgeHost';
@@ -62,6 +63,7 @@ export default memo(function SessionHosts() {
       <SystemNotificationsHost />
       <ShareSheetHost />
       <MenuHost />
+      <EmojiPickerHost />
       <CursorEffectsLayer />
       <DinDragOverlay />
       <UpdateNotifier />
