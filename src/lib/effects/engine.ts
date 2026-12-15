@@ -286,6 +286,10 @@ function link(gl: WebGLRenderingContext, vertex: string, fragment: string): WebG
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.linkProgram(program);
+  // Flagged now, they go with the program: the context outlives the effect
+  // (keepCanvas), and shaders left alive would pile up in it, four an effect.
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
   return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
 }
 
