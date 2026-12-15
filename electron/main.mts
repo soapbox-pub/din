@@ -2145,24 +2145,66 @@ async function readLidState(): Promise<'open' | 'closed' | null> {
 }
 
 /**
+ * The mode the user last chose for OUTPUT: in the arrangement saved for
+ * these OUTPUTS, else in any other it's on in. Null where they never chose
+ * one, or it's one the output no longer offers.
+ */
+function rememberedMode(outputs: DisplayOutput[], output: DisplayOutput): { width: number; height: number; refresh?: number } | null {
+  const layouts = readSavedLayouts();
+  const own = layouts[outputSetKey(outputs)];
+  for (const layout of [own, ...Object.values(layouts).filter((l) => l !== own)]) {
+    const placed = layout?.enabled?.find((e) => e.name === output.name);
+    if (!placed) continue;
+    const offered = output.modes.find((m) =>
+      m.width === placed.width && m.height === placed.height && (!placed.refresh || sameRefresh(m.refresh, placed.refresh)));
+    if (offered) return { width: placed.width, height: placed.height, ...(placed.refresh && { refresh: offered.refresh }) };
+  }
+  return null;
+}
+
+/**
+ * The arrangement the user saved for these OUTPUTS, if it lights exactly the
+ * ones in ON (as the lid hand-off wants), re-validated like a fresh request.
+ */
+function savedLayoutLighting(
+  outputs: DisplayOutput[],
+  on: DisplayOutput[],
+): { enabled: OutputPlacement[]; disabled: string[] } | null {
+  const saved = readSavedLayouts()[outputSetKey(outputs)];
+  if (!saved) return null;
+  const lit = new Set(saved.enabled.map((e) => e.name));
+  if (lit.size !== on.length || !on.every((o) => lit.has(o.name))) return null;
+  try {
+    return placementsFor(outputs, [
+      ...saved.enabled.map((e) => ({ output: e.name, enabled: true, ...e })),
+      ...saved.disabled.map((name) => ({ output: name, enabled: false })),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Lay a set of outputs left-to-right starting at the origin, first one primary,
- * each at its preferred mode. Returns the { enabled, disabled } pair for
+ * each at the mode and rate the user last chose for it, else its preferred
+ * mode at its fastest. Returns the { enabled, disabled } pair for
  * applyOutputLayout, or null if none can be driven.
  */
 function packLeftToRight(
+  outputs: DisplayOutput[],
   on: DisplayOutput[],
   off: DisplayOutput[],
 ): { enabled: OutputPlacement[]; disabled: string[] } | null {
   const enabled: OutputPlacement[] = [];
   let x = 0;
   for (const output of on) {
-    const mode = preferredMode(output);
+    const mode = rememberedMode(outputs, output) ?? preferredMode(output);
     if (!mode) continue;
     enabled.push({
       name: output.name,
       width: mode.width,
       height: mode.height,
-      refresh: fastestRefresh(output, mode.width, mode.height) || undefined,
+      refresh: mode.refresh || fastestRefresh(output, mode.width, mode.height) || undefined,
       x,
       y: 0,
       primary: enabled.length === 0,
@@ -2198,7 +2240,9 @@ async function onLidClosed(): Promise<void> {
   // Don't blank the only screen: only act when there's somewhere to hand off to.
   if (internal.length === 0) return;
 
-  const layout = packLeftToRight(external, internal);
+  // The user's own arrangement for docked with the lid shut, if they've made
+  // one; else the externals side by side, each at its mode and rate.
+  const layout = savedLayoutLighting(outputs, external) ?? packLeftToRight(outputs, external, internal);
   if (!layout) return;
   try {
     await applyOutputLayout(outputs, layout.enabled, layout.disabled);
@@ -2222,8 +2266,10 @@ async function onLidOpened(): Promise<void> {
   const external = outputs.filter((o) => !INTERNAL_OUTPUT.test(o.name));
   if (internal.length === 0) return;
 
-  // Built-in panel back as primary at the origin, externals to its right.
-  const layout = packLeftToRight([...internal, ...external], []);
+  // The user's arrangement with every display on, else the built-in panel
+  // back as primary at the origin, externals to its right.
+  const all = [...internal, ...external];
+  const layout = savedLayoutLighting(outputs, all) ?? packLeftToRight(outputs, all, []);
   if (!layout) return;
   try {
     await applyOutputLayout(outputs, layout.enabled, layout.disabled);
