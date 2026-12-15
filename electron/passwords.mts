@@ -426,7 +426,7 @@ function notifyChanged(): void {
 async function writeSealedKey(secret: Buffer): Promise<void> {
   await fs.mkdir(path.dirname(SEALED_KEY_FILE), { recursive: true, mode: 0o700 });
   const tmp = `${SEALED_KEY_FILE}.tmp`;
-  await fs.writeFile(tmp, seal(secret.toString('utf8')), { mode: 0o600 });
+  await fs.writeFile(tmp, await seal(secret.toString('utf8')), { mode: 0o600 });
   await fs.rename(tmp, SEALED_KEY_FILE);
 }
 
@@ -440,7 +440,7 @@ async function keptKey(): Promise<SecretLookup> {
   }
   if (sealed !== null) {
     try {
-      const secret = Buffer.from(unseal(sealed.trim()), 'utf8');
+      const secret = Buffer.from(await unseal(sealed.trim()), 'utf8');
       // One left in the keyring by a start without dindaemon.
       void deleteSecret(KEYRING_ATTRIBUTES);
       return { state: 'found', secret };

@@ -1324,19 +1324,32 @@ function loadDestinations(): StoredDestination[] {
   } catch {
     return [];
   }
-  // Keys saved before there was dindaemon or a keyring are sealed again with it.
-  let resealed = false;
-  for (const d of list) {
+  return list;
+}
+
+/**
+ * Seal again the keys saved before there was dindaemon or a keyring, once at
+ * startup. A destination changed meanwhile keeps its new key.
+ */
+async function resealDestinations(): Promise<void> {
+  const resealed = new Map<string, { from: string; to: string }>();
+  for (const d of loadDestinations()) {
     if (typeof d.key !== 'string' || !needsReseal(d.key)) continue;
     try {
-      d.key = seal(unseal(d.key));
-      resealed = true;
+      resealed.set(d.id, { from: d.key, to: await seal(await unseal(d.key)) });
     } catch {
       // Unreadable either way: going live asks for it again.
     }
   }
-  if (resealed) saveDestinations(list);
-  return list;
+  if (resealed.size === 0) return;
+  let changed = false;
+  const list = loadDestinations().map((d) => {
+    const r = resealed.get(d.id);
+    if (!r || d.key !== r.from) return d;
+    changed = true;
+    return { ...d, key: r.to };
+  });
+  if (changed) saveDestinations(list);
 }
 
 function saveDestinations(list: StoredDestination[]): void {
@@ -1350,14 +1363,15 @@ function publicDestination(d: StoredDestination): Destination {
 
 const SERVICES = new Set<Destination['service']>(['youtube', 'twitch', 'kick', 'custom']);
 
-function saveDestination(input: DestinationInput): Destination {
+async function saveDestination(input: DestinationInput): Promise<Destination> {
   const service = SERVICES.has(input?.service) ? input.service : 'custom';
   const server = typeof input?.server === 'string' ? input.server.trim() : '';
   if (!/^rtmps?:\/\/[^\s/]+/i.test(server)) throw new Error('The server should start with rtmp:// or rtmps://');
   const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 80) : 'Custom';
+  const sealed = typeof input.key === 'string' && input.key.trim() ? await seal(input.key.trim()) : null;
   const list = loadDestinations();
   const existing = typeof input.id === 'string' ? list.find((d) => d.id === input.id) : undefined;
-  const key = typeof input.key === 'string' && input.key.trim() ? seal(input.key.trim()) : existing?.key ?? '';
+  const key = sealed ?? existing?.key ?? '';
   const stored: StoredDestination = { id: existing?.id ?? randomUUID(), service, name, server, key };
   saveDestinations(existing ? list.map((d) => (d.id === stored.id ? stored : d)) : [...list, stored]);
   return publicDestination(stored);
@@ -1399,13 +1413,15 @@ function streamError(log: string): string {
   return lastError(log);
 }
 
-function startStream(owner: number, id: unknown): LiveStatus {
+async function startStream(owner: number, id: unknown): Promise<LiveStatus> {
   if (live) throw new Error('Already live');
   const tool = ffmpeg();
   if (!tool) throw new Error('Going live needs FFmpeg, which isn’t installed');
   const destination = loadDestinations().find((d) => d.id === id);
   if (!destination) throw new Error('No such destination');
-  const key = destination.key ? unseal(destination.key) : '';
+  const key = destination.key ? await unseal(destination.key) : '';
+  // Another start may have gone live while the key was opened.
+  if (live) throw new Error('Already live');
   const url = key ? `${destination.server.replace(/\/+$/, '')}/${key}` : destination.server;
   // The picture is already H.264: copied through. RTMP needs AAC sound.
   const child = spawn(
@@ -1539,6 +1555,8 @@ function pointer(): { x: number; y: number } {
 export function registerCaptureHandlers(opts: Options): void {
   options = opts;
   const { assertShellSender } = opts;
+  // Sealing is ready by now (main.mts waits for it).
+  void resealDestinations().catch((error: unknown) => console.warn('[capture] resealing stream keys failed:', error));
   const refreshPrimary = () => void opts.primaryBounds().then((b) => (primary = b), () => {});
   refreshPrimary();
   screen.on('display-metrics-changed', refreshPrimary);

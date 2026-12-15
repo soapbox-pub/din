@@ -127,13 +127,13 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'bunker.json');
 }
 
-function sealKey(secretKey: Uint8Array): string {
+function sealKey(secretKey: Uint8Array): Promise<string> {
   return seal(Buffer.from(secretKey).toString('hex'));
 }
 
-function unsealKey(sealed: string): Uint8Array | null {
+async function unsealKey(sealed: string): Promise<Uint8Array | null> {
   try {
-    const hex = sealed.startsWith('hex:') ? sealed.slice(4) : unseal(sealed);
+    const hex = sealed.startsWith('hex:') ? sealed.slice(4) : await unseal(sealed);
     return HEX64.test(hex) ? Uint8Array.from(Buffer.from(hex, 'hex')) : null;
   } catch {
     return null;
@@ -161,7 +161,7 @@ function isRelayUrl(url: unknown): url is string {
   return typeof url === 'string' && /^wss?:\/\/[^\s]+$/i.test(url);
 }
 
-function load(): void {
+async function load(): Promise<void> {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(storePath(), 'utf8'));
     const list = parsed && typeof parsed === 'object' && Array.isArray((parsed as { connections?: unknown }).connections)
@@ -171,7 +171,7 @@ function load(): void {
     for (const c of list) {
       if (typeof c.id !== 'string' || !HEX64.test(c.id) || typeof c.key !== 'string') continue;
       if (typeof c.account !== 'string' || !HEX64.test(c.account)) continue;
-      const secretKey = unsealKey(c.key);
+      const secretKey = await unsealKey(c.key);
       if (!secretKey || getPublicKey(secretKey) !== c.id) continue;
       secretKeys.set(c.id, secretKey);
       const grants = (c.grants ?? {}) as Record<string, unknown>;
@@ -202,7 +202,7 @@ function load(): void {
   for (const c of connections) {
     const secretKey = secretKeys.get(c.id);
     if (!secretKey || !keyNeedsReseal(c.key)) continue;
-    c.key = sealKey(secretKey);
+    c.key = await sealKey(secretKey);
     resealed = true;
   }
   if (resealed) save();
@@ -429,13 +429,13 @@ async function receive(id: string, event: Event): Promise<void> {
 
 // --- Managing connections ------------------------------------------------------
 
-function newConnection(account: string, relays: string[]): StoredConnection {
+async function newConnection(account: string, relays: string[]): Promise<StoredConnection> {
   const secretKey = generateSecretKey();
   const id = getPublicKey(secretKey);
   secretKeys.set(id, secretKey);
   return {
     id,
-    key: sealKey(secretKey),
+    key: await sealKey(secretKey),
     account,
     relays,
     secret: null,
@@ -523,28 +523,26 @@ function assertAccount(account: unknown): string {
 
 export function registerBunkerHandlers(d: Deps): void {
   deps = d;
-  let loaded = false;
-  const ensureLoaded = () => {
-    if (loaded) return;
-    loaded = true;
-    load();
+  // Sealing is ready by now (main.mts waits for it); opening the keys is
+  // asynchronous, so every handler waits for them first.
+  const loaded = load().then(() => {
     for (const c of connections) listen(c);
-  };
-  // Sealing is ready by now (main.mts waits for it).
-  ensureLoaded();
+  });
 
-  ipcMain.handle('bunker:list', (event) => {
+  ipcMain.handle('bunker:list', async (event) => {
     deps.assertShellSender(event);
+    await loaded;
     return list();
   });
 
   // A bunker:// link for any app to connect with, once.
-  ipcMain.handle('bunker:create', (event, payload: { account?: unknown; relays?: unknown }) => {
+  ipcMain.handle('bunker:create', async (event, payload: { account?: unknown; relays?: unknown }) => {
     deps.assertShellSender(event);
     const account = assertAccount(payload?.account);
     const relays = Array.isArray(payload?.relays) ? [...new Set(payload.relays.filter(isRelayUrl))] : [];
     if (relays.length === 0) throw new Error('No relays to listen on');
-    const c = newConnection(account, relays);
+    await loaded;
+    const c = await newConnection(account, relays);
     c.secret = randomBytes(16).toString('hex');
     connections.push(c);
     save();
@@ -557,7 +555,8 @@ export function registerBunkerHandlers(d: Deps): void {
     deps.assertShellSender(event);
     const account = assertAccount(payload?.account);
     const link = parseNostrConnect(typeof payload?.uri === 'string' ? payload.uri : '');
-    const c = newConnection(account, link.relays);
+    await loaded;
+    const c = await newConnection(account, link.relays);
     c.client = link.client;
     c.name = link.name;
     c.url = link.url;
@@ -578,14 +577,16 @@ export function registerBunkerHandlers(d: Deps): void {
     return { ...link, secret: undefined, grants: grantsFromPerms(link.perms) };
   });
 
-  ipcMain.handle('bunker:remove', (event, id: unknown) => {
+  ipcMain.handle('bunker:remove', async (event, id: unknown) => {
     deps.assertShellSender(event);
+    await loaded;
     if (typeof id === 'string') forget(id);
   });
 
   // Settings can take a permission away (decision null) but grant none.
-  ipcMain.handle('bunker:revoke', (event, payload: { id?: unknown; method?: unknown; kind?: unknown; scope?: unknown }) => {
+  ipcMain.handle('bunker:revoke', async (event, payload: { id?: unknown; method?: unknown; kind?: unknown; scope?: unknown }) => {
     deps.assertShellSender(event);
+    await loaded;
     const c = connections.find((x) => x.id === payload?.id);
     if (!c) return;
     if (payload.method === 'signEvent' && typeof payload.scope === 'string') {

@@ -37,7 +37,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
-import { needsReseal, seal, unseal } from './sealing.mts';
+import { needsReseal, seal, sealNow, unseal } from './sealing.mts';
 import { bluetoothPhones, onBluetoothChanged } from './bluetooth.mts';
 import { extractCode, forgetCodes, noteCode } from './verification-codes.mts';
 import { groupThreadId, MapConnection } from './phone-map.mts';
@@ -196,14 +196,26 @@ function dataFile(id: string): string {
   return path.join(dir(), `${id.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
 }
 
+/**
+ * A phone's messages and contacts. Every phone's are opened at startup
+ * (loadData, which everything else waits for), so this only starts afresh
+ * for a phone just added.
+ */
 function phoneData(id: string): PhoneData {
   let d = data.get(id);
   if (d) return d;
   d = { threads: {}, hidden: {}, contacts: [] };
+  data.set(id, d);
+  return d;
+}
+
+/** Open a phone's saved messages and contacts, which unsealing makes asynchronous. */
+async function loadData(id: string): Promise<void> {
+  let d: PhoneData = { threads: {}, hidden: {}, contacts: [] };
   let resealed = false;
   try {
-    const sealed = fs.readFileSync(dataFile(id), 'utf8');
-    const parsed = JSON.parse(unseal(sealed)) as Partial<PhoneData>;
+    const sealed = await fs.promises.readFile(dataFile(id), 'utf8');
+    const parsed = JSON.parse(await unseal(sealed)) as Partial<PhoneData>;
     d = { threads: parsed.threads ?? {}, hidden: parsed.hidden ?? {}, contacts: parsed.contacts ?? [] };
     resealed = needsReseal(sealed);
   } catch {
@@ -212,7 +224,6 @@ function phoneData(id: string): PhoneData {
   data.set(id, d);
   // Saved before there was dindaemon or a keyring: sealed again with it.
   if (resealed) scheduleSave(id);
-  return d;
 }
 
 function scheduleSave(id: string): void {
@@ -220,13 +231,41 @@ function scheduleSave(id: string): void {
   saveTimers.set(id, setTimeout(() => flush(id), SAVE_DELAY_MS));
 }
 
+/** Each phone's last write, so they land in the order they were made. */
+const writing = new Map<string, Promise<void>>();
+
 function flush(id: string): void {
   clearTimeout(saveTimers.get(id));
   saveTimers.delete(id);
   const d = data.get(id);
   if (!d || !phones.some((p) => p.id === id)) return;
+  const text = JSON.stringify(d);
+  const write = (writing.get(id) ?? Promise.resolve())
+    .then(() => seal(text))
+    .then((sealed) => {
+      // Forgotten while it was sealed: its file is gone, and stays gone.
+      if (data.get(id) === d && phones.some((p) => p.id === id)) writeFile(dataFile(id), sealed);
+    })
+    .catch((error: unknown) => console.error('phone: saving messages failed', error));
+  writing.set(id, write);
+  void write.finally(() => {
+    if (writing.get(id) === write) writing.delete(id);
+  });
+}
+
+/**
+ * Save what's waiting as Din quits, where nothing waits for a promise. Where
+ * only the keyring seals (no dindaemon), the last second's changes are left
+ * unsaved; the phone still has them, and they come back when it next syncs.
+ */
+function flushNow(id: string): void {
+  clearTimeout(saveTimers.get(id));
+  saveTimers.delete(id);
+  const d = data.get(id);
+  if (!d || !phones.some((p) => p.id === id)) return;
   try {
-    writeFile(dataFile(id), seal(JSON.stringify(d)));
+    const sealed = sealNow(JSON.stringify(d));
+    if (sealed) writeFile(dataFile(id), sealed);
   } catch (error) {
     console.error('phone: saving messages failed', error);
   }
@@ -689,10 +728,14 @@ export function registerPhoneHandlers(options: Deps): void {
   deps = options;
   const { assertShellSender } = options;
   loadPhones();
+  // Sealing is ready by now (main.mts waits for it); every phone's messages
+  // are opened before anything else touches them.
+  const loaded = Promise.all(phones.map((p) => loadData(p.id)));
 
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) => {
-    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
       assertShellSender(event);
+      await loaded;
       return fn(...args);
     });
   };
@@ -725,18 +768,18 @@ export function registerPhoneHandlers(options: Deps): void {
     cancelReceive(id);
   });
 
-  onBluetoothChanged(() => {
+  void loaded.then(() => {
+    onBluetoothChanged(() => {
+      void refreshBluetoothCandidates();
+      for (const p of phones) connections.get(p.id)?.bluetoothChanged?.();
+    });
+    for (const p of phones) start(p);
     void refreshBluetoothCandidates();
-    for (const p of phones) connections.get(p.id)?.bluetoothChanged?.();
+    startReceiving({ sender: fileSender, emit: (update) => deps.sendToShell('phone:receive', update) });
   });
 
-  // Sealing is ready by now (main.mts waits for it).
-  for (const p of phones) start(p);
-  void refreshBluetoothCandidates();
-  startReceiving({ sender: fileSender, emit: (update) => deps.sendToShell('phone:receive', update) });
-
   app.on('will-quit', () => {
-    for (const id of [...saveTimers.keys()]) flush(id);
+    for (const id of [...saveTimers.keys()]) flushNow(id);
     for (const c of connections.values()) c.stop();
   });
 }

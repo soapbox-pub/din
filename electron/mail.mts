@@ -231,9 +231,9 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'mail', 'accounts.json');
 }
 
-function unseal(sealed: string): string {
+async function unseal(sealed: string): Promise<string> {
   try {
-    return unsealSecret(sealed);
+    return await unsealSecret(sealed);
   } catch (error) {
     throw new Error(`Mail can’t read this account’s saved password. ${error instanceof Error ? error.message : ''}. Enter the password again in the account’s settings.`, { cause: error });
   }
@@ -256,12 +256,21 @@ function load(): void {
   } catch {
     accounts = [];
   }
-  // Passwords saved before there was dindaemon or a keyring are sealed again with it.
+}
+
+/**
+ * Seal again the passwords saved before there was dindaemon or a keyring,
+ * once at startup. A password changed meanwhile is left as it was typed.
+ */
+async function resealPasswords(): Promise<void> {
   let resealed = false;
-  for (const a of accounts) {
-    if (!needsReseal(a.password)) continue;
+  for (const a of [...accounts]) {
+    const from = a.password;
+    if (!needsReseal(from)) continue;
     try {
-      a.password = seal(unsealSecret(a.password));
+      const to = await seal(await unsealSecret(from));
+      if (a.password !== from || !accounts.includes(a)) continue;
+      a.password = to;
       resealed = true;
     } catch {
       // Unreadable either way: the account's settings ask for it again.
@@ -813,17 +822,16 @@ async function connection(a: StoredAccount, touch = true): Promise<ImapFlow> {
     return s.client;
   }
   if (!s.connecting) {
-    const client = imapClient(a.imap, unseal(a.password));
-    listen(a, client);
-    client.on('close', () => {
-      if (s.client === client) s.client = null;
-    });
-    s.connecting = client
-      .connect()
-      .then(() => {
-        s.client = client;
-        return client;
-      })
+    s.connecting = (async () => {
+      const client = imapClient(a.imap, await unseal(a.password));
+      listen(a, client);
+      client.on('close', () => {
+        if (s.client === client) s.client = null;
+      });
+      await client.connect();
+      s.client = client;
+      return client;
+    })()
       .catch((error: unknown) => {
         throw explain(error);
       })
@@ -839,6 +847,9 @@ async function connection(a: StoredAccount, touch = true): Promise<ImapFlow> {
 /** The watcher's first wait to reconnect, doubling to the last while it can't. */
 const RETRY_MIN_MS = 15_000;
 const RETRY_MAX_MS = 5 * 60_000;
+
+/** Sessions whose watcher is waiting for its password to be unsealed. */
+const opening = new WeakSet<Session>();
 
 /**
  * Keep a second connection idling on the inbox, for new mail, for as long
@@ -857,13 +868,21 @@ function watch(a: StoredAccount, s: Session): void {
     return;
   }
   // Without its password the account waits for it to be typed again (updateAccount watches anew).
-  let password: string;
-  try {
-    password = unseal(a.password);
-  } catch (error) {
-    console.error('mail:', error instanceof Error ? error.message : error);
-    return;
-  }
+  if (opening.has(s)) return;
+  opening.add(s);
+  unseal(a.password).then(
+    (password) => {
+      opening.delete(s);
+      if (!s.watching && sessions.get(a.id) === s && accounts.includes(a)) watchWith(a, s, password);
+    },
+    (error: unknown) => {
+      opening.delete(s);
+      console.error('mail:', error instanceof Error ? error.message : error);
+    },
+  );
+}
+
+function watchWith(a: StoredAccount, s: Session, password: string): void {
   s.watching = true;
   if (s.retry) clearTimeout(s.retry);
   s.retry = null;
@@ -1758,7 +1777,7 @@ async function indexAccount(a: StoredAccount, ix: Indexer): Promise<void> {
   if (due && listed) ix.last = Date.now();
   let password: string;
   try {
-    password = unseal(a.password);
+    password = await unseal(a.password);
   } catch {
     return;
   }
@@ -2623,7 +2642,7 @@ async function syncSieve(a: StoredAccount, takeOver = false): Promise<void> {
   const host = a.imap.host;
   const at = `${host}:${SIEVE_PORT}`;
   try {
-    const password = unseal(a.password);
+    const password = await unseal(a.password);
     const places = await sievePlaces(a);
     await withSieve({ host, port: SIEVE_PORT, user: a.imap.user }, password, async (s) => {
       const extensions = [...s.extensions].sort();
@@ -2946,7 +2965,7 @@ async function send(a: StoredAccount, m: OutgoingMessage): Promise<{ sentCopyPro
   if (size > MAX_SEND_BYTES) throw new Error('The attachments are too big to send by email.');
   const messageId = newMessageId(a);
   const raw = await buildRaw(a, m, messageId, false);
-  const transport = smtpTransport(a.smtp, unseal(a.password));
+  const transport = smtpTransport(a.smtp, await unseal(a.password));
   try {
     await transport.sendMail({ envelope: { from: a.email, to: recipients }, raw });
   } catch (error) {
@@ -3262,7 +3281,7 @@ async function addAccount(input: unknown): Promise<MailAccount> {
     imap: { ...n.imap },
     smtp: { ...n.smtp },
     signature: '',
-    password: seal(n.password),
+    password: await seal(n.password),
   };
   accounts.push(stored);
   save();
@@ -3285,7 +3304,7 @@ async function updateAccount(id: unknown, patch: unknown): Promise<MailAccount> 
   if (!typed && (!sameServer(imap, a.imap) || !sameServer(smtp, a.smtp))) throw new Error('Enter the password for the new server settings.');
   // Only a server change needs the saved one: a name or signature can still
   // be edited while it can't be read.
-  if (servers) await verify(imap, smtp, typed ?? unseal(a.password));
+  if (servers) await verify(imap, smtp, typed ?? (await unseal(a.password)));
   if (typeof p.name === 'string') a.name = p.name.trim().slice(0, 100) || a.name;
   if (typeof p.fullName === 'string') a.fullName = p.fullName.trim().slice(0, 200).replace(/[\r\n]/g, ' ');
   if (typeof p.signature === 'string') a.signature = p.signature.slice(0, 10_000);
@@ -3297,7 +3316,7 @@ async function updateAccount(id: unknown, patch: unknown): Promise<MailAccount> 
   const movedServer = a.imap.host !== imap.host || a.imap.port !== imap.port || a.imap.user !== imap.user;
   a.imap = { ...imap };
   a.smtp = { ...smtp };
-  if (typeof p.password === 'string' && p.password) a.password = seal(p.password);
+  if (typeof p.password === 'string' && p.password) a.password = await seal(p.password);
   save();
   if (servers) closeSession(a.id);
   // Another server numbers its messages its own way.
@@ -3322,6 +3341,8 @@ export function registerMailHandlers(options: Deps): void {
   deps = options;
   const { assertShellSender } = options;
   load();
+  // Sealing is ready by now (main.mts waits for it).
+  void resealPasswords().catch((error: unknown) => console.warn('mail: resealing passwords failed:', error));
 
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
