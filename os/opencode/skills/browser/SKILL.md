@@ -56,7 +56,9 @@ new one).
 - Results load slowly: `din browser wait --text "…"` rather than
   snapshotting again and again.
 - A link opened a new tab or a pop-up (a sign-in, a payment provider's
-  page): it's in `din browser tabs` with its own id, out of sight like yours.
+  page, a chat): the click's (or Enter's) answer says "It opened a new
+  tab" with its id, out of sight like yours. Carry on there with
+  `--tab <id>`; the page you clicked in may not change at all.
 - Files a page downloads go to ~/Downloads (`din browser downloads`).
 - Uploading: no file picker opens for you. `din browser upload <file>…
   --ref N` with the ref of the file field, its label, or the site's own
@@ -81,8 +83,9 @@ and yours, out of sight:
 - Leave the user's other tabs alone unless the task is about them ("close my
   YouTube tabs", "what was that recipe I had open").
 
-`din browser show` puts a tab in front of the user: a window of yours
-becomes theirs, where they're working. Do it when you're done and the result
+`din browser show` puts a tab in front of the user: that tab alone, its
+window of yours becoming theirs where they're working (your other tabs
+there move to another window of yours and load again under new ids). Do it when you're done and the result
 is a page they'll want ("here's your boarding pass"). `din browser hide`
 takes a window you opened back out of sight, to carry on in it.
 

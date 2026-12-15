@@ -14,9 +14,10 @@ import { call, command, need, pick } from './util';
  * of the user's sight (WindowState's `assistant`), the same browser with
  * the same sign-ins; `snapshot` reads what's on a tab with refs for what can
  * be pressed or filled in, and `click`, `type`, `select`, `press` act on
- * them (electron/agent-browser.mts). `show` puts a tab in front of the user,
- * a window of the Assistant's becoming theirs, and `hand-off` leaves
- * something there to them. Paying is always the user's: a click that would
+ * them (electron/agent-browser.mts), saying when that opened a tab or a
+ * window. `show` puts a tab in front of the user, its window of the
+ * Assistant's becoming theirs with that tab alone in it, and `hand-off`
+ * leaves something there to them. Paying is always the user's: a click that would
  * pay, or typing into a card field, isn't done, and the tab is put in front
  * of them instead.
  *
@@ -235,21 +236,104 @@ function untrusted(header: string, body: string, footer?: string): string {
 
 /**
  * Put a tab in front of the user: its window theirs, on the workspace
- * they're looking at, in front, with the tab chosen in it.
+ * they're looking at, in front, with the tab chosen in it. Only that tab
+ * goes to them: the Assistant's other tabs in a window of its own move to
+ * another of its windows first, out of sight (loading their pages again, as
+ * a tab dragged to another window does), so the user isn't handed tabs
+ * they never asked for. The tab shown keeps its page as it is.
  */
-function show(ctx: CommandContext, wcId: number): void {
+function show(ctx: CommandContext, wcId: number): { moved: number } {
   const found = findBrowserTab(wcId);
   if (!found) throw new CommandError('That tab is gone');
   found.window.selectTab(found.tab.tabId);
   const w = windowOf(ctx, found.window.windowId);
-  if (w?.assistant) {
-    windowUsed.delete(w.id);
-    ctx.actions.handToUser(w.id);
-  } else ctx.actions.focus(found.window.windowId);
+  if (!w?.assistant) {
+    ctx.actions.focus(found.window.windowId);
+    return { moved: 0 };
+  }
+  const others = found.window.tabs().filter((t) => t.tabId !== found.tab.tabId);
+  if (others.length > 0) {
+    const moved = ctx.actions.open(
+      BROWSER_APP,
+      {
+        restoreSession: {
+          tabs: others.map((t) => ({ url: t.url, title: t.title, favicon: null, pinned: t.pinned, parent: null })),
+          active: Math.max(0, others.findIndex((t) => t.active)),
+        },
+        assistantConversation: typeof w.params?.assistantConversation === 'string' ? w.params.assistantConversation : (ctx.session ?? ''),
+        ...(found.window.private ? { private: true } : {}),
+        ...ASSISTANT_WINDOW,
+      },
+      { assistant: true },
+    );
+    if (moved) {
+      windowUsed.set(moved, Date.now());
+      for (const t of others) found.window.closeTab(t.tabId);
+    }
+  }
+  windowUsed.delete(w.id);
+  ctx.actions.handToUser(w.id);
+  return { moved: others.length };
+}
+
+/** Where a show left the Assistant's other tabs, if it moved any. */
+function movedNote(moved: number): string {
+  if (moved === 0) return '';
+  return `\nThe Assistant’s ${moved === 1 ? 'other tab' : `${moved} other tabs`} in that window moved to another of its windows, out of sight, and ${moved === 1 ? 'is' : 'are'} loading again under new ids (din browser tabs --mine)`;
+}
+
+/** Every tab there is, by window and the window's own tab id. */
+function tabKeys(): Set<string> {
+  const keys = new Set<string>();
+  for (const handle of browserWindows()) for (const tab of handle.tabs()) keys.add(`${handle.windowId}\n${tab.tabId}`);
+  return keys;
+}
+
+/** How long after a click or a key to look for a tab or window it opened. */
+const OPENS_WITHIN_MS = 600;
+
+/**
+ * Do something in a page, and see whether it opened a tab or a window (a
+ * link to a new tab, a page's window.open, a chat that pops out): those
+ * open out of sight in a window of the Assistant's, so its answer says so,
+ * or it would never know.
+ */
+async function noticingOpened<T>(ctx: CommandContext, act: () => Promise<T>): Promise<{ result: T; opened: Row[] }> {
+  const before = tabKeys();
+  const result = await act();
+  const fresh = () => {
+    const now: string[] = [];
+    for (const handle of browserWindows()) {
+      for (const tab of handle.tabs()) if (!before.has(`${handle.windowId}\n${tab.tabId}`)) now.push(`${handle.windowId}\n${tab.tabId}`);
+    }
+    return now;
+  };
+  const appeared = await whenBrowser(() => (fresh().length > 0 ? true : null), OPENS_WITHIN_MS);
+  if (!appeared) return { result, opened: [] };
+  // Their pages made, so they have ids to use.
+  await whenBrowser(() => {
+    const keys = new Set(fresh());
+    for (const handle of browserWindows()) {
+      for (const tab of handle.tabs()) if (tab.wcId === null && keys.has(`${handle.windowId}\n${tab.tabId}`)) return null;
+    }
+    return true;
+  }, 3000);
+  const keys = new Set(fresh());
+  const opened = (await rows(ctx)).filter((r) => keys.has(`${r.windowId}\n${r.tabId}`));
+  for (const r of opened) if (r.assistant) windowUsed.set(r.windowId, Date.now());
+  return { result, opened };
+}
+
+/** What a click or a key opened, for its answer. */
+function openedNote(opened: Row[]): string {
+  if (opened.length === 0) return '';
+  const lines = opened.map((r) => tabLine(r));
+  const use = opened.find((r) => r.id !== null);
+  return `\nIt opened ${opened.length === 1 ? 'a new tab' : `${opened.length} new tabs`}:\n${lines.join('\n')}${use ? `\n(din browser snapshot --tab ${use.id} to use it)` : ''}`;
 }
 
 /** An action's answer: what the tab is now, or that it's the user's turn. */
-function acted(ctx: CommandContext, row: Row & { id: number }, result: AgentTab | HandedOff, done: string) {
+function acted(ctx: CommandContext, row: Row & { id: number }, result: AgentTab | HandedOff, done: string, opened: Row[] = []) {
   if (isHandedOff(result)) {
     show(ctx, row.id);
     throw new CommandError(
@@ -257,7 +341,10 @@ function acted(ctx: CommandContext, row: Row & { id: number }, result: AgentTab 
         `Tell the user, and carry on once they say it’s done (din browser hand-off --wait waits for them).`,
     );
   }
-  return { data: tabData(row, result), text: `${done}\n${tabLine(row, result)}` };
+  return {
+    data: { ...tabData(row, result), opened: opened.map((r) => tabData(r)) },
+    text: `${done}\n${tabLine(row, result)}${openedNote(opened)}`,
+  };
 }
 
 /** This conversation's window out of sight, for a private page or not, if it has one. */
@@ -346,8 +433,8 @@ export const browserTabCommands: Command[] = [
     const url = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`;
     if (!/^https?:\/\//i.test(url)) throw new CommandError('The Assistant opens http and https pages only', 'usage');
     const row = await openPage(ctx, url, args.optBool('private') === true, args.optBool('new-window') === true);
-    if (args.optBool('show')) show(ctx, row.id);
-    return { data: tabData(row), text: `${tabLine(row)}\nNext: din browser snapshot --tab ${row.id}` };
+    const moved = args.optBool('show') ? show(ctx, row.id).moved : 0;
+    return { data: tabData(row), text: `${tabLine(row)}${movedNote(moved)}\nNext: din browser snapshot --tab ${row.id}` };
   }),
   command('browser', 'snapshot', 'What’s on a tab’s page, as its accessibility tree: headings, text, and what can be pressed or filled in, each with a [ref=N] for click, type and select', [
     TAB,
@@ -416,10 +503,12 @@ export const browserTabCommands: Command[] = [
       point = { x: Number(m[1]), y: Number(m[2]) };
     }
     const row = await target(ctx, args.optString('tab'));
-    const result = await keepingFocus(row.id, () =>
-      call(bridge().click(row.id, ref, { double: args.optBool('double'), button: args.optString('button'), text, nth: args.optNumber('nth'), ...point })),
+    const { result, opened } = await noticingOpened(ctx, () =>
+      keepingFocus(row.id, () =>
+        call(bridge().click(row.id, ref, { double: args.optBool('double'), button: args.optString('button'), text, nth: args.optNumber('nth'), ...point })),
+      ),
     );
-    return acted(ctx, row, result, 'Clicked');
+    return acted(ctx, row, result, 'Clicked', opened);
   }),
   command('browser', 'type', 'Type into a field in a tab’s page, replacing what’s in it (card details are the user’s to type: the tab goes in front of them)', [
     REF,
@@ -429,10 +518,12 @@ export const browserTabCommands: Command[] = [
     { name: 'submit', type: 'boolean', optional: true, help: 'Press Enter after' },
   ], async (args, ctx) => {
     const row = await target(ctx, args.optString('tab'));
-    const result = await keepingFocus(row.id, () =>
-      call(bridge().type(row.id, args.string('ref'), args.string('text'), { append: args.optBool('append'), submit: args.optBool('submit') })),
-    );
-    return acted(ctx, row, result, 'Typed');
+    const submit = args.optBool('submit');
+    const typing = () =>
+      keepingFocus(row.id, () => call(bridge().type(row.id, args.string('ref'), args.string('text'), { append: args.optBool('append'), submit })));
+    // Only pressing Enter after can open anything.
+    const { result, opened } = submit ? await noticingOpened(ctx, typing) : { result: await typing(), opened: [] };
+    return acted(ctx, row, result, 'Typed', opened);
   }),
   command('browser', 'fill-login', 'Sign in with a login saved in Passwords, as the browser’s autofill does: its username and password go into the page’s login form only if the page is on the login’s own site, never through the Assistant (asks the user on screen first, once for each login); --code fills its verification code instead', [
     { name: 'item', type: 'string', positional: true, optional: true, help: 'Which saved login, by its id (din passwords list) or words of its title or username; the one saved for the page’s site, if left out' },
@@ -497,8 +588,8 @@ export const browserTabCommands: Command[] = [
     TAB,
   ], async (args, ctx) => {
     const row = await target(ctx, args.optString('tab'));
-    const result = await keepingFocus(row.id, () => call(bridge().press(row.id, args.string('key'))));
-    return acted(ctx, row, result, `Pressed ${args.string('key')}`);
+    const { result, opened } = await noticingOpened(ctx, () => keepingFocus(row.id, () => call(bridge().press(row.id, args.string('key')))));
+    return acted(ctx, row, result, `Pressed ${args.string('key')}`, opened);
   }),
   command('browser', 'scroll', 'Scroll a tab’s page a screen down (or up), or to an element', [
     TAB,
@@ -540,10 +631,10 @@ export const browserTabCommands: Command[] = [
     const list = await call(bridge().downloads(row.id));
     return { data: list, text: list.map((d) => `${d.state}\t${d.file || '(saving)'}\t${d.url}`).join('\n') || 'Nothing downloaded' };
   }),
-  command('browser', 'show', 'Put a tab in front of the user: a window of the Assistant’s becomes theirs, on the workspace they’re looking at', [TAB], async (args, ctx) => {
+  command('browser', 'show', 'Put a tab in front of the user, on the workspace they’re looking at: just that tab, its window of the Assistant’s becoming theirs (the Assistant’s other tabs there move to another of its windows)', [TAB], async (args, ctx) => {
     const row = await target(ctx, args.optString('tab'));
-    show(ctx, row.id);
-    return { data: tabData(row), text: `Showing ${tabLine({ ...row, assistant: false })}` };
+    const { moved } = show(ctx, row.id);
+    return { data: tabData(row), text: `Showing ${tabLine({ ...row, assistant: false })}${movedNote(moved)}` };
   }),
   command('browser', 'hide', 'Put a window the Assistant opened back out of the user’s sight, to go on working in it', [TAB], async (args, ctx) => {
     const row = await target(ctx, args.optString('tab'));
@@ -562,10 +653,10 @@ export const browserTabCommands: Command[] = [
     const reason = args.optString('reason') ?? '';
     const wait = args.optBool('wait') === true;
     const pending = call(bridge().handOff(row.id, reason, wait));
-    show(ctx, row.id);
+    const { moved } = show(ctx, row.id);
     const result = await pending;
     const shown = { ...row, assistant: false };
-    const line = result.tab ? `\n${tabLine(shown, result.tab)}` : '';
+    const line = (result.tab ? `\n${tabLine(shown, result.tab)}` : '') + movedNote(moved);
     switch (result.outcome) {
       case 'shown':
         return { data: { outcome: result.outcome }, text: `Handed to the user${line}` };

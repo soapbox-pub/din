@@ -397,7 +397,7 @@ din browser upload ~/Documents/cv.pdf --ref 412   # a file field, or the button 
 din browser press Enter
 din browser wait --text "Results"
 din browser text                        # its text, to read it
-din browser show                        # in front of the user: the window becomes theirs
+din browser show                        # in front of the user: that tab, its window becoming theirs
 din browser hand-off --reason "Sign in with your code" --wait
 din browser fill-login                  # the login Passwords has for the page's site (asks on screen)
 din browser fill-login --code           # its current verification code, into the code field
