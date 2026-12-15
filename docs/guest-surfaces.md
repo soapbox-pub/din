@@ -58,7 +58,7 @@ element: `src/lib/session/services/guestInput.ts` (pointer forwarding, `findGues
 
 | Who | Partition | Notes |
 |---|---|---|
-| `BrowserView` (browser tabs, installed web apps and nsites) | `persist:webbrowser`, private, Tor | Adds the crash page and the browser's URL handling |
+| `BrowserView` (browser tabs, installed web apps and nsites) | `persist:webbrowser`, private, Tor | Adds the crash page and the browser's URL handling; a tab is a `<din-page>` |
 | `ExtensionPopupHost` | `persist:webbrowser` | Measures the popup on `dom-ready` |
 | `DevToolsPane` | `persist:devtools` | Opens the tab's DevTools once attached |
 
@@ -76,27 +76,38 @@ press lands in, whatever the desktop does: `inert`, the DevTools
 protocol's clicks and `sendInputEvent` alike). So the Assistant's clicks in
 a page of its own took the keyboard from wherever the user was typing.
 `<GuestSurface offscreen>` (`createGuest`'s `offscreen`) makes a
-**`<din-page>`** instead (`src/platform/offscreenPage.ts`), and the browser
-does for every tab opened in one of the Assistant's windows:
+**`<din-page>`** instead (`src/platform/offscreenPage.ts`), and every Web
+Browser tab is one: the user's, private and Tor ones as well as the
+Assistant's. Installed web apps' windows, extension pop-ups, DevTools,
+built-in apps and widgets stay `<webview>`s.
 
 | Part | Where | What |
 |---|---|---|
 | The page | `electron/offscreen-pages.mts` | A `BrowserWindow` that never shows, `offscreen: { useSharedTexture: true }`, hardened by `hardenGuest` as `will-attach-webview` hardens a guest |
-| Its frames | the preload (`window.dinos.offscreenPages`) | GPU textures (dmabufs), drawn into the element's canvas with no copy; its own pop-ups (a `<select>`'s list, a picker) into a second canvas, placed under the element they're for (`select:open, input:open`), as Chromium places them |
-| Its input | the element's DOM events | Sent over the DevTools protocol, as a person's: `sendInputEvent` can't open a `<select>` there. Clicks in an open pop-up go by `sendInputEvent`, which routes them into it |
+| Its frames | the preload (`window.dinos.offscreenPages`) | GPU textures (dmabufs), drawn into the element's canvas with no copy, the newest once a screen refresh; its own pop-ups (a `<select>`'s list, a picker) into a second canvas, placed under the element they're for (`select:open, input:open`), as Chromium places them |
+| Keys and clicks | the element's DOM events | Sent over the DevTools protocol, as a person's: `sendInputEvent` can't open a `<select>` there. Clicks in an open pop-up go by `sendInputEvent`, which routes them into it |
+| The wheel | the element's DOM events | By `sendInputEvent`, as the system's: Ctrl+wheel the page doesn't take (a map's zoom does) zooms the tab, which a protocol wheel never does (it has no ticks) |
+| An input method's text | `electron/ime-preload.cjs`, the element's hidden field | Each frame says whether its focus is somewhere to type, and where the caret is; while it is, the element's hidden field (in its shadow root) has the keyboard, at the caret, and what an input method composes there goes to the page as `Input.imeSetComposition` and `Input.insertText` |
 | Its visibility | `setGuestHidden` | It stops painting, and its document says it's hidden (it always thinks it's visible otherwise) |
+| Full screen | `enter-html-full-screen`, `PageFullscreenHost` | The element goes full screen in the desktop (main asks, as a user gesture) and the page is laid out at its size; on one of several monitors the element is moved and clipped onto it and lays the page out at its size (`fitTo`). Either one leaving takes the other out |
+| Moving between windows | `handOffGuest`, `adoptGuest` | A surface hands its page off (the element is held out of the document instead of letting its page go) and the receiving surface adopts the same element: a tab moved to another window keeps its page, alive |
 
 The keyboard never leaves the desktop's document: a page has it while its
 element has focus, as a field does, and the desktop's shortcuts work there
-as in the address bar. It has a `<webview>`'s methods and events, so
-`guest.ts` drives either through one interface; main asks
-`electron/guest-kind.mts` (`isGuest`, `guestHost`) whether a WebContents is
-a guest, of either kind, never `getType()`. Moved within the document, a
-`<din-page>` keeps its page.
+as in the address bar. Main takes no shortcut from such a page's keys
+(`before-input-event` fires for the protocol's), since the desktop has
+handled each one already; the Assistant's keys in a page of its own reach
+that page alone. It has a `<webview>`'s methods and events, so `guest.ts`
+drives either through one interface; main asks `electron/guest-kind.mts`
+(`isGuest`, `guestHost`) whether a WebContents is a guest, of either kind,
+never `getType()`. Main reports a right-click's point in the page's own
+pixels, where a `<webview>`'s are the desktop window's (`guestPointOnDesktop`).
 
-Not yet: IME composition, the page's accessibility tree, drag and drop,
-full screen in Din (the page thinks it's full screen and stays in its
-tab), and pacing its frames by the display's.
+Pages can't be drawn without a GPU (under Xvfb no frame ever comes), though
+their input, IME and everything else work there.
+
+Not yet: the page's accessibility tree for screen readers, and dragging
+out of a page (text, links, images) to the desktop.
 
 ## Swapping the engine
 
