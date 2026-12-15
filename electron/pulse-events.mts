@@ -22,6 +22,7 @@ import path from 'node:path';
 import { watchCommand } from './system.mts';
 
 const COMMAND_ERROR = 0;
+const COMMAND_REPLY = 2;
 const COMMAND_AUTH = 8;
 const COMMAND_SET_CLIENT_NAME = 9;
 const COMMAND_SUBSCRIBE = 35;
@@ -126,15 +127,18 @@ export function watchSoundServer(onEvent: (line: string) => void): void {
     watchCommand('audio', 'pactl', ['subscribe'], onEvent);
     return;
   }
+  /** Whether a connection has got as far as subscribing: until one has, a failure is pactl's to handle. */
+  let subscribed = false;
   const connect = () => {
     const socket = net.connect(file);
     let buffered = Buffer.alloc(0);
     let tag = 0;
+    let nameTag = -1;
     const send = (command: number, build: (t: Tags) => Tags) => socket.write(build(new Tags().u32(command).u32(tag++)).packet());
     socket.on('connect', () => {
       send(COMMAND_AUTH, (t) => t.u32(PROTOCOL_VERSION).arbitrary(cookie()));
+      nameTag = tag;
       send(COMMAND_SET_CLIENT_NAME, (t) => t.proplist({ 'application.name': 'Din', 'application.process.binary': 'din' }));
-      send(COMMAND_SUBSCRIBE, (t) => t.u32(MASK_ALL));
     });
     socket.on('data', (chunk: Buffer) => {
       buffered = Buffer.concat([buffered, chunk]);
@@ -145,6 +149,13 @@ export function watchSoundServer(onEvent: (line: string) => void): void {
         buffered = buffered.subarray(20 + length);
         const [command] = readU32s(body, 1) ?? [];
         if (command === COMMAND_ERROR) socket.destroy();
+        // Subscribed once the server has answered the handshake, as libpulse
+        // does: asked any sooner, pipewire-pulse reports everything it has
+        // as new, which pactl never heard.
+        if (command === COMMAND_REPLY && readU32s(body, 2)?.[1] === nameTag) {
+          subscribed = true;
+          send(COMMAND_SUBSCRIBE, (t) => t.u32(MASK_ALL));
+        }
         if (command !== COMMAND_SUBSCRIBE_EVENT) continue;
         const values = readU32s(body, 4);
         if (!values) continue;
@@ -155,8 +166,12 @@ export function watchSoundServer(onEvent: (line: string) => void): void {
       }
     });
     socket.on('error', () => {});
-    // The server restarted, or went: again, once it's back.
-    socket.on('close', () => setTimeout(connect, RECONNECT_MS).unref());
+    socket.on('close', () => {
+      // Never got in (nothing listening, or the server refused Din): pactl, which retries on its own.
+      if (!subscribed) watchCommand('audio', 'pactl', ['subscribe'], onEvent);
+      // The server restarted, or went: again, once it's back.
+      else setTimeout(connect, RECONNECT_MS).unref();
+    });
   };
   connect();
 }
