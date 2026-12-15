@@ -1571,7 +1571,9 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           break;
         }
       }
-    }, (wcId) => tabsRef.current.some((t) => t.wcId === wcId), false, () => onFullscreenMonitor(windowId));
+      // Out of the user's sight: one of the Assistant's windows, or one behind
+      // a fullscreen page. Links the user opens pass it over.
+    }, (wcId) => tabsRef.current.some((t) => t.wcId === wcId), false, () => assistantRef.current || onFullscreenMonitor(windowId));
   }, [openTab, closeTab, focusWindow, windowId]);
 
   /**
