@@ -414,6 +414,25 @@ protocol.registerSchemesAsPrivileged([
 // DIN_GPU_BLOCKLIST=1 keeps Chromium's blocklist.
 if (process.env.DIN_GPU_BLOCKLIST !== '1') app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
+// Chromium features turned off, appended as one --disable-features (a
+// second would replace the first), after any given on the command line.
+const disabledFeatures = (app.commandLine.getSwitchValue('disable-features') || '').split(',').filter(Boolean);
+
+// With FontDataServiceLinux, the browser process hands each renderer the
+// font files it falls back to as a copy in shared memory: Noto Color Emoji
+// alone is 10.7 MB, read whole into the main process once per renderer that
+// draws any emoji or symbol (the desktop does), four copies, 43 MB, on a
+// desktop with two apps open. Without it, renderers get the font file
+// itself to map, through the sandbox's font IPC, as Chromium did before:
+// the page cache's one copy, of which a process holds the pages it reads.
+disabledFeatures.push('FontDataServiceLinux');
+
+// PartitionAllocLargeThreadCacheSize lets each thread keep more freed
+// memory to hand back out without going to the allocator: in the desktop's
+// renderer, settled, 7-8 MB of it (140 -> 132.5 MB). The allocator's own
+// buckets serve those sizes nearly as fast.
+disabledFeatures.push('PartitionAllocLargeThreadCacheSize');
+
 // With ANGLE on Vulkan (DinOS on AMD), a 10-bit video (AV1 Main 10, VP9
 // profile 2, HEVC Main 10) never showed a frame: VA-API decodes it into P010
 // buffers, which Chromium hands straight to ANGLE, and ANGLE's Vulkan backend
@@ -423,17 +442,18 @@ if (process.env.DIN_GPU_BLOCKLIST !== '1') app.commandLine.appendSwitch('ignore-
 // still decodes, and Chromium's VaapiImageProcessor converts each frame on
 // the GPU into a buffer ANGLE takes, 8-bit video included, which played as
 // before. ANGLE on OpenGL imports P010 itself, so it keeps zero-copy.
-if (app.commandLine.getSwitchValue('use-angle') === 'vulkan') {
-  app.commandLine.appendSwitch('disable-features', 'AcceleratedVideoDecodeLinuxZeroCopyGL');
-}
+if (app.commandLine.getSwitchValue('use-angle') === 'vulkan') disabledFeatures.push('AcceleratedVideoDecodeLinuxZeroCopyGL');
+app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
+
+// Chromium features turned on, likewise one --enable-features.
+const enabledFeatures = (app.commandLine.getSwitchValue('enable-features') || '').split(',').filter(Boolean);
 
 // Where Din is the desktop, cameras come from PipeWire (camera-portal.mts).
 // That goes through the session bus: without one, Chromium would wait on it
 // forever, and enumerateDevices with it, microphones included.
 const hasSessionBus = !!process.env.DBUS_SESSION_BUS_ADDRESS && !process.env.DBUS_SESSION_BUS_ADDRESS.startsWith('disabled:');
-if (process.env.DIN_DESKTOP_SESSION === '1' && hasSessionBus) {
-  app.commandLine.appendSwitch('enable-features', PIPEWIRE_CAMERA_FEATURE);
-}
+if (process.env.DIN_DESKTOP_SESSION === '1' && hasSessionBus) enabledFeatures.push(PIPEWIRE_CAMERA_FEATURE);
+if (enabledFeatures.length) app.commandLine.appendSwitch('enable-features', enabledFeatures.join(','));
 
 // safeStorage (Chromium's cookies, and Din's own secrets where dindaemon
 // isn't there to seal them: electron/sealing.mts) picks
