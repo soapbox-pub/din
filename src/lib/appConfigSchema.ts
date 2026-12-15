@@ -2,16 +2,12 @@ import { z } from 'zod';
 import type { AppConfig, BlossomServerMetadata, RelayMetadata } from '@/contexts/AppContext';
 import { DesktopThemeSchema, ProfileThemeMetadataSchema } from '@/lib/profileTheme';
 import { COLOR_FILTERS } from '@/lib/accessibility';
-import { DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT, legacyTaskbarLayout, MENU_BAR_ITEM_IDS, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS, type BarLayout } from '@/lib/taskbarItems';
+import { BARS, normalizeBarLayout, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_POSITIONS, type BarLayout } from '@/lib/taskbarItems';
 
-const taskbarItem = z.enum(TASKBAR_ITEM_IDS);
-const legacyTaskbarPositions = z.partialRecord(taskbarItem, z.enum(TASKBAR_ITEM_POSITIONS));
-function barLayoutSchema<Item extends string>(ids: Item[], defaults: BarLayout<Item>) {
-  return z.record(z.enum(TASKBAR_ITEM_POSITIONS), z.array(z.enum(ids)).readonly())
-    .refine((layout) => {
-      const items = Object.values(layout).flat();
-      return items.length === ids.length && new Set(items).size === items.length;
-    })
+/** A bar's saved layout, made whole for the items there are now (normalizeBarLayout). */
+function barLayoutSchema<Item extends string>(ids: readonly Item[], defaults: BarLayout<Item>, alwaysShown: readonly string[]) {
+  return z.partialRecord(z.enum(TASKBAR_ITEM_POSITIONS), z.array(z.unknown()))
+    .transform((saved) => normalizeBarLayout(saved, ids, defaults, alwaysShown))
     .catch(defaults);
 }
 
@@ -86,8 +82,8 @@ export const AppConfigSchema = z.object({
   taskbarStyle: z.enum(['tall', 'slim']),
   taskbarPosition: z.enum(['bottom', 'top', 'left', 'right']),
   taskbarButtons: z.enum(['combine', 'separate']),
-  taskbarLayout: barLayoutSchema(TASKBAR_ITEM_IDS, DEFAULT_TASKBAR_LAYOUT),
-  menuBarLayout: barLayoutSchema(MENU_BAR_ITEM_IDS, DEFAULT_MENU_BAR_LAYOUT),
+  taskbarLayout: barLayoutSchema(BARS.taskbarLayout.ids, BARS.taskbarLayout.defaults, BARS.taskbarLayout.alwaysShown),
+  menuBarLayout: barLayoutSchema(BARS.menuBarLayout.ids, BARS.menuBarLayout.defaults, BARS.menuBarLayout.alwaysShown),
   desktopIcons: z.boolean(),
   nostrLinkChooser: z.boolean(),
   desktopIconSize: z.enum(['small', 'medium', 'large']),
@@ -114,14 +110,3 @@ export const AppConfigSchema = z.object({
   assistantSpeakReplies: z.enum(['never', 'dictated', 'always']),
   speechVoice: z.string(),
 }) satisfies z.ZodType<AppConfig>;
-
-const StoredAppConfigSchema = AppConfigSchema.partial().extend({ taskbarItemPositions: z.unknown().optional() });
-
-export function parseStoredAppConfig(value: unknown): Partial<AppConfig> {
-  const { taskbarItemPositions, ...config } = StoredAppConfigSchema.parse(value);
-  if (!config.taskbarLayout && taskbarItemPositions !== undefined) {
-    const legacy = legacyTaskbarPositions.safeParse(taskbarItemPositions);
-    if (legacy.success && Object.keys(legacy.data).length > 0) config.taskbarLayout = legacyTaskbarLayout(legacy.data);
-  }
-  return config;
-}

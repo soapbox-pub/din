@@ -53,22 +53,59 @@ export function barItemLabel(item: BarItem): string {
   }
 }
 
-export function legacyTaskbarLayout(positions: Partial<Record<TaskbarItem, TaskbarItemPosition>>): TaskbarLayout {
-  const grouped: Record<TaskbarItemPosition, TaskbarItem[]> = { start: [], center: [], end: [], hidden: [] };
-  for (const item of TASKBAR_ITEM_IDS) {
-    const position = positions[item] ?? TASKBAR_ITEMS[item].alignment;
-    grouped[position].push(item);
-  }
-  // The old layout always put the app strip after the other items on the left.
-  const appsIndex = grouped.start.indexOf('apps');
-  if (appsIndex !== -1) {
-    grouped.start.splice(appsIndex, 1);
-    grouped.start.push('apps');
-  }
-  return grouped;
+export const DEFAULT_TASKBAR_LAYOUT: TaskbarLayout = {
+  start: ['start', 'apps'],
+  center: [],
+  end: TASKBAR_ITEM_IDS.filter((item) => TASKBAR_ITEMS[item].alignment === 'end'),
+  hidden: [],
+};
+
+/**
+ * Each bar's items, its default layout, and what it never hides: the
+ * taskbar's buttons are how its windows come back, and the menu bar's
+ * account menu is its only way to lock, log out or shut down.
+ */
+export const BARS = {
+  taskbarLayout: { ids: TASKBAR_ITEM_IDS, defaults: DEFAULT_TASKBAR_LAYOUT, alwaysShown: ['apps'] },
+  menuBarLayout: { ids: MENU_BAR_ITEM_IDS, defaults: DEFAULT_MENU_BAR_LAYOUT, alwaysShown: ['account'] },
+} as const satisfies Record<BarLayoutField, { ids: readonly BarItem[]; defaults: BarLayout<BarItem>; alwaysShown: readonly BarItem[] }>;
+
+/** Whether a bar lets an item be hidden. */
+export function canHideBarItem(field: BarLayoutField, item: BarItem): boolean {
+  return !(BARS[field].alwaysShown as readonly BarItem[]).includes(item);
 }
 
-export const DEFAULT_TASKBAR_LAYOUT = legacyTaskbarLayout({});
+/**
+ * A saved layout made whole for the items there are now: ones Din no longer
+ * has, and repeats, are dropped; ones it didn't know of (an item added since)
+ * go where the default layout has them, beside the same neighbours; and one a
+ * bar never hides comes back to its default place. A layout saved before an
+ * item came or went keeps the rest of the user's arrangement.
+ */
+export function normalizeBarLayout<Item extends string>(
+  saved: Partial<Record<TaskbarItemPosition, readonly unknown[]>>,
+  ids: readonly Item[],
+  defaults: BarLayout<Item>,
+  alwaysShown: readonly string[] = [],
+): BarLayout<Item> {
+  const known = new Set<unknown>(ids);
+  const seen = new Set<unknown>();
+  let layout = {} as BarLayout<Item>;
+  for (const position of TASKBAR_ITEM_POSITIONS) {
+    layout[position] = (saved[position] ?? []).filter((item): item is Item => {
+      if (!known.has(item) || seen.has(item)) return false;
+      if (position === 'hidden' && alwaysShown.includes(item as string)) return false;
+      seen.add(item);
+      return true;
+    });
+  }
+  for (const position of TASKBAR_ITEM_POSITIONS) {
+    for (const item of defaults[position]) {
+      if (!seen.has(item)) layout = resetBarItem(layout, defaults, item);
+    }
+  }
+  return layout;
+}
 
 export function barItemPosition<Item extends string>(layout: BarLayout<Item>, item: Item): TaskbarItemPosition {
   return TASKBAR_ITEM_POSITIONS.find((position) => layout[position].includes(item)) ?? 'hidden';

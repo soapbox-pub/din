@@ -4,7 +4,7 @@ import { COLOR_FILTERS } from '@/lib/accessibility';
 import { CLICK_EFFECTS, TRAIL_EFFECTS } from '@/lib/cursorEffects';
 import { getNotificationState, setDoNotDisturb } from '@/lib/notificationCenter';
 import {
-  barItemLabel, barItemPosition, DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT, MENU_BAR_ITEM_IDS,
+  barItemLabel, barItemPosition, canHideBarItem, DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT, MENU_BAR_ITEM_IDS,
   moveBarItem, resetBarItem, resetBarLayout, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_IDS, TASKBAR_ITEM_POSITIONS,
   type BarItem, type BarLayout, type BarLayoutField, type TaskbarItemPosition,
 } from '@/lib/taskbarItems';
@@ -109,8 +109,10 @@ const SETTINGS: Setting[] = [
     items.map((item): Setting => ({
       key: `${id}.items.${item}`,
       field,
-      help: `Where ${barItemLabel(item).toLowerCase()} appears on the ${label}, or hidden`,
-      param: { type: 'string', choices: [...TASKBAR_ITEM_POSITIONS] },
+      help: canHideBarItem(field, item)
+        ? `Where ${barItemLabel(item).toLowerCase()} appears on the ${label}, or hidden`
+        : `Where ${barItemLabel(item).toLowerCase()} appears on the ${label} (it can't be hidden)`,
+      param: { type: 'string', choices: canHideBarItem(field, item) ? [...TASKBAR_ITEM_POSITIONS] : [...TASKBAR_ALIGNMENTS] },
       get: (ctx) => barItemPosition(ctx.config[field] ?? defaults, item),
       set: (ctx, value) => ctx.updateConfig((current) => {
         const layout = current[field] ?? defaults;
@@ -255,6 +257,9 @@ export const settingsArea: Area = {
       const position = args.string('position') as TaskbarItemPosition;
       const before = args.optString('before') as BarItem | undefined;
       const currentLayout: BarLayout<BarItem> = ctx.config[field] ?? defaults;
+      if (position === 'hidden' && !canHideBarItem(field, item)) {
+        throw new CommandError(`The ${label}'s ${barItemLabel(item).toLowerCase()} can't be hidden`, 'usage');
+      }
       if (before && !currentLayout[position].includes(before)) {
         throw new CommandError(`${before} is not in the ${position} group`, 'usage');
       }
