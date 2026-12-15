@@ -54,6 +54,13 @@ function zoomStepFor(e: KeyboardEvent): 1 | -1 | 0 | null {
   return null;
 }
 
+/** Whether the keyboard is in a window: something in it has focus, or nothing in particular does. */
+function keyboardIn(windowId: string): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  return active.closest('[data-window-id]')?.getAttribute('data-window-id') === windowId;
+}
+
 let assistantHoldTimer: ReturnType<typeof setTimeout> | null = null;
 let assistantHeld = false;
 /** The key down is the Copilot key, whose hold sends what was said. */
@@ -382,10 +389,12 @@ export default function desktopHotkeys(ctx: SessionContext): () => void {
       return;
     }
 
-    // Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0: zoom the window's app.
+    // Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0: zoom the window's app,
+    // while the keyboard is in it (or nowhere in particular), not in App
+    // Search, the menu bar or a dialog of the desktop's.
     const top = topWindow();
     const zoomStep = zoomStepFor(e);
-    if (top && e.shiftKey && zoomStep !== null && isZoomableWindow(top.id)) {
+    if (top && e.shiftKey && zoomStep !== null && isZoomableWindow(top.id) && keyboardIn(top.id)) {
       e.preventDefault();
       e.stopPropagation();
       stepAppZoom(top.appId, zoomStep);
