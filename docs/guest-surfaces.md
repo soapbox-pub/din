@@ -4,14 +4,16 @@
 > the `custom/no-guest-engine` lint rule keeps it that way.
 
 Everything Din shows from another process (a built-in app, an nsite, a
-web page, an extension popup, DevTools) is a **guest**. Two files know
-what a guest is made of (Electron's `<webview>` today); everything else
-talks about guests by element or by id:
+web page, an extension popup, DevTools) is a **guest**. A few files know
+what a guest is made of (Electron's `<webview>`, or a page Din draws itself,
+`<din-page>`: see below); everything else talks about guests by element or
+by id:
 
 | File | What |
 |---|---|
 | `src/platform/GuestSurface.tsx` | The one component that embeds a guest |
-| `src/platform/guest.ts` | Creating, finding and driving guest elements: `findGuest(id)`, `guestId(el)`, `isGuestElement(el)`, `guestWindowId(id)`, `guestFrame(el)`, `guest.reload(el)` … |
+| `src/platform/guest.ts` | Creating, finding and driving guest elements: `findGuest(id)`, `guestId(el)`, `isGuestElement(el)`, `guestWindowId(id)`, `guestFrame(el)`, `setGuestHidden(el)`, `guestPointOnDesktop(el)`, `guest.reload(el)` … |
+| `src/platform/offscreenPage.ts` | `<din-page>`, a page Din draws itself |
 
 ## The component
 
@@ -43,7 +45,7 @@ The surface keeps the guest in step with the desktop on its own:
 | Concern | How |
 |---|---|
 | Zoom | The interface zoom times `pageZoom`, reapplied on every `dom-ready` (the engine resets it, and a mismatch offsets hit-testing) |
-| Visibility | `dinos.guestVisibility`, from the window's visibility and `hidden` |
+| Visibility | `setGuestHidden`, from the window's visibility and `hidden`: `dinos.guestVisibility` for a `<webview>`, the element itself for a `<din-page>` |
 | File drops | With `acceptFileDrops`, a cover during a Files drag forwards it to `dinos.guestFileDrop` |
 | The session | The first guest in each partition waits for `dinos.guestSession.prepare(partition)` before its element is made (`prepareGuestSession`, once per partition). Main starts what the session needs: for the browser's, its ad blocker's extension, which runs only once something browses and must be blocking before the first request. Until then the surface is empty and its handle does nothing |
 
@@ -66,9 +68,40 @@ Outside Electron (`npm run dev:browser`), `guestsAvailable()` is false.
 `BrowserView` falls back to an `<iframe>` (subject to sites' framing
 headers).
 
+## Pages Din draws itself: `<din-page>`
+
+A press in a `<webview>` gives it the keyboard, in the browser process,
+before the desktop hears of it (Chromium focuses the WebContents a mouse
+press lands in, whatever the desktop does: `inert`, the DevTools
+protocol's clicks and `sendInputEvent` alike). So the Assistant's clicks in
+a page of its own took the keyboard from wherever the user was typing.
+`<GuestSurface offscreen>` (`createGuest`'s `offscreen`) makes a
+**`<din-page>`** instead (`src/platform/offscreenPage.ts`), and the browser
+does for every tab opened in one of the Assistant's windows:
+
+| Part | Where | What |
+|---|---|---|
+| The page | `electron/offscreen-pages.mts` | A `BrowserWindow` that never shows, `offscreen: { useSharedTexture: true }`, hardened by `hardenGuest` as `will-attach-webview` hardens a guest |
+| Its frames | the preload (`window.dinos.offscreenPages`) | GPU textures (dmabufs), drawn into the element's canvas with no copy; its own pop-ups (a `<select>`'s list, a picker) into a second canvas, placed under the element they're for (`select:open, input:open`), as Chromium places them |
+| Its input | the element's DOM events | Sent over the DevTools protocol, as a person's: `sendInputEvent` can't open a `<select>` there. Clicks in an open pop-up go by `sendInputEvent`, which routes them into it |
+| Its visibility | `setGuestHidden` | It stops painting, and its document says it's hidden (it always thinks it's visible otherwise) |
+
+The keyboard never leaves the desktop's document: a page has it while its
+element has focus, as a field does, and the desktop's shortcuts work there
+as in the address bar. It has a `<webview>`'s methods and events, so
+`guest.ts` drives either through one interface; main asks
+`electron/guest-kind.mts` (`isGuest`, `guestHost`) whether a WebContents is
+a guest, of either kind, never `getType()`. Moved within the document, a
+`<din-page>` keeps its page.
+
+Not yet: IME composition, the page's accessibility tree, drag and drop,
+full screen in Din (the page thinks it's full screen and stays in its
+tab), and pacing its frames by the display's.
+
 ## Swapping the engine
 
 Everything that would change is in `src/platform/`: `createGuest` and the
 `guest` helpers, `GUEST_EVENTS`, and how `GuestSurface` listens. Main's
 side (sessions, preloads, `will-attach-webview`, the bridges keyed by
-guest id) would need the same replacement in `electron/`.
+guest id) would need the same replacement in `electron/`, as
+`offscreen-pages.mts` and `guest-kind.mts` are for `<din-page>`.
