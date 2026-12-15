@@ -160,18 +160,37 @@ export function scheduleStartupSound(ctx: BaseAudioContext, start: number, desti
 
 let playing: AudioContext | null = null;
 
-/** Plays the startup sound once, then lets the output stream go. */
+/**
+ * Plays the startup sound once, then lets the output stream go. The sound
+ * is rendered first, offline, and the output stream plays the result: the
+ * room's ConvolverNode holds ~31 MB of FFT stages, which a live graph kept
+ * from the first note until a garbage collection half a minute later, and
+ * an offline one holds for the tenth of a second it takes to render.
+ */
 export function playStartupSound(): void {
   if (playing) return;
   try {
     const ctx = new AudioContext({ latencyHint: 'playback' });
     playing = ctx;
     if (ctx.state === 'suspended') void ctx.resume();
-    const end = scheduleStartupSound(ctx, ctx.currentTime + 0.05);
-    window.setTimeout(() => {
-      playing = null;
-      void ctx.close().catch(() => {});
-    }, (end - ctx.currentTime + 0.5) * 1000);
+    const offline = new OfflineAudioContext(2, Math.ceil(STARTUP_SOUND_SECONDS * ctx.sampleRate), ctx.sampleRate);
+    scheduleStartupSound(offline, 0);
+    void offline
+      .startRendering()
+      .then((sound) => {
+        const source = ctx.createBufferSource();
+        source.buffer = sound;
+        source.connect(ctx.destination);
+        source.onended = () => {
+          playing = null;
+          void ctx.close().catch(() => {});
+        };
+        source.start();
+      })
+      .catch(() => {
+        playing = null;
+        void ctx.close().catch(() => {});
+      });
   } catch {
     // No audio output: silence.
     playing = null;
