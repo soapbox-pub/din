@@ -222,36 +222,75 @@ class Keyboard:
             self.tap(code, [MODIFIERS['shift']] if shift else [])
 
 
-def hold(display):
-    """Be the screen's keyboard for as long as it runs: a headless sway has
-    none, and a program whose window opened on a seat with no keyboard got
-    its keymap only with the first key pressed, which Electron's (45)
-    doesn't expect: it crashed in xkb_state_update_mask on the first key."""
+def perform(keyboard, actions):
+    for kind, value in actions:
+        if kind == 'key':
+            keyboard.combo(value)
+        elif kind == 'text':
+            keyboard.type(value)
+        elif kind == 'refresh':
+            # Sway gives the seat the keyboard that last did something: this
+            # one again, after another came and went (wtype's).
+            keyboard.set_mods(0)
+            keyboard.client.roundtrip()
+        else:
+            raise ValueError(f'Not an action: {kind}')
+
+
+def hold(display, path):
+    """Be the screen's one keyboard for as long as it runs, pressing what
+    comes in on `path` (a line of actions as JSON a connection, answered
+    "ok" or "error: ..."). A headless sway has no keyboard, and its seat has
+    one only while one is the last to have done something: with a keyboard
+    made for each command and gone after, a window that opened in between
+    had none, and Electron's (45) crashed in xkb_state_update_mask on its
+    first key, or on its next start."""
+    import select
+
     keyboard = Keyboard(display)
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path)
+    os.chmod(path, 0o600)
+    server.listen(8)
+    wayland = keyboard.client.sock
     while True:
-        keyboard.client.read()
+        ready, _, _ = select.select([wayland, server], [], [])
+        if wayland in ready:
+            # Only an error or the compositor going away comes this way.
+            keyboard.client.read()
+        if server in ready:
+            conn, _ = server.accept()
+            with conn:
+                data = b''
+                while not data.endswith(b'\n'):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                try:
+                    perform(keyboard, json.loads(data))
+                    conn.sendall(b'ok\n')
+                except (ValueError, TypeError) as error:
+                    conn.sendall(f'error: {error}\n'.encode())
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[2] == '--hold':
+    if len(sys.argv) == 4 and sys.argv[2] == '--hold':
         try:
-            hold(sys.argv[1])
+            hold(sys.argv[1], sys.argv[3])
         except (OSError, RuntimeError):
             # The screen went away.
             return 0
     if len(sys.argv) != 3:
-        print('usage: virtual-keyboard.py <wayland-display> <actions as JSON> | --hold', file=sys.stderr)
+        print('usage: virtual-keyboard.py <wayland-display> <actions as JSON> | --hold <socket>', file=sys.stderr)
         return 2
     actions = json.loads(sys.argv[2])
     try:
-        keyboard = Keyboard(sys.argv[1])
-        for kind, value in actions:
-            if kind == 'key':
-                keyboard.combo(value)
-            elif kind == 'text':
-                keyboard.type(value)
-            else:
-                raise ValueError(f'Not an action: {kind}')
+        perform(Keyboard(sys.argv[1]), actions)
     except (OSError, RuntimeError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -33,6 +33,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { ipcMain } from 'electron';
@@ -54,6 +55,8 @@ const DIR = path.join(RUNTIME_DIR, UNIT);
 const READY = path.join(DIR, 'ready');
 const CONFIG = path.join(DIR, 'config');
 const SWAYSOCK = path.join(DIR, 'sway.sock');
+/** The screen's one keyboard takes what to press here (virtual-keyboard.py --hold). */
+const KEYBOARD_SOCKET = path.join(DIR, 'keyboard.sock');
 const SIZE_FILE = path.join(DIR, 'size');
 
 /** The variables a program's display and sound come from, which `run` sets or clears. */
@@ -204,10 +207,10 @@ function config(): string {
     'focus_on_window_activation focus',
     'default_floating_border normal 2',
     'xwayland enable',
-    // A keyboard for as long as it runs (virtual-keyboard.py --hold), there
-    // before any program's window: Electron's crashed on the first key on a
-    // seat that had none when its window opened.
-    `exec python3 -I '${KEYBOARD_HELPER.replaceAll("'", `'\\''`)}' "$WAYLAND_DISPLAY" --hold`,
+    // Its one keyboard for as long as it runs (virtual-keyboard.py --hold),
+    // there before any program's window, which every key and text goes
+    // through: Electron's crashed on a seat with no keyboard of its own.
+    `exec python3 -I '${KEYBOARD_HELPER.replaceAll("'", `'\\''`)}' "$WAYLAND_DISPLAY" --hold '${KEYBOARD_SOCKET.replaceAll("'", `'\\''`)}'`,
     `exec sh -c '${ready.replaceAll("'", `'\\''`)}'`,
     '',
   ].join('\n');
@@ -223,6 +226,7 @@ async function ensureScreen(): Promise<Screen> {
     try {
       await fsp.mkdir(DIR, { recursive: true, mode: 0o700 });
       await fsp.rm(READY, { force: true });
+      await fsp.rm(KEYBOARD_SOCKET, { force: true });
       await fsp.writeFile(CONFIG, config());
       // A unit that failed before is in the way of a new one by its name.
       await systemctl('reset-failed', `${UNIT}.service`).catch(() => undefined);
@@ -451,9 +455,31 @@ const KEYBOARD_HELPER = path.join(import.meta.dirname, 'virtual-keyboard.py');
  * goes through wtype, whose keymap of its own Wayland programs follow; an
  * X11 program misreads it, and loses the click after it.
  */
-async function keyboard(actions: ['key' | 'text', string][]): Promise<void> {
+async function keyboard(actions: ['key' | 'text' | 'refresh', string][]): Promise<void> {
   const screen = await requireScreen();
+  if (fs.existsSync(KEYBOARD_SOCKET)) return heldKeyboard(actions);
+  // A screen started before it had a keyboard of its own: one for this.
   await run('python3', ['-I', KEYBOARD_HELPER, screen.wayland, JSON.stringify(actions)], { timeout: 60_000 });
+}
+
+/** Press keys and type with the screen's own keyboard (virtual-keyboard.py --hold). */
+function heldKeyboard(actions: ['key' | 'text' | 'refresh', string][]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(KEYBOARD_SOCKET);
+    let answer = '';
+    socket.setEncoding('utf8');
+    socket.setTimeout(60_000, () => socket.destroy(new Error('The Assistant’s screen’s keyboard didn’t answer')));
+    socket.on('data', (chunk) => {
+      answer += chunk;
+    });
+    socket.on('error', reject);
+    socket.on('close', () => {
+      const line = answer.trim();
+      if (line === 'ok') resolve();
+      else reject(new Error(line.replace(/^error: /, '') || 'The Assistant’s screen’s keyboard went away'));
+    });
+    socket.on('connect', () => socket.write(JSON.stringify(actions) + '\n'));
+  });
 }
 
 async function pressKeys(keys: string[]): Promise<void> {
@@ -467,6 +493,8 @@ async function typeText(text: string): Promise<void> {
     throw new Error('An X11 program on the Assistant’s screen takes only ASCII text');
   }
   await run(wtype(), ['--', text], { env: { ...process.env, WAYLAND_DISPLAY: screen.wayland } });
+  // wtype's keyboard is gone, and the seat's with it: the screen's own takes it back.
+  if (fs.existsSync(KEYBOARD_SOCKET)) await heldKeyboard([['refresh', '']]).catch(() => undefined);
 }
 
 let pointer: { display: string; client: VirtualPointer } | null = null;
@@ -572,6 +600,7 @@ async function stop(): Promise<boolean> {
   if (was) await systemctl('stop', `${UNIT}.service`).catch(() => undefined);
   await removeSink();
   await fsp.rm(READY, { force: true });
+  await fsp.rm(KEYBOARD_SOCKET, { force: true });
   return was;
 }
 
