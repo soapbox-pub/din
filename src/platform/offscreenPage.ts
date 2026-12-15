@@ -13,7 +13,9 @@
  * It answers to the same methods and fires the same events as a <webview>
  * (guest.ts uses either through one interface), and like one its page is
  * made when the element goes into the document and goes when it's taken
- * out. Unlike one, moving it within the document keeps the page.
+ * out. Unlike one, moving it within the document keeps the page, and so
+ * does taking it out while it's held (hold()), for another surface (a tab
+ * in another window) to put it back in.
  */
 
 /** The navigation state main sends with every event. */
@@ -152,6 +154,8 @@ export class DinPageElement extends HTMLElement {
   #visible = true;
   /** The page is in full screen (which puts this element in full screen too). */
   #pageFullscreen = false;
+  /** While held, out of the document and waiting for a surface to take it: what lets it go if none does. */
+  #hold: ReturnType<typeof setTimeout> | null = null;
   /** The size the page is laid out at while full screen on one of several monitors, or null for the element's own. */
   #fit: { width: number; height: number } | null = null;
 
@@ -164,8 +168,33 @@ export class DinPageElement extends HTMLElement {
     // Moved within the document (taken out and put back in one task), the
     // page stays; taken out, it goes, as a <webview>'s does.
     queueMicrotask(() => {
-      if (!this.isConnected) this.#destroy();
+      if (!this.isConnected && this.#hold === null) this.#destroy();
     });
+  }
+
+  /**
+   * Keep the page while the element is out of the document, for up to `ms`,
+   * for another surface to take it (release()); after that, if none has,
+   * it goes as it would have.
+   */
+  hold(ms: number): void {
+    if (this.#hold !== null) clearTimeout(this.#hold);
+    this.#hold = setTimeout(() => {
+      this.#hold = null;
+      if (!this.isConnected) this.#destroy();
+    }, ms);
+  }
+
+  /** Whether it's held, waiting for a surface to take it. */
+  get held(): boolean {
+    return this.#hold !== null;
+  }
+
+  /** Stop holding it: put back in the document, it's an element like any other again. */
+  release(): void {
+    if (this.#hold !== null) clearTimeout(this.#hold);
+    this.#hold = null;
+    if (!this.isConnected) this.disconnectedCallback();
   }
 
   #build(): void {

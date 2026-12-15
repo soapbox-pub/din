@@ -250,6 +250,39 @@ export function fitOffscreenGuest(el: GuestElement, size: { width: number; heigh
   if (el instanceof DinPageElement) el.fitTo(size);
 }
 
+/**
+ * A live page on its way from one surface to another (a tab moving to
+ * another window), with what it showed there.
+ */
+export interface GuestHandoff {
+  readonly element: GuestElement;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+}
+
+/** How long a handed-off page waits for a surface to take it before it goes. */
+const HANDOFF_MS = 60_000;
+
+/**
+ * Hand a guest's page on to another surface (adoptGuest), whole: its
+ * history, its scroll, what was typed in it. Only a <din-page>'s can go:
+ * a <webview>'s guest goes with its element. Null for one that can't.
+ */
+export function handOffGuest(el: GuestElement): GuestHandoff | null {
+  if (!(el instanceof DinPageElement) || guestId(el) === null) return null;
+  el.hold(HANDOFF_MS);
+  return { element: el, canGoBack: el.canGoBack(), canGoForward: el.canGoForward() };
+}
+
+/** Put a handed-off page in `container`, as its surface's own. Null if it's gone or taken. */
+export function adoptGuest(handoff: GuestHandoff, container: HTMLElement): GuestElement | null {
+  const el = handoff.element;
+  if (!(el instanceof DinPageElement) || !el.held || guestId(el) === null) return null;
+  container.appendChild(el);
+  el.release();
+  return el;
+}
+
 /** The guest's navigation and page controls. All tolerate a guest that isn't attached yet. */
 export const guest = {
   reload: (el: GuestElement) => engine(el).reload(),

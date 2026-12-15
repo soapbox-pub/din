@@ -74,7 +74,8 @@ import { getCrxBridge, isAllowedTabUrl } from '@/lib/crx';
 import { getUserscriptsBridge, isUserscriptUrl } from '@/lib/userscripts';
 import { getDevtoolsBridge } from '@/lib/devtools';
 import { getMonitorsBridge } from '@/lib/monitors';
-import { findGuest } from '@/platform/guest';
+import { findGuest, guestPointOnDesktop, type GuestHandoff } from '@/platform/guest';
+import { offscreenPagesAvailable } from '@/platform/offscreenPage';
 import {
   getBrowserBridge,
   VIDEO_DOWNLOAD_FORMATS,
@@ -327,6 +328,11 @@ interface Tab {
   dormant: boolean;
   /** Mute the page once its guest attaches: it was muted in the window it came from. */
   muteOnAttach: boolean;
+  /**
+   * The live page of a tab that came from another window, for its surface
+   * to show instead of loading the URL again. Never saved.
+   */
+  adoptPage: GuestHandoff | null;
 }
 
 function createTab(
@@ -367,6 +373,7 @@ function createTab(
     pinned: false,
     dormant: false,
     muteOnAttach: false,
+    adoptPage: null,
   };
 }
 
@@ -420,8 +427,10 @@ function saveTabs(tabs: Tab[], activeId: string): SavedWindow {
 }
 
 /**
- * What a tab carries to another browser window. Its page loads afresh there:
- * a <webview> can't move between windows without losing its guest.
+ * What a tab carries to another browser window: its page itself, alive,
+ * where it's one Din draws (GuestHandoff), or else what it was showing, to
+ * load afresh there (a <webview> can't move between windows without losing
+ * its guest).
  */
 interface TabTransferPayload {
   url: string;
@@ -430,6 +439,10 @@ interface TabTransferPayload {
   themeColor: string | null;
   /** The user had muted it. */
   muted?: boolean;
+  /** Its page zoom. */
+  zoom?: number;
+  /** The page, to go on as it was. */
+  page?: GuestHandoff | null;
 }
 
 function isTabTransferPayload(value: unknown): value is TabTransferPayload {
@@ -438,12 +451,17 @@ function isTabTransferPayload(value: unknown): value is TabTransferPayload {
 
 /** A tab rebuilt from one that moved over from another window. */
 function adoptTab(payload: TabTransferPayload): Tab {
+  const page = payload.page ?? null;
   return {
     ...createTab(payload.url || NEW_TAB_URL),
     title: payload.title,
     favicon: payload.favicon,
     themeColor: payload.themeColor,
     muteOnAttach: payload.muted === true,
+    zoom: typeof payload.zoom === 'number' && payload.zoom > 0 ? payload.zoom : 1,
+    canBack: page?.canGoBack ?? false,
+    canForward: page?.canGoForward ?? false,
+    adoptPage: page,
   };
 }
 
@@ -902,14 +920,16 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     [openNewTab, reopenTab, duplicateTab, closeTab],
   );
 
-  /** Hand a tab to another window, which loads its page again. */
+  /** Hand a tab to another window: its page itself, where it can go, or else what to load there. */
   const takeTab = useCallback(
     (id: string): TabTransferPayload | undefined => {
       const tab = tabsRef.current.find((t) => t.id === id);
       if (!tab) return undefined;
       const muted = isTabMuted(tab.wcId);
+      // Taken before the tab closes, which unmounts its surface.
+      const page = views.current.get(id)?.handOff() ?? null;
       closeTab(id, false);
-      return { url: tab.url, title: tab.title, favicon: tab.favicon, themeColor: tab.themeColor, muted };
+      return { url: tab.url, title: tab.title, favicon: tab.favicon, themeColor: tab.themeColor, muted, zoom: tab.zoom, page };
     },
     [closeTab],
   );
@@ -1684,8 +1704,10 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           setActiveId(tab.id);
           // From the tab's top-left, measured now: opening the pane moves it.
           const zoom = getMonitorsBridge()?.zoomFactor() ?? 1;
-          const rect = findGuest(command.wcId)?.getBoundingClientRect();
-          const at = { x: command.x - (rect?.left ?? 0) * zoom, y: command.y - (rect?.top ?? 0) * zoom };
+          const el = findGuest(command.wcId);
+          const rect = el?.getBoundingClientRect();
+          const point = guestPointOnDesktop(el, command.x, command.y, zoom);
+          const at = { x: (point.x - (rect?.left ?? 0)) * zoom, y: (point.y - (rect?.top ?? 0)) * zoom };
           if (tab.dock !== 'closed' && tab.wcId !== null) {
             devtools.inspect(tab.wcId, at.x, at.y).catch(() => {});
           } else {
@@ -2488,8 +2510,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             key={tab.tor ? `${tab.id}:tor` : tab.id}
             id={tab.id}
             initialSrc={tab.initialSrc}
+            adoptPage={tab.adoptPage}
             zoom={tab.zoom}
-            assistantWindow={assistant}
             partition={tab.tor ? WEBBROWSER_TOR_PARTITION : tabPartition}
             isPrivate={isPrivate}
             active={tab.id === activeId}
@@ -4457,8 +4479,8 @@ function DownloadChip({
 const TabSurface = memo(function TabSurface({
   id,
   initialSrc,
+  adoptPage,
   zoom,
-  assistantWindow,
   partition,
   isPrivate,
   active,
@@ -4495,10 +4517,10 @@ const TabSurface = memo(function TabSurface({
 }: {
   id: string;
   initialSrc: string;
+  /** A live page from another window to show instead of loading `initialSrc`. Fixed. */
+  adoptPage: GuestHandoff | null;
   /** The tab's page zoom; 1 is 100%. */
   zoom: number;
-  /** The window is the Assistant's, out of the user's sight. */
-  assistantWindow: boolean;
   /** Session partition for this tab's surface (private windows override it). */
   partition?: string;
   /** Whether this tab lives in a private window (styles the new-tab page). */
@@ -4557,12 +4579,11 @@ const TabSurface = memo(function TabSurface({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [resizing, setResizing] = useState(false);
-  // The engine of the tab's page, decided when its surface is made and kept
-  // for its life: one made in the Assistant's window is a page Din draws
-  // itself, so the Assistant's clicks in it can't take the user's keyboard
-  // (src/platform/offscreenPage.ts), and handed to the user it's the same
-  // live page.
-  const [offscreen] = useState(assistantWindow);
+  // Every tab's page is one Din draws itself (src/platform/offscreenPage.ts):
+  // the keyboard stays in the desktop, so nothing the Assistant does in a
+  // page of its own can take it from the user's, and a page moves between
+  // windows, the Assistant's and the user's, as it is.
+  const offscreen = offscreenPagesAvailable();
 
   const onLoadStart = useCallback(
     () => onEvent(id, { kind: 'loading', value: true }),
@@ -4663,6 +4684,7 @@ const TabSurface = memo(function TabSurface({
           ref={ref}
           src={initialSrc}
           offscreen={offscreen}
+          adopt={adoptPage}
           partition={partition}
           pageZoom={zoom}
           hidden={!active}
