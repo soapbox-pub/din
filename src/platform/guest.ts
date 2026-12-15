@@ -205,6 +205,21 @@ export function guestFrame(el: GuestElement): HTMLElement | null {
 }
 
 /**
+ * Where on the desktop, in its CSS pixels, a point main reports for a
+ * guest's page is (where its right-click menu goes). A <webview>'s points
+ * are in the desktop window's DIPs, Electron having placed the page in it;
+ * a <din-page>'s are in its own page's, which is wherever the element is.
+ * `zoom` is the interface zoom the desktop is drawn at.
+ */
+export function guestPointOnDesktop(el: GuestElement | null, x: number, y: number, zoom: number): { x: number; y: number } {
+  if (el instanceof DinPageElement) {
+    const rect = el.getBoundingClientRect();
+    return { x: rect.left + x / zoom, y: rect.top + y / zoom };
+  }
+  return { x: x / zoom, y: y / zoom };
+}
+
+/**
  * Tell a guest's page whether it's showing (a background tab, a minimized
  * window's aren't): a <webview>'s through main (guestVisibility), a
  * <din-page>'s by its own element, which stops drawing it.
