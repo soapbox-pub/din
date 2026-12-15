@@ -466,6 +466,8 @@ export const Window = memo(function Window({
   const { config } = useAppContext();
   // The Dock always sits along the bottom; the taskbar along any edge.
   const dockEdge: DockEdge = config.desktopLayout === 'taskbar' ? config.taskbarPosition : 'bottom';
+  // Whether minimized windows have a Dock tile or taskbar button to go to.
+  const hasDock = config.desktopLayout !== 'menu-bar';
   // Whether closing plays an effect on a snapshot rather than the CSS pop,
   // decided here so the close classes and the close effect agree.
   const closeWithEngine =
@@ -926,6 +928,39 @@ export const Window = memo(function Window({
     // effect owns the transform from here.
     stopWobble(false);
 
+    // With the menu bar alone there's no Dock tile for it to go into: it
+    // fades and shrinks away where it is, and comes back as a new window
+    // opens, the same fade and zoom.
+    if (!hasDock) {
+      if (minimizing) {
+        el.style.visibility = 'visible';
+        el.style.zIndex = String(DEPARTING_Z + stackZ);
+      }
+      el.style.pointerEvents = 'none';
+      const shown = { opacity: 1, scale: '1' };
+      const gone = { opacity: 0, scale: '0.95' };
+      const fade = el.animate(minimizing ? [shown, gone] : [gone, shown], {
+        duration: 200,
+        easing: minimizing ? 'ease-in' : 'ease-out',
+      });
+      const finish = () => {
+        el.style.pointerEvents = '';
+        // Hand visibility back to the React-committed value.
+        el.style.visibility = minimizing ? 'hidden' : '';
+        settleZ();
+      };
+      const cancel = () => {
+        fade.cancel();
+        finish();
+      };
+      animCancel.current = cancel;
+      fade.onfinish = () => {
+        if (animCancel.current === cancel) animCancel.current = null;
+        finish();
+      };
+      return;
+    }
+
     // The rendered rect in workspace coordinates. Offsets rather than the
     // stored geometry, so maximized/tiled windows - whose layout is
     // CSS-percentage-driven - measure correctly; visibility:hidden keeps
@@ -1110,9 +1145,9 @@ export const Window = memo(function Window({
     }
 
     runLiveGenie();
-    // config.minimizeEffect and dockEdge are read when the flag flips, and
+    // config.minimizeEffect, dockEdge and hasDock are read when the flag flips, and
     // a change to them alone returns at the guard above.
-  }, [win.minimized, win.id, dockId, stackZ, config.minimizeEffect, dockEdge, beginGesture, endGesture, stopWobble, dropSnapshot]);
+  }, [win.minimized, win.id, dockId, stackZ, config.minimizeEffect, dockEdge, hasDock, beginGesture, endGesture, stopWobble, dropSnapshot]);
 
   // Maximize/restore/tile transitions FLIP from the previous committed rect
   // to the new one: React swaps the geometry instantly (CSS percentages or

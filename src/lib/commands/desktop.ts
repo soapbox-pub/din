@@ -133,6 +133,14 @@ export const appsArea: Area = {
       const percent = Math.round(zoom * 100);
       return { data: { app: app.id, zoom: percent }, text: `${app.name} is at ${percent}%` };
     }),
+    ...(['pin', 'unpin'] as const).map((verb) => command('apps', verb, verb === 'pin'
+      ? 'Keep an app in the Dock or taskbar'
+      : 'Remove an app from the Dock or taskbar pins', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps.filter((entry) => !entry.hidden), args.string('app'), (entry) => [entry.id, entry.name], 'app');
+      ctx.setAppPinned(app.dockAs ?? app.id, verb === 'pin');
+    })),
     command('apps', 'install', 'Install a website as an app', [
       { name: 'url', type: 'string', positional: true, help: 'Its https URL' },
       { name: 'name', type: 'string', optional: true, help: 'What to call it (default: its host)' },

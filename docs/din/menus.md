@@ -41,8 +41,9 @@ din.menus.onAction((id) => commands[id]?.());
   window has its own menu bar; an app with several windows sets it in
   each.
 - In the taskbar layout (Settings → Dock & Taskbar) there is no menu bar,
-  so the menus aren't shown at all; their accelerators still work. An app
-  should offer its commands another way too (buttons, right-click menus).
+  so the menus aren't shown. Users can also hide Application menus from the
+  menu bar. Accelerators still work, and an app should offer its commands
+  through buttons or context menus too.
 - **Accelerators** work wherever focus is in the window, and they're shown
   in the menu. Keys go to the app's document, not the desktop's, so
   `window.din` matches them there (`src/sdk/accelerators.ts`; Ctrl and Meta count

@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/context-menu';
 import { AppIcon } from '@/shared/AppIcon';
 import { useAppContext } from '@/hooks/useAppContext';
-import { usePinnedApps, useTileBadges } from '@/hooks/usePinnedApps';
+import { usePinnedApps, useTileBadges, withAppPinned } from '@/hooks/usePinnedApps';
 import { useDragReorder } from '@/hooks/useDragReorder';
 import { useLaunching, useLaunchingApps } from '@/lib/appLaunches';
 import { DRAG_MIME, acceptDrag, currentDrag, subscribeDrag } from '@/lib/dinDrag';
@@ -135,11 +135,7 @@ export function Dock({
   // every dock re-render (the dock re-renders when a docked window changes).
   const togglePin = useCallback(
     (appId: string) =>
-      setPinned((prev) =>
-        prev.includes(appId)
-          ? prev.filter((id) => id !== appId)
-          : [...prev, appId],
-      ),
+      setPinned((prev) => withAppPinned(prev, appId)),
     [setPinned],
   );
 
@@ -192,7 +188,7 @@ export function Dock({
   const unpinnedIds = running
     .filter((id) => !pinned.includes(id) && getApp(id))
     .sort((a, b) => rank(a) - rank(b));
-  const entryIds = [...pinnedIds, ...unpinnedIds];
+  const entryIds = config.dockShowRunningApps ? [...pinnedIds, ...unpinnedIds] : pinnedIds;
 
   const badgeOf = useTileBadges(tileOf);
 
@@ -403,7 +399,7 @@ export function Dock({
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [activeWindow, entryIds.length, workspaceRef, primary, areas]);
+  }, [activeWindow, entryIds.length, workspaceRef, primary, areas, config.dockAlignment, dockStyle, size]);
 
   // Hot-edge reveal: sweeping the pointer into the strip at the very bottom
   // of the screen slides a hidden dock back up; it retracts once the pointer
@@ -658,7 +654,10 @@ export function Dock({
         // strip re-enables hit-testing; boundary events (onPointerLeave) and
         // bubbling focus events still reach the footer from the strip.
         className={cn(
-          'pointer-events-none absolute inset-x-0 bottom-0 z-[9999] flex justify-center',
+          'pointer-events-none absolute inset-x-0 bottom-0 z-[9999] flex',
+          config.dockAlignment === 'start' && 'justify-start px-2',
+          config.dockAlignment === 'center' && 'justify-center',
+          config.dockAlignment === 'end' && 'justify-end-safe px-2',
           'motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out',
           // Past its own height: an icon pokes a little above its tile, and
           // an unread badge on its corner, shadow and all, above that.
@@ -1112,6 +1111,30 @@ function DockMenuContent({ above }: { above: MenuAboveContentProps }) {
       >
         Show All Workspaces
       </ContextMenuCheckboxItem>
+      <ContextMenuCheckboxItem
+        checked={config.dockShowRunningApps}
+        onCheckedChange={(dockShowRunningApps) => updateConfig((current) => ({ ...current, dockShowRunningApps }))}
+      >
+        Show Unpinned Running Apps
+      </ContextMenuCheckboxItem>
+      <ContextMenuSub>
+        <ContextMenuSubTrigger>Alignment</ContextMenuSubTrigger>
+        <ContextMenuSubContent className="z-[10000] w-40">
+          <ContextMenuRadioGroup value={config.dockAlignment}>
+            {([
+              ['start', 'Left'],
+              ['center', 'Center'],
+              ['end', 'Right'],
+            ] as const).map(([dockAlignment, label]) => (
+              <ContextMenuRadioItem key={dockAlignment} value={dockAlignment} onSelect={() =>
+                updateConfig((current) => ({ ...current, dockAlignment }))
+              }>
+                {label}
+              </ContextMenuRadioItem>
+            ))}
+          </ContextMenuRadioGroup>
+        </ContextMenuSubContent>
+      </ContextMenuSub>
       <ContextMenuSub>
         <ContextMenuSubTrigger>Background</ContextMenuSubTrigger>
         <ContextMenuSubContent className="z-[10000] w-40">
@@ -1131,6 +1154,9 @@ function DockMenuContent({ above }: { above: MenuAboveContentProps }) {
         </ContextMenuSubContent>
       </ContextMenuSub>
       <ContextMenuSeparator />
+      <ContextMenuItem onSelect={() => updateConfig((current) => ({ ...current, desktopLayout: 'menu-bar' }))}>
+        Use Menu Bar Only
+      </ContextMenuItem>
       <ContextMenuItem onSelect={() => open('settings', { section: 'dock' })}>
         Dock Settings…
       </ContextMenuItem>

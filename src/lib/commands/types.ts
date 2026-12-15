@@ -126,6 +126,7 @@ export interface CommandContext {
   readonly windows: readonly WindowState[];
   readonly actions: WindowActions;
   readonly apps: InstalledAppsManager;
+  setAppPinned(id: string, keep: boolean): void;
   readonly widgets: WidgetsContextValue;
   readonly desktopIcons: DesktopIconsContextValue;
   /** The workspace each monitor shows, by work area id. */

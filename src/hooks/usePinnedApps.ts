@@ -24,6 +24,11 @@ export function usePinnedApps() {
   );
 }
 
+export function withAppPinned(pins: string[], appId: string, keep = !pins.includes(appId)): string[] {
+  if (!keep) return pins.filter((id) => id !== appId);
+  return pins.includes(appId) ? pins : [...pins, appId];
+}
+
 /**
  * The badge on each Dock or taskbar tile, by the tile's app id (`tileOf`
  * says which tile an app's windows go under): what the tile's apps set on it

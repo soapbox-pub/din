@@ -1,7 +1,7 @@
-import { Airplay, BellOff, Bluetooth, BluetoothConnected, BluetoothOff, CalendarDays, CircleUserRound, EthernetPort, Info, LayoutGrid, Lock, LogOut, Power, RotateCcw, Search, Settings2, Trash2, UserMinus, UserPlus, WifiOff } from 'lucide-react';
+import { Airplay, BellOff, Bluetooth, BluetoothConnected, BluetoothOff, CalendarDays, CircleUserRound, EthernetPort, Info, LayoutGrid, Lock, LogOut, Pin, PinOff, Power, RotateCcw, Search, Settings2, Trash2, UserMinus, UserPlus, WifiOff } from 'lucide-react';
 import { WifiXIcon } from '@/components/icons/WifiXIcon';
 import { APP_INFO_APP_ID, appInfoParams } from '@/lib/settingsWindows';
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { nip19 } from 'nostr-tools';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -99,6 +100,8 @@ import { isTaskbarVertical } from '@/lib/taskbarStyles';
 import { AddToDesktopItem } from '@/components/desktop/icons/AddToDesktopItem';
 import { APP_MIME } from '@/components/desktop/icons/wallpaper';
 import { portalContainer } from '@/lib/portalContainer';
+import { TASKBAR_ALIGNMENTS, type MenuBarItem, type MenuBarLayout } from '@/lib/taskbarItems';
+import { usePinnedApps, withAppPinned } from '@/hooks/usePinnedApps';
 
 /** How the bar's layers change: with the window that changes them (genie.ts's FLIP_DURATION_MS and its cubic ease-out). */
 const BAR_FADE = 'transition-opacity duration-250 ease-[cubic-bezier(0.33,1,0.68,1)] motion-reduce:transition-none';
@@ -150,6 +153,11 @@ export function MenuBar() {
   // app, so a window moving or raising elsewhere doesn't re-render it - and
   // all children are memoized so a re-render stops at its own <header>.
   const area = primaryArea(useWorkAreas());
+  // Reads the settings too, for its layout and its menu's Show Dock.
+  const { config, updateConfig } = useAppContext();
+  const { open } = useWindowActions();
+  const layout = config.menuBarLayout;
+  const barRef = useMenuBarWidth(layout);
   // Windows under it - maximized, or snapped to a half or quarter along the
   // top, on the primary monitor - give it their look only once they cover
   // its whole width, and of several, the one on top's; one snapped half
@@ -207,9 +215,9 @@ export function MenuBar() {
       style={stripLook.accent && !stripLook.frameless ? { backgroundColor: stripLook.accent } : undefined}
     />
     <header
+      ref={barRef}
       aria-label="Menu bar"
-      // Ctrl+F2 lands on the Apps button (src/lib/desktopFocus.ts), and the
-      // arrow keys go along the bar.
+      // Ctrl+F2 enters the menu bar, and the arrow keys move along it.
       data-focus-area="menu-bar"
       onKeyDown={(e) => moveAmongItems(e, 'button')}
       {...pull}
@@ -224,34 +232,92 @@ export function MenuBar() {
       // No color transition on its buttons' text and icons: they must change
       // with the title bar under them, in the same frame. Hover highlights
       // still fade.
-      className="relative z-20 grid h-9 cursor-default select-none grid-cols-[1fr_auto_1fr] items-center gap-2 px-2 tracking-tight [&_button]:transition-[background-color,box-shadow,opacity]"
+      className="relative z-20 grid h-9 cursor-default select-none grid-cols-[minmax(min-content,1fr)_auto_minmax(min-content,1fr)] items-stretch gap-2 overflow-x-auto overflow-y-hidden px-2 tracking-tight [scrollbar-width:thin] [&_button]:transition-[background-color,box-shadow,opacity]"
     >
-      <div className="flex min-w-0 items-center gap-1.5">
-        <AppsMenu />
-        <FocusedAppName appId={focusedAppId} />
-        {/* The focused app's own menus (MenuBarMenus portals them here). */}
-        <div ref={setMenuBarSlot} className="flex min-w-0 items-center gap-0.5" />
-      </div>
-      <ClockMenuItem />
-      <div aria-label="Status" role="group" data-focus-area="status" className="flex min-w-0 items-center justify-end gap-1.5">
-        <ScreenRecordingMenuItem />
-        <StudioMenuItem />
-        <ScreenShareMenuItem />
-        <WorkspacesMenuItem />
-        <TrayItems />
-        <AssistantMenuItem />
-        <KeyboardMenuItem />
-        <AirPlayMenuItem />
-        <BrightnessMenuItem />
-        <VolumeMenuItem />
-        <BatteryMenuItem />
-        <BluetoothMenuItem />
-        <WifiMenuItem />
-        <AccountMenuItem />
-      </div>
+      <ContextMenu>
+        <ContextMenuTrigger aria-hidden className="absolute inset-0" />
+        <ContextMenuContent className="z-[10000]">
+          <ContextMenuCheckboxItem
+            checked={config.desktopLayout === 'dock'}
+            onCheckedChange={(checked) => updateConfig((current) => ({ ...current, desktopLayout: checked ? 'dock' : 'menu-bar' }))}
+          >
+            Show Dock
+          </ContextMenuCheckboxItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => open('settings', { section: 'dock' })}>Menu Bar Settings…</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {layout.hidden.includes('launcher') && <AppsMenu hidden />}
+      {TASKBAR_ALIGNMENTS.map((alignment) => (
+        <div
+          key={alignment}
+          data-menu-bar-zone={alignment}
+          className={cn(
+            'pointer-events-none relative flex items-center gap-1.5 px-0.5 [&_a]:pointer-events-auto [&_button]:pointer-events-auto',
+            alignment === 'center' && 'justify-center-safe',
+            alignment === 'end' && 'justify-end-safe',
+          )}
+        >
+          {layout[alignment].map((item) => {
+            if (item === 'launcher') return <div key={item} className="shrink-0"><AppsMenu /></div>;
+            if (item === 'app-menus') {
+              return (
+                <div
+                  key={item}
+                  data-menu-bar-app-menus
+                  className="pointer-events-auto flex max-w-(--menu-bar-app-menus-width) min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:thin]"
+                >
+                  <FocusedAppName appId={focusedAppId} />
+                  <div ref={setMenuBarSlot} className="flex shrink-0 items-center gap-0.5 empty:hidden" />
+                </div>
+              );
+            }
+            const Indicator = MENU_BAR_INDICATORS[item];
+            return (
+              <div key={item} data-focus-area={item === 'clock' ? undefined : 'status'} className="flex shrink-0 items-center gap-1.5 empty:hidden">
+                <Indicator />
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </header>
     </>
   );
+}
+
+/** Give app menus the available room before scrolling the whole menu bar. */
+function useMenuBarWidth(layout: MenuBarLayout) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    const menus = bar?.querySelector<HTMLElement>('[data-menu-bar-app-menus]');
+    if (!bar || !menus) return;
+
+    const groups = [...bar.querySelectorAll<HTMLElement>('[data-menu-bar-zone]')];
+    const controls = groups.map((group) => [...group.children].filter((child) => child !== menus));
+    const horizontalPadding = (style: CSSStyleDeclaration) =>
+      parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const resize = () => {
+      const style = getComputedStyle(bar);
+      let available = bar.clientWidth - horizontalPadding(style) - parseFloat(style.columnGap) * (groups.length - 1);
+      groups.forEach((group, index) => {
+        const groupStyle = getComputedStyle(group);
+        const visible = controls[index].filter((item) => item.getClientRects().length);
+        const gaps = group.contains(menus) ? visible.length : Math.max(0, visible.length - 1);
+        available -= horizontalPadding(groupStyle) + parseFloat(groupStyle.columnGap) * gaps;
+        visible.forEach((item) => { available -= item.getBoundingClientRect().width; });
+      });
+      // If even an icon won't fit, use the outer scrollbar rather than leave an unusable sliver.
+      menus.style.setProperty('--menu-bar-app-menus-width', `${available >= 16 ? available : 48}px`);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(bar);
+    controls.flat().forEach((item) => observer.observe(item));
+    resize();
+    return () => observer.disconnect();
+  }, [layout]);
+  return ref;
 }
 
 /** A press on the bar that isn't on one of its controls. */
@@ -322,17 +388,17 @@ const FocusedAppName = memo(function FocusedAppName({ appId }: { appId: string |
   if (!app) return null;
 
   return (
-    <span className="truncate px-1 text-sm font-semibold text-foreground">
+    <span className="max-w-40 truncate px-1 text-sm font-semibold text-foreground">
       {app.name}
     </span>
   );
 });
 
 /** Left menu: the full searchable apps launcher. */
-const AppsMenu = memo(function AppsMenu() {
+const AppsMenu = memo(function AppsMenu({ hidden }: { hidden?: boolean }) {
   return (
     <AppLauncherPopover
-      trigger={
+      trigger={hidden ? undefined : (
         <Button
           variant="ghost"
           size="sm"
@@ -342,7 +408,7 @@ const AppsMenu = memo(function AppsMenu() {
           <LayoutGrid className="size-4" aria-hidden />
           Apps
         </Button>
-      }
+      )}
     />
   );
 });
@@ -354,7 +420,7 @@ const AppsMenu = memo(function AppsMenu() {
  * the middle of the primary monitor.
  */
 export function AppLauncherPopover({ trigger, sidebar }: {
-  trigger: React.ReactElement;
+  trigger?: React.ReactElement;
   sidebar?: ReactNode;
 }) {
   const { primary } = useMonitors();
@@ -365,15 +431,23 @@ export function AppLauncherPopover({ trigger, sidebar }: {
   const [centered, setCentered] = useState(false);
   const openRef = useRef(open);
   const searchRef = useRef<HTMLInputElement>(null);
+  const shortcutFocus = useRef<HTMLElement | null>(null);
+  const dismissedWithEscape = useRef(false);
+  const hasTrigger = !!trigger;
 
   useEffect(() => {
     openRef.current = open;
   }, [open]);
 
   useEffect(() => onToggleAppsMenu(() => {
-    if (!openRef.current) setCentered(true);
+    if (!openRef.current) {
+      setCentered(true);
+      if (!hasTrigger && document.activeElement instanceof HTMLElement) {
+        shortcutFocus.current = document.activeElement;
+      }
+    }
     setOpen((open) => !open);
-  }), []);
+  }), [hasTrigger]);
 
   return (
     <Popover
@@ -384,7 +458,7 @@ export function AppLauncherPopover({ trigger, sidebar }: {
         setOpen(next);
       }}
     >
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      {trigger && <PopoverTrigger asChild>{trigger}</PopoverTrigger>}
       {/* Radix aligns to this point, the primary monitor's middle; the panel shifts up by half its own height. A fixed element's containing block is already the primary monitor (<body>, or #shell while a page is fullscreen; MonitorsProvider), so it's placed from there, not by the monitor's offset in the viewport, which put it off the screen when a monitor sits above or left of the primary. */}
       {centered && createPortal(
         <PopoverAnchor asChild>
@@ -411,6 +485,18 @@ export function AppLauncherPopover({ trigger, sidebar }: {
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           searchRef.current?.focus();
+        }}
+        onEscapeKeyDown={() => {
+          dismissedWithEscape.current = true;
+        }}
+        onCloseAutoFocus={(e) => {
+          const previous = shortcutFocus.current;
+          if (!hasTrigger && dismissedWithEscape.current && previous?.isConnected) {
+            e.preventDefault();
+            previous.focus({ preventScroll: true });
+          }
+          dismissedWithEscape.current = false;
+          shortcutFocus.current = null;
         }}
       >
         <div className="min-w-0 flex-1">
@@ -610,6 +696,12 @@ function AppGrid({
   /** Whether an app can be uninstalled (installed web apps and nsites). */
   canUninstall: (appId: string) => boolean;
 }) {
+  const { config } = useAppContext();
+  const [pinned, setPinned] = usePinnedApps();
+  const bar = config.desktopLayout === 'taskbar' ? 'taskbar' : 'dock';
+  const pin = useCallback((appId: string, keep: boolean) => {
+    setPinned((current) => withAppPinned(current, appId, keep));
+  }, [setPinned]);
   return (
     <div className="grid grid-cols-4 gap-1">
       {apps.map((app) => (
@@ -619,6 +711,9 @@ function AppGrid({
           onOpen={onOpen}
           onUninstall={onUninstall}
           uninstallable={canUninstall(app.id)}
+          bar={bar}
+          pinned={pinned.includes(app.dockAs ?? app.id)}
+          onPin={pin}
         />
       ))}
     </div>
@@ -635,11 +730,17 @@ const AppTile = memo(function AppTile({
   onOpen,
   onUninstall,
   uninstallable,
+  bar,
+  pinned,
+  onPin,
 }: {
   app: AppDefinition;
   onOpen: (appId: string, params?: Record<string, unknown>) => void;
   onUninstall: (appId: string) => void;
   uninstallable: boolean;
+  bar: 'dock' | 'taskbar';
+  pinned: boolean;
+  onPin: (appId: string, keep: boolean) => void;
 }) {
   return (
     <ContextMenu>
@@ -670,6 +771,12 @@ const AppTile = memo(function AppTile({
             {action.label}
           </ContextMenuItem>
         ))}
+        <ContextMenuItem onSelect={() => onPin(app.dockAs ?? app.id, !pinned)}>
+          {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+          {pinned
+            ? bar === 'dock' ? 'Remove from Dock' : 'Unpin from taskbar'
+            : bar === 'dock' ? 'Keep in Dock' : 'Pin to taskbar'}
+        </ContextMenuItem>
         <AddToDesktopItem appId={app.id} />
         {/* The launcher closes, rather than staying over the window. */}
         <PopoverClose asChild>
@@ -1135,8 +1242,8 @@ function ComputerAccountButton({ pubkey, onSelect }: { pubkey: string; onSelect:
 /**
  * Menu-bar clock: weekday, date, and time. Clicking opens a calendar beside
  * the notification center; a dot beside the time marks unread notifications.
- * In the taskbar it's the time over the date, Windows style, at the corner
- * of the screen; down a taskbar at the side, the time over the day and month.
+ * In the taskbar it's the time over the date, Windows style; down a taskbar
+ * at the side, the time over the day and month.
  */
 export const ClockMenuItem = memo(function ClockMenuItem() {
   const { hasUnread, doNotDisturb } = useNotificationsBadge();
@@ -1189,6 +1296,24 @@ export const ClockMenuItem = memo(function ClockMenuItem() {
     </Popover>
   );
 });
+
+const MENU_BAR_INDICATORS = {
+  recording: ScreenRecordingMenuItem,
+  studio: StudioMenuItem,
+  'screen-share': ScreenShareMenuItem,
+  workspaces: WorkspacesMenuItem,
+  tray: TrayItems,
+  assistant: AssistantMenuItem,
+  keyboard: KeyboardMenuItem,
+  airplay: AirPlayMenuItem,
+  brightness: BrightnessMenuItem,
+  volume: VolumeMenuItem,
+  battery: BatteryMenuItem,
+  bluetooth: BluetoothMenuItem,
+  wifi: WifiMenuItem,
+  account: AccountMenuItem,
+  clock: ClockMenuItem,
+} satisfies Record<Exclude<MenuBarItem, 'launcher' | 'app-menus'>, React.ComponentType>;
 
 /** The clock's text. Its own component so only it re-renders as the time turns over. */
 function ClockText({ stacked, narrow = false }: { stacked: boolean; narrow?: boolean }) {

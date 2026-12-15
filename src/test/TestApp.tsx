@@ -5,6 +5,7 @@ import { NostrLoginProvider } from '@nostrify/react/login';
 import NostrProvider from '@/components/NostrProvider';
 import { AppProvider } from '@/components/AppProvider';
 import { AppConfig } from '@/contexts/AppContext';
+import { DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT } from '@/lib/taskbarItems';
 
 interface TestAppProps {
   children: React.ReactNode;
@@ -78,11 +79,15 @@ export function TestApp({ children }: TestAppProps) {
     dockMagnificationScale: 1.5,
     dockSize: 80,
     dockStyle: 'none',
+    dockAlignment: 'center',
+    dockShowRunningApps: true,
     hiddenBadges: [],
     dockAllWorkspaces: false,
     taskbarStyle: 'tall',
     taskbarPosition: 'bottom',
     taskbarButtons: 'combine',
+    taskbarLayout: DEFAULT_TASKBAR_LAYOUT,
+    menuBarLayout: DEFAULT_MENU_BAR_LAYOUT,
     desktopIcons: true,
     desktopIconSize: 'medium',
     nostrLinkChooser: true,

@@ -14,6 +14,11 @@ din wifi                          # an area's commands
 din help wifi connect             # a command's arguments
 din settings list                 # every preference, with its value
 din settings set windows.tiling on
+din settings set taskbar.items.clock center
+din settings set taskbar.items.workspaces start
+din settings move-taskbar-item workspaces start --before apps
+din settings set desktop.layout menu-bar
+din settings move-menu-bar-item clock start --before launcher
 din shortcuts bind apps-menu Super+D
 din sound volume 40
 din wifi connect "Home" --password hunter2
@@ -89,6 +94,21 @@ To view or change a project's skill preset, pass `--project <folder>` to
 `din assistant skills`, `enable-skill`, or `disable-skill`. Din saves the
 preset in the project's `.opencode/opencode.jsonc` or its existing
 `.opencode/opencode.json`, so it also applies in a Terminal's `opencode`.
+
+`din settings get taskbar.items` lists each group in display order. Use
+`din settings move-taskbar-item <item> <group> --before <item>` to insert
+before an item in that group. Omit `--before` to put the item last.
+The groups are `start`, `center`, `end`, and `hidden`. On a horizontal
+bar, `start` and `end` mean left and right. On a vertical bar, they mean
+top and bottom. `din settings reset taskbar.items` restores the default layout.
+
+The menu bar uses the same groups. To see or restore its layout, use
+`din settings get menu-bar.items` or `din settings reset menu-bar.items`.
+`desktop.layout` selects `dock` (menu bar and Dock), `menu-bar`, or `taskbar`.
+Set `dock.alignment` to `start`, `center`, or `end` to move the Dock along the
+bottom edge. Turn `dock.show-running-apps` off to show only pinned apps.
+Use `din apps pin <app>` or `din apps unpin <app>` to change the pins shared
+by the Dock and taskbar.
 
 ### What it asks first
 

@@ -311,6 +311,7 @@ import { ThemeSettings } from '@/components/desktop/apps/ThemeSettings';
 import { DockPreview } from '@/components/desktop/Dock';
 import { DOCK_STYLES } from '@/lib/dockStyles';
 import { isTaskbarVertical, TASKBAR_BUTTONS, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
+import { BarLayoutEditor } from '@/components/desktop/apps/BarLayoutEditor';
 import { WindowShortcuts } from '@/components/desktop/apps/WindowShortcuts';
 import { SECTIONS, matchingSections } from '@/lib/settingsSections';
 import type { SectionId } from '@/lib/settingsSections';
@@ -4453,25 +4454,27 @@ function DesktopIconSizePreview({ size }: { size: DesktopIconSize }) {
  */
 function DockSection() {
   const { config, updateConfig } = useAppContext();
+  const taskbar = config.desktopLayout === 'taskbar';
 
   return (
     <SectionShell title="Dock & Taskbar">
       <SubHeading>Layout</SubHeading>
       <LayoutPicker />
-      {config.desktopLayout === 'dock' ? <DockOptions /> : <TaskbarOptions />}
-      <SubHeading>Workspaces</SubHeading>
-      <SettingSwitchRow
-        id="dock-all-workspaces"
-        icon={Grid2x2}
-        label="Show windows from all workspaces"
-        description={
-          config.desktopLayout === 'dock'
-            ? 'Off, the Dock shows only the windows on the workspace each monitor is showing: an app with windows on another workspace has no dots, and leaves the Dock unless it’s pinned.'
-            : 'Off, the taskbar shows only the windows on the workspace each monitor is showing. Pinned apps keep their buttons.'
-        }
-        checked={config.dockAllWorkspaces}
-        onCheckedChange={(checked) => updateConfig((current) => ({ ...current, dockAllWorkspaces: checked }))}
-      />
+      {taskbar ? <TaskbarOptions /> : <BarLayoutEditor field="menuBarLayout" />}
+      {config.desktopLayout === 'dock' && <DockOptions />}
+      {config.desktopLayout !== 'menu-bar' && (
+        <>
+          <SubHeading>Workspaces</SubHeading>
+          <SettingSwitchRow
+            id="dock-all-workspaces"
+            icon={Grid2x2}
+            label="Show windows from all workspaces"
+            description="When off, only windows on the current workspace count. Pinned apps stay visible."
+            checked={config.dockAllWorkspaces}
+            onCheckedChange={(checked) => updateConfig((current) => ({ ...current, dockAllWorkspaces: checked }))}
+          />
+        </>
+      )}
     </SectionShell>
   );
 }
@@ -4483,6 +4486,24 @@ function DockOptions() {
   return (
     <>
       <SubHeading>Dock</SubHeading>
+      <SegmentedControl
+        label="Dock alignment"
+        value={config.dockAlignment}
+        options={[
+          { value: 'start', label: 'Left' },
+          { value: 'center', label: 'Center' },
+          { value: 'end', label: 'Right' },
+        ]}
+        onValueChange={(dockAlignment) => updateConfig((current) => ({ ...current, dockAlignment }))}
+      />
+      <SettingSwitchRow
+        id="dock-running-apps"
+        icon={LayoutDashboard}
+        label="Show unpinned running apps"
+        description="Turn off to show only pinned apps. Drag pinned apps on the Dock to reorder them."
+        checked={config.dockShowRunningApps}
+        onCheckedChange={(dockShowRunningApps) => updateConfig((current) => ({ ...current, dockShowRunningApps }))}
+      />
       <div className={cn(settingsCard, 'flex flex-col gap-2 px-4 py-3')}>
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="dock-size" className="text-sm">Size</Label>
@@ -4628,6 +4649,7 @@ function TaskbarOptions() {
 
   return (
     <>
+      <BarLayoutEditor field="taskbarLayout" />
       <SubHeading>Taskbar position</SubHeading>
       <PicturedChoices
         label="Taskbar position"
