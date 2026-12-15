@@ -54,8 +54,8 @@ export function SettingsGroup({ className, children }: { className?: string; chi
 }
 
 /** The heading of a group of cards within a section. */
-export function SettingsSubHeading({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <h3 className={cn('mt-2 px-1 font-[family-name:var(--font-title)] text-[15px] font-semibold text-foreground', className)}>{children}</h3>;
+export function SettingsSubHeading({ id, className, children }: { id?: string; className?: string; children: React.ReactNode }) {
+  return <h3 id={id} className={cn('mt-2 px-1 font-[family-name:var(--font-title)] text-[15px] font-semibold text-foreground', className)}>{children}</h3>;
 }
 
 /** What a section shows when it has nothing to show, or can't work here. */

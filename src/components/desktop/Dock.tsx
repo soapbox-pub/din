@@ -654,10 +654,10 @@ export function Dock({
         // strip re-enables hit-testing; boundary events (onPointerLeave) and
         // bubbling focus events still reach the footer from the strip.
         className={cn(
-           'pointer-events-none absolute inset-x-0 bottom-0 z-[9999] flex',
-           config.dockAlignment === 'start' && 'justify-start px-2',
-           config.dockAlignment === 'center' && 'justify-center',
-           config.dockAlignment === 'end' && 'justify-end-safe px-2',
+          'pointer-events-none absolute inset-x-0 bottom-0 z-[9999] flex',
+          config.dockAlignment === 'start' && 'justify-start px-2',
+          config.dockAlignment === 'center' && 'justify-center',
+          config.dockAlignment === 'end' && 'justify-end-safe px-2',
           'motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out',
           // Past its own height: an icon pokes a little above its tile, and
           // an unread badge on its corner, shadow and all, above that.

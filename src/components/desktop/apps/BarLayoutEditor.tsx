@@ -11,12 +11,13 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Button } from '@/components/ui/button';
+import { PillButton } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
+import { SettingsSubHeading } from '@/shared/settingsSection';
 import { useAppContext } from '@/hooks/useAppContext';
 import { announce } from '@/lib/announce';
 import {
-  barItemLabel, DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT, moveBarItem, resetBarLayout,
+  barItemLabel, BARS, canHideBarItem, moveBarItem, resetBarLayout,
   TASKBAR_ALIGNMENTS, TASKBAR_ITEM_POSITIONS, type BarItem, type BarLayoutField, type TaskbarItemPosition,
 } from '@/lib/taskbarItems';
 import { isTaskbarVertical } from '@/lib/taskbarStyles';
@@ -57,7 +58,7 @@ const TILE_LABELS: Partial<Record<BarItem, string>> = {
 export function BarLayoutEditor({ field }: { field: BarLayoutField }) {
   const { config, updateConfig } = useAppContext();
   const taskbar = field === 'taskbarLayout';
-  const defaultLayout = taskbar ? DEFAULT_TASKBAR_LAYOUT : DEFAULT_MENU_BAR_LAYOUT;
+  const defaultLayout = BARS[field].defaults;
   const layout = config[field];
   const vertical = taskbar && isTaskbarVertical(config.taskbarPosition);
   const labels = { start: vertical ? 'Top' : 'Left', center: 'Center', end: vertical ? 'Bottom' : 'Right', hidden: 'Hidden' };
@@ -122,14 +123,14 @@ export function BarLayoutEditor({ field }: { field: BarLayoutField }) {
           active && 'bg-selected',
         )}
         onDragOver={(event) => {
-          if (!dragged) return;
+          if (!dragged || (hidden && !canHideBarItem(field, dragged))) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = 'move';
           const target = dropSlot(event, position);
           setSlot((current) => current?.position === position && current.before === target.before ? current : target);
         }}
         onDrop={(event) => {
-          if (!dragged) return;
+          if (!dragged || (hidden && !canHideBarItem(field, dragged))) return;
           event.preventDefault();
           move(dragged, dropSlot(event, position));
           clearDrag();
@@ -152,10 +153,14 @@ export function BarLayoutEditor({ field }: { field: BarLayoutField }) {
           {items.map((item, index) => {
             const name = barItemLabel(item);
             const ItemIcon = item === 'start' ? null : ITEM_ICONS[item];
-            const actions = [
+            // Hidden has no order to change, and what a bar keeps shown has no Hide.
+            const reorder = hidden ? [] : [
               { label: 'Move earlier', icon: vertical ? ArrowUp : ArrowLeft, disabled: index === 0, target: { position, before: items[index - 1] } },
               { label: 'Move later', icon: vertical ? ArrowDown : ArrowRight, disabled: index === items.length - 1, target: { position, before: items[index + 2] } },
-              ...TASKBAR_ITEM_POSITIONS.filter((group) => group !== position).map((group) => ({
+            ];
+            const actions = [
+              ...reorder,
+              ...TASKBAR_ITEM_POSITIONS.filter((group) => group !== position && (group !== 'hidden' || canHideBarItem(field, item))).map((group) => ({
                 label: group === 'hidden' ? 'Hide' : `Move to ${labels[group]}`,
                 icon: group === 'hidden' ? EyeOff : undefined,
                 disabled: false,
@@ -165,7 +170,7 @@ export function BarLayoutEditor({ field }: { field: BarLayoutField }) {
             const menuItems = (Item: typeof DropdownMenuItem | typeof ContextMenuItem, Separator: typeof DropdownMenuSeparator) =>
               actions.map(({ label, icon: Icon, disabled, target }, actionIndex) => (
                 <Fragment key={label}>
-                  {actionIndex === 2 && <Separator />}
+                  {actionIndex > 0 && actionIndex === reorder.length && <Separator />}
                   <Item disabled={disabled} onSelect={() => move(item, target, true)}>
                     {Icon && <Icon aria-hidden />}
                     {label}
@@ -237,22 +242,20 @@ export function BarLayoutEditor({ field }: { field: BarLayoutField }) {
 
   return (
     <section id={editorId} aria-labelledby={heading} className="space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 space-y-1">
-          <h3 id={heading} className="text-sm font-semibold">{taskbar ? 'Taskbar layout' : 'Menu bar layout'}</h3>
-          <p className="text-xs text-muted-foreground">Drag to rearrange. Drop an item in Hidden to remove it.</p>
+          <SettingsSubHeading id={heading}>{taskbar ? 'Taskbar layout' : 'Menu bar layout'}</SettingsSubHeading>
+          <p className="px-1 text-xs text-muted-foreground">Drag to rearrange. Drop an item in Hidden to remove it.</p>
         </div>
-        <Button
-          variant="ghost"
+        <PillButton
           size="sm"
-          className="-my-1 gap-1.5"
           disabled={TASKBAR_ITEM_POSITIONS.every((position) =>
             layout[position].join(',') === defaultLayout[position].join(','))}
           onClick={() => updateConfig((current) => resetBarLayout(current, field))}
         >
-          <RotateCcw className="size-3.5" aria-hidden />
+          <RotateCcw aria-hidden />
           Reset layout
-        </Button>
+        </PillButton>
       </div>
       <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-foreground/[0.035] [&>section:first-child]:rounded-t-xl [&>section:last-child]:rounded-b-xl">
         {TASKBAR_ALIGNMENTS.map(renderGroup)}
