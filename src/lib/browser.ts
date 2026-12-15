@@ -107,7 +107,7 @@ export type DownloadState =
   | 'cancelled'
   | 'interrupted';
 
-/** A progress report for a file a browser tab is downloading to ~/Downloads. */
+/** A progress report for a file a browser tab is downloading to where the user chose. */
 export interface DownloadInfo {
   /** Stable id for this download across its updates. */
   id: number;
@@ -117,7 +117,7 @@ export interface DownloadInfo {
   url: string;
   /** The final (de-duplicated) file name on disk. */
   filename: string;
-  /** Absolute path the file is being written to (under ~/Downloads). */
+  /** Absolute path the file is being saved to. */
   savePath: string;
   /** Current lifecycle state. */
   state: DownloadState;
@@ -234,13 +234,18 @@ export interface BrowserBridge {
    */
   onFilesDropped(callback: (drop: { wcId: number; paths: string[] }) => void): () => void;
   /**
-   * Subscribe to download progress for browser tabs. Every download saves to
-   * ~/Downloads; updates arrive keyed by a stable `id`, tagged with the
-   * initiating tab's `wcId`. Returns an unsubscribe fn.
+   * Subscribe to download progress for browser tabs. A download saves where
+   * the user picks (or to ~/Downloads); updates arrive keyed by a stable
+   * `id`, tagged with the initiating tab's `wcId`. Returns an unsubscribe fn.
    */
   onDownload(callback: (info: DownloadInfo) => void): () => void;
   /** Run a completed download that is a Windows program. */
   openDownload(savePath: string): Promise<void>;
+  /** The shelf no longer shows these downloads: their files can't be run from it. */
+  forgetDownloads(ids: number[]): void;
+  /** Whether a download asks where to save it, or goes straight to ~/Downloads. */
+  getAskWhereToSave(): Promise<boolean>;
+  setAskWhereToSave(ask: boolean): Promise<void>;
   /** Stop a download in flight; its last update arrives as 'cancelled'. */
   cancelDownload(id: number): Promise<void>;
   /**

@@ -126,7 +126,7 @@ import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
 import { sameItems, windowById } from '@/lib/windowStore';
 import { browserTabsChanged, registerBrowserWindow } from '@/lib/browserTabs';
-import { useAssistantInTab } from '@/lib/agentBrowser';
+import { getAgentBrowserBridge, useAssistantInTab } from '@/lib/agentBrowser';
 import { AssistantTabNotice } from '@/components/desktop/apps/AssistantTabNotice';
 import { useWindowTitlebar } from '@/contexts/WindowTitlebarContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
@@ -990,6 +990,15 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     }
   }, [assistant, tabs]);
 
+  // And its downloads aren't the user's to place: main saves them straight to
+  // ~/Downloads, never opening a picker on the user's screen for them, until
+  // the window is handed over (or a tab of it moves to a window of the user's).
+  const tabWcIds = tabs.map((t) => t.wcId).filter((id): id is number => id !== null).join(',');
+  useEffect(() => {
+    if (!tabWcIds) return;
+    void getAgentBrowserBridge()?.setOutOfSight(tabWcIds.split(',').map(Number), assistant).catch(() => {});
+  }, [assistant, tabWcIds]);
+
   // Publish the tab strip into the window's title bar so tabs share a line
   // with the window controls (Chrome-style). Cleared on unmount to restore
   // the default title. In tree-tabs mode the tabs live in a body sidebar
@@ -1159,9 +1168,9 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     });
   }, []);
 
-  // Active/recent downloads for this window's tabs, newest first. Every
-  // download is saved to ~/Downloads by the main process; the shelf gives the
-  // otherwise-silent save visible feedback plus open / show-in-folder actions.
+  // Active/recent downloads for this window's tabs, newest first. Main saves
+  // each where the user picked (or to ~/Downloads); the shelf shows it coming
+  // down, plus open / show-in-folder actions.
   const [downloads, setDownloads] = useState<DownloadInfo[]>([]);
   const downloadsRef = useRef(downloads);
   useEffect(() => {
@@ -1194,9 +1203,19 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
       for (const d of downloadsRef.current) {
         if (d.state === 'progressing') void browserBridge?.cancelDownload(d.id).catch(() => {});
       }
+      if (downloadsRef.current.length > 0) browserBridge?.forgetDownloads(downloadsRef.current.map((d) => d.id));
     },
     [browserBridge],
   );
+  // A download the shelf no longer shows (dismissed, cleared, or pushed off
+  // its end) can't be run from it: main forgets where it was saved.
+  const shownDownloads = useRef(new Set<number>());
+  useEffect(() => {
+    const now = new Set(downloads.map((d) => d.id));
+    const gone = [...shownDownloads.current].filter((id) => !now.has(id));
+    shownDownloads.current = now;
+    if (gone.length > 0) browserBridge?.forgetDownloads(gone);
+  }, [downloads, browserBridge]);
 
   // --- Find-in-page (Ctrl+F) ----------------------------------------------
   // The find bar's state. The query is shared across tabs (Firefox-style);
@@ -4283,9 +4302,9 @@ function formatBytes(n: number): string {
 
 /**
  * A Chrome-style shelf floating over the bottom of the page, listing this
- * window's downloads. Files are already being saved to ~/Downloads by the
- * main process; the shelf makes that visible and offers open / show-in-folder
- * once a download completes. It floats rather than taking a row of the
+ * window's downloads. Main saves the files where the user picked (or to
+ * ~/Downloads); the shelf makes that visible, says why one failed, and offers
+ * open / show-in-folder once a download completes. It floats rather than taking a row of the
  * window, so the page under it is never resized by a download starting or
  * the shelf being cleared.
  */

@@ -6,6 +6,7 @@ import { SITE_CAPABILITIES } from '@/lib/siteCapabilities';
 import { listTabAudio, setTabMuted } from '@/lib/tabAudio';
 import { DAILY_MINUTES, describeLimit, formatSpent, getSiteLimitsBridge, type SiteLimitMode } from '@/lib/siteLimits';
 import { getSearchEngine, SEARCH_ENGINES, setSearchEngine, type SearchEngineId } from '@/lib/searchEngine';
+import { getAskWhereToSave, setAskWhereToSave } from '@/lib/downloadSettings';
 import { SNAP_ZONES, type SnapZone } from '@/lib/monitors';
 import type { Direction } from '@/lib/wmBindings';
 import { getFsBridge } from '@/lib/fs';
@@ -811,6 +812,14 @@ export const browserArea: Area = {
       if (id) setSearchEngine(id);
       const engine = getSearchEngine();
       return { data: { id: engine.id, name: engine.name, url: engine.url }, text: id ? `The browser searches with ${engine.name}` : engine.name };
+    }),
+    command('browser', 'ask-where-to-save', 'Whether a download asks where to save it in Din’s picker, or goes straight to ~/Downloads, as Browser Settings → Ask where to save each download has it; or change that', [
+      { name: 'ask', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on: ask for each download; off: save to ~/Downloads. Without it, how it is' },
+    ], async (args) => {
+      const choice = args.optString('ask');
+      if (choice) await call(setAskWhereToSave(choice === 'on'));
+      const ask = await getAskWhereToSave();
+      return { data: { ask }, text: ask ? 'Each download asks where to save it' : 'Downloads go straight to ~/Downloads' };
     }),
     command('browser', 'site-permissions', 'What a site may do, as its site info shows: camera, microphone, location, notifications, background refresh, the clipboard', [
       { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },

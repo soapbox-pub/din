@@ -2358,7 +2358,7 @@ expose('nsitePublish', {
 // src/lib/agentBrowser.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const agentBrowser = {};
-for (const method of ['list', 'load', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'upload', 'press', 'scroll', 'wait', 'downloads', 'handOff', 'done', 'stop']) {
+for (const method of ['list', 'load', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'upload', 'press', 'scroll', 'wait', 'downloads', 'handOff', 'done', 'stop', 'setOutOfSight']) {
   agentBrowser[method] = (...args) => ipcRenderer.invoke(`agent-browser:${method}`, ...args);
 }
 expose('agentBrowser', {
@@ -3597,11 +3597,14 @@ expose('browser', {
   },
 
   /**
-   * Subscribe to download progress for browser tabs. Every download is saved
-   * to ~/Downloads; each update carries { id, wcId, url, filename, savePath,
-   * state, receivedBytes, totalBytes, paused }, where `state` is
-   * 'progressing' | 'completed' | 'cancelled' | 'interrupted'. The app filters
-   * by `wcId` to route the download to the window/tab that started it. Returns
+   * Subscribe to download progress for browser tabs. A download is reported
+   * once the user has picked where it goes (at once, when it goes straight to
+   * ~/Downloads); each update carries { id, wcId, url, filename, savePath,
+   * state, receivedBytes, totalBytes, paused, error }, where `state` is
+   * 'progressing' | 'completed' | 'cancelled' | 'interrupted' and `error`,
+   * on an 'interrupted' one, says why when that's known (it couldn't be
+   * moved where the user chose, or yt-dlp's reason). The app filters by
+   * `wcId` to route the download to the window/tab that started it. Returns
    * an unsubscribe fn.
    * @param {(info: import('../src/lib/browser').DownloadInfo) => void} callback
    */
@@ -3616,11 +3619,30 @@ expose('browser', {
   },
 
   /**
-   * Run a downloaded Windows program. Restricted to files under ~/Downloads
-   * in the main process.
+   * Run a downloaded Windows program. Restricted in the main process to
+   * files under ~/Downloads, or that a download the shelf still shows was
+   * saved to.
    * @param {string} savePath
    */
   openDownload: (savePath) => ipcRenderer.invoke('browser:openDownload', savePath),
+
+  /**
+   * The shelf no longer shows these downloads (dismissed, cleared, or their
+   * window closed): a program one saved outside ~/Downloads can't be run
+   * from it any more.
+   * @param {number[]} ids
+   */
+  forgetDownloads: (ids) => ipcRenderer.send('browser:forgetDownloads', ids),
+
+  /**
+   * Whether a download asks where to save it in Din's picker (Browser
+   * Settings → Ask where to save each download), or goes straight to
+   * ~/Downloads. Kept by main, in its data.
+   * @returns {Promise<boolean>}
+   */
+  getAskWhereToSave: () => ipcRenderer.invoke('browser:getAskWhereToSave'),
+  /** @param {boolean} ask */
+  setAskWhereToSave: (ask) => ipcRenderer.invoke('browser:setAskWhereToSave', ask),
 
   /**
    * Stop a download in flight (its `id` from onDownload). Its last report

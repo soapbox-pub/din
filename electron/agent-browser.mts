@@ -129,6 +129,8 @@ const RELEASE_MS = 60_000;
 const HANDOFF_WAIT_MS = 15 * 60_000;
 /** How soon after the Assistant's own click or key a page's request for files is the Assistant's. */
 const OWN_CHOOSER_MS = 2000;
+/** How soon after the Assistant's own click or key a download is the Assistant's (a server may be slow to answer). */
+const OWN_DOWNLOAD_MS = 10_000;
 const HOLDER = 'assistant';
 
 let profileOf: (contents: Electron.WebContents) => Profile | null = () => null;
@@ -136,8 +138,14 @@ let sendToShell: (channel: string, payload?: unknown) => void = () => {};
 let pressed: (contents: Electron.WebContents) => void = () => {};
 
 const pages = new Map<number, Page>();
-/** Sessions whose downloads are told to the tabs that started them. */
-const downloadWatched = new WeakSet<Electron.Session>();
+/** Tabs in the Assistant's own windows, until they're handed to the user. */
+const outOfSight = new Set<number>();
+/** Downloads of tabs the Assistant hasn't worked in yet, by tab, for when it does. */
+const earlyDownloads = new Map<number, Page['downloads']>();
+/** Tabs the desktop has said are in the Assistant's windows or the user's. */
+const reported = new Set<number>();
+/** Who's waiting for the desktop's word on a tab (whenTabReported). */
+const reportWaiters = new Map<number, Set<() => void>>();
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -204,7 +212,7 @@ function pageOf(id: unknown): Page {
       inputting: 0,
       stoppedUntil: 0,
       handoff: null,
-      downloads: [],
+      downloads: earlyDownloads.get(wcId) ?? [],
       attached: null,
       chooser: null,
       chooserWaiters: [],
@@ -212,6 +220,7 @@ function pageOf(id: unknown): Page {
       statusTimer: null,
     };
     adopt(page);
+    earlyDownloads.delete(wcId);
   }
   if (page.stoppedUntil > Date.now()) {
     throw new Error('The user took this tab back (they pressed Stop on it). Don’t use it again unless they ask you to');
@@ -226,22 +235,104 @@ function adopt(page: Page): void {
   contents.on('did-navigate', () => {
     page.chooser = null;
   });
-  if (!downloadWatched.has(contents.session)) {
-    downloadWatched.add(contents.session);
-    contents.session.on('will-download', onDownload);
-  }
   contents.once('destroyed', () => forget(page));
 }
 
-function onDownload(_event: Electron.Event, item: Electron.DownloadItem, contents: Electron.WebContents): void {
-  const page = contents ? pages.get(contents.id) : undefined;
-  if (!page) return;
-  const entry = { file: '', url: item.getURL(), state: 'progressing' };
-  page.downloads.push(entry);
-  item.once('done', (_e, state) => {
-    entry.file = item.getSavePath();
-    entry.state = state;
+/**
+ * A download a tab started, for `din browser downloads`: main's download
+ * handler (main.mts) tells the returned function how it goes, and the
+ * file's path once it's where it
+ * stays (never the folder it comes down into while the user picks where it
+ * goes), kept from before the Assistant's first command in the tab. Null
+ * for what isn't a browser tab.
+ */
+export function trackDownload(
+  contents: Electron.WebContents | undefined,
+  url: string,
+): ((update: { state: string; file?: string }) => void) | null {
+  if (!contents || contents.isDestroyed() || profileOf(contents) === null) return null;
+  // A tab the Assistant hasn't worked in yet keeps its downloads for when it
+  // does (pageOf): `din browser open` straight onto a file downloads before
+  // the Assistant's first command in the tab.
+  let list = pages.get(contents.id)?.downloads ?? earlyDownloads.get(contents.id);
+  if (!list) {
+    const fresh: Page['downloads'] = [];
+    list = fresh;
+    earlyDownloads.set(contents.id, fresh);
+    const id = contents.id;
+    contents.once('destroyed', () => earlyDownloads.delete(id));
+  }
+  if (list.length >= 100) list.shift();
+  const entry = { file: '', url, state: 'progressing' };
+  list.push(entry);
+  return (update) => {
+    entry.state = update.state;
+    if (update.file !== undefined) entry.file = update.file;
+  };
+}
+
+/**
+ * Whether a download a tab starts is the Assistant's, not the user's: the
+ * tab is in one of the Assistant's windows, out of the user's sight (the
+ * desktop says which, setOutOfSight), or the Assistant pressed or typed in
+ * it a moment ago and hasn't handed it to the user. Main saves those
+ * straight to ~/Downloads rather than asking where on the user's screen.
+ */
+export function isAssistantDownload(contents: Electron.WebContents): boolean {
+  if (outOfSight.has(contents.id)) return true;
+  const page = pages.get(contents.id);
+  if (!page || page.handoff) return false;
+  return page.inputting > 0 || Date.now() - page.actedAt < OWN_DOWNLOAD_MS;
+}
+
+/**
+ * Whether the desktop has said whose window a tab is in yet. A tab the
+ * Assistant opens straight onto a file (`din browser open` of a download)
+ * starts downloading before the desktop has; main waits for its word
+ * (whenTabReported) before choosing between asking and saving quietly.
+ */
+export function isTabReported(contents: Electron.WebContents): boolean {
+  return reported.has(contents.id);
+}
+
+/** Resolves once the desktop has said whose window a tab is in, or after `ms`. */
+export function whenTabReported(contents: Electron.WebContents, ms: number): Promise<void> {
+  if (reported.has(contents.id) || contents.isDestroyed()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      const waiting = reportWaiters.get(contents.id);
+      if (waiting) waiting.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    let waiting = reportWaiters.get(contents.id);
+    if (!waiting) reportWaiters.set(contents.id, (waiting = new Set()));
+    waiting.add(done);
   });
+}
+
+/** The desktop's word on which tabs are in the Assistant's windows, out of the user's sight, and which aren't. */
+function setOutOfSight(ids: unknown, hidden: unknown): void {
+  if (!Array.isArray(ids)) return;
+  for (const id of ids) {
+    if (typeof id !== 'number') continue;
+    const contents = webContents.fromId(id);
+    if (!contents || contents.isDestroyed() || profileOf(contents) === null) continue;
+    if (!reported.has(id)) {
+      reported.add(id);
+      contents.once('destroyed', () => {
+        reported.delete(id);
+        outOfSight.delete(id);
+        reportWaiters.delete(id);
+      });
+    }
+    if (hidden === true) outOfSight.add(id);
+    else outOfSight.delete(id);
+    const waiting = reportWaiters.get(id);
+    reportWaiters.delete(id);
+    for (const done of waiting ?? []) done();
+  }
 }
 
 function forget(page: Page): void {
@@ -1319,4 +1410,5 @@ export function registerAgentBrowserHandlers(options: {
   handle('handOff', (id, reason, wait) => handOff(id, reason, wait));
   handle('done', (id) => userEnded(id, 'done'));
   handle('stop', (id) => userEnded(id, 'stop'));
+  handle('setOutOfSight', (ids, hidden) => setOutOfSight(ids, hidden));
 }

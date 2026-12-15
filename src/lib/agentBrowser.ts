@@ -71,6 +71,12 @@ export interface AgentBrowserBridge {
   done(id: number): Promise<void>;
   /** The user's Stop, on a tab the Assistant is working in: it stays out for a while. */
   stop(id: number): Promise<void>;
+  /**
+   * Which tabs are in the Assistant's own windows, out of the user's sight
+   * (`hidden`), or no longer are: their downloads go straight to ~/Downloads
+   * without asking the user where.
+   */
+  setOutOfSight(ids: number[], hidden: boolean): Promise<void>;
   /** The tabs being worked in, stopped or left to the user, each time that changes. */
   onChanged(callback: (tabs: AgentTab[]) => void): () => void;
 }

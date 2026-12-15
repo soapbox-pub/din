@@ -22,6 +22,7 @@ import {
   subscribeSearchEngine,
   type SearchEngineId,
 } from '@/lib/searchEngine';
+import { setAskWhereToSave, useAskWhereToSave } from '@/lib/downloadSettings';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useBookmarksBarShown } from '@/hooks/useBrowserBookmarks';
@@ -151,6 +152,8 @@ export function PreferencesPage(props: PreferencesProps) {
           </div>
         </PreferencesSection>
 
+        <DownloadsSection />
+
         <AdblockSection />
 
         <PopupsSection />
@@ -174,6 +177,34 @@ export function PreferencesPage(props: PreferencesProps) {
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Where downloads go: Din's save picker for each, or straight to
+ * ~/Downloads. Main keeps the setting (src/lib/downloadSettings.ts); absent
+ * outside the Electron shell, where there are no downloads to place.
+ */
+function DownloadsSection() {
+  const ask = useAskWhereToSave();
+  if (ask === null) return null;
+
+  return (
+    <PreferencesSection title="Downloads" description="Where the files you download from a page go.">
+      <SettingRow
+        htmlFor="prefs-ask-where-to-save"
+        label="Ask where to save each download"
+        description="Off, every download goes straight to your Downloads folder."
+      >
+        <Switch
+          id="prefs-ask-where-to-save"
+          checked={ask}
+          onCheckedChange={(on) => {
+            setAskWhereToSave(on).catch(() => {});
+          }}
+        />
+      </SettingRow>
+    </PreferencesSection>
   );
 }
 
