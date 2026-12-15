@@ -48,6 +48,8 @@
  *                             -> { action: 'bookmarks-bar' | 'bookmarks', wcId }
  *   - Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel in a browser tab
  *                             -> { action: 'zoom-in' | 'zoom-out' | 'zoom-reset', wcId }
+ *   - Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0 in a page (an app's, a
+ *     browser tab's, a pop-up's) -> { action: 'app-zoom', step, wcId }
  *   - F11 in a browser tab    -> { action: 'fullscreen', wcId }
  *
  * Tab-scoped shortcuts carry the guest's WebContents id so only the browser
@@ -236,6 +238,16 @@ export type ShellShortcut =
         | 'zoom-out'
         | 'zoom-reset'
         | 'fullscreen';
+      wcId: number;
+    }
+  | {
+      /**
+       * Ctrl+Shift+= (1), Ctrl+Shift+- (-1) or Ctrl+Shift+0 (0, back to
+       * 100%) pressed in a page: zoom the window it's in
+       * (src/lib/appZoom.ts), or in the Web Browser the tab.
+       */
+      action: 'app-zoom';
+      step: 1 | -1 | 0;
       wcId: number;
     };
 

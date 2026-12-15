@@ -71,6 +71,9 @@ import {
 import { guestElements, isGuestElement, isGuestFullscreen } from '@/platform/guest';
 import { isTextEntry } from '@/shared/caret';
 import { prefersReducedMotion } from '@/shared/reducedMotion';
+import { useWindowZoom } from '@/lib/appZoom';
+import { OverlayZoom } from '@/components/ui/overlayZoom';
+import { ZoomHud } from '@/components/desktop/ZoomHud';
 
 /**
  * Dragging with the pointer within this many pixels of a monitor's top edge
@@ -473,6 +476,9 @@ export const Window = memo(function Window({
   const renderedZ = win.closing ? DEPARTING_Z + stackZ : stackZ;
   const { getApp } = useInstalledApps();
   const app = getApp(win.appId);
+  // The app's own zoom (Ctrl+Shift+= / Ctrl+Shift+-): the content's, and
+  // the menus and dialogs it opens on the desktop's layer.
+  const zoom = useWindowZoom(win.id, app);
   /** The Dock tile it minimizes into. */
   const dockId = windowTile(win, getApp);
   const xid = win.params?.xid;
@@ -2323,10 +2329,16 @@ export const Window = memo(function Window({
 
       <div
         className={cn(
-          'relative flex-1 overflow-hidden',
+          // Clipped, never scrolled: a zoomed window's content can be taller
+          // than it, and a focus or scrollIntoView inside would otherwise
+          // scroll the app's own title bar out of the window. Not a scroll
+          // container, so its height is the window's only with min-h-0.
+          'relative min-h-0 flex-1 overflow-clip',
           ownsHeader || frameless ? 'rounded-[inherit]' : 'rounded-b-[inherit]',
         )}
+        style={zoom === 1 ? undefined : { zoom }}
       >
+        <OverlayZoom.Provider value={zoom}>
         <WindowOwnHeaderContext.Provider value={setOwnHeader}>
         <WindowFocusContext.Provider value={isTop}>
           <WindowTitlebarContext.Provider value={setTitlebar}>
@@ -2354,8 +2366,10 @@ export const Window = memo(function Window({
           </WindowTitlebarContext.Provider>
         </WindowFocusContext.Provider>
         </WindowOwnHeaderContext.Provider>
+        </OverlayZoom.Provider>
       </div>
       </WindowFrameContext.Provider>
+      <ZoomHud windowId={win.id} />
 
       {/* A tiled window's edges move the splits of its layout, and the
           tiles beside it with them; a snapped one resizes only at the edges

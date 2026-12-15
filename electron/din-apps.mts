@@ -350,6 +350,16 @@ export function registerDinApps(opts: Options, preloadPath: string): void {
     previewGrants.add(contents.id);
   });
 
+  // An app whose manifest has `din.ownsZoomKeys`: Ctrl+Shift+=, Ctrl+Shift+-
+  // and Ctrl+Shift+0 are its own (Superscript, a terminal's font size), not
+  // the desktop's app zoom (forwardAppZoom in main.mts).
+  ipcMain.handle('dinos-apps:ownZoomKeys', (event, wcId) => {
+    opts.assertShellSender(event);
+    const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
+    if (!contents || !isAppGuest(contents) || contents.hostWebContents !== opts.shell()) throw new Error('Not an app');
+    zoomKeyOwners.add(contents.id);
+  });
+
   // A URL an app granted `preview` can frame a web page from: the HTML file
   // the desktop checked it may read, under a token whose files are only
   // those in the page's own folder, so its scripts, styles and pictures load
@@ -613,6 +623,13 @@ const pageUrls = new Map<string, { root: string; wcId: number }>();
 
 /** Windows the desktop granted `preview`, by webContents id. */
 const previewGrants = new Set<number>();
+/** Apps' pages that keep Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 for themselves (`din.ownsZoomKeys`). */
+const zoomKeyOwners = new Set<number>();
+
+/** Whether an app's page keeps the app zoom's keys for itself (its manifest's `din.ownsZoomKeys`). */
+export function ownsZoomKeys(contents: Electron.WebContents): boolean {
+  return zoomKeyOwners.has(contents.id);
+}
 
 /** http on this computer's loopback address, any port: a development server. */
 function isLoopbackHttp(url: string): boolean {
@@ -1091,6 +1108,7 @@ function revokeAll(wcId: number): void {
   cameraGrants.delete(wcId);
   microphoneGrants.delete(wcId);
   previewGrants.delete(wcId);
+  zoomKeyOwners.delete(wcId);
   for (const [token, page] of pageUrls) {
     if (page.wcId === wcId) pageUrls.delete(token);
   }

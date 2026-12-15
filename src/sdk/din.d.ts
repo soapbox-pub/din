@@ -1442,5 +1442,12 @@ export interface DinManifest {
      * no port, no wildcard, https only. Built-in apps only. Games.
      */
     fetch?: string[];
+    /**
+     * Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 are the app's own (the
+     * office apps' Superscript, Terminal's font size) instead of zooming
+     * its windows; it still zooms from its title bar's right-click menu,
+     * Settings → Display and `din apps zoom`.
+     */
+    ownsZoomKeys?: boolean;
   };
 }

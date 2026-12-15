@@ -104,6 +104,7 @@ import { appLaunchParams } from '@/lib/appLaunchPolicy';
 import type { AssistantSettings, DinManifest, FrameStyle, MenuItem, Menu, Permission, Rect, WindowChrome } from '@/sdk/din';
 import type { FromApp, HandleData, Hello, LaunchData, MediaReport, SpeechErrorCode, Method, Push, Requests, WindowState } from '@/sdk/protocol';
 import { windowRect, type WindowState as DesktopWindow } from '@/hooks/useWindows';
+import { OverlayZoom } from '@/components/ui/overlayZoom';
 
 /** How long an app may take to answer a close request before it's offered for force quitting. */
 const CLOSE_ANSWER_MS = 5000;
@@ -196,6 +197,9 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
   const installed = useContext(InstalledAppsContext);
   const areas = useWorkAreas();
   const { config } = useAppContext();
+  // The window's zoom (Ctrl+Shift+= / Ctrl+Shift+-), which the page is
+  // drawn at: a point in it is that many of the desktop's CSS pixels.
+  const zoom = useContext(OverlayZoom);
   const { user } = useCurrentUser();
   const { mutateAsync: uploadFile } = useUploadFile();
   const queryClient = useQueryClient();
@@ -285,9 +289,9 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
   const frameStyle = (accent: string | null): FrameStyle => ({ accent, dark: accent !== null && isDarkThemeColor(accent) });
 
   // Everything a request handler reads, current as of the last render.
-  const live = useRef({ win, actions, chrome, frame, user, config, picker, windowState, publishTitle, publishIcon, publishAccent, openUrl, updateConfig, isTop });
+  const live = useRef({ win, actions, chrome, frame, user, config, picker, windowState, publishTitle, publishIcon, publishAccent, openUrl, updateConfig, isTop, zoom });
   useLayoutEffect(() => {
-    live.current = { win, actions, chrome, frame, user, config, picker, windowState, publishTitle, publishIcon, publishAccent, openUrl, updateConfig, isTop };
+    live.current = { win, actions, chrome, frame, user, config, picker, windowState, publishTitle, publishIcon, publishAccent, openUrl, updateConfig, isTop, zoom };
   });
 
   const push = useCallback((message: Push) => session.current?.port.postMessage(message), []);
@@ -436,9 +440,11 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
   };
   const guestRect = () =>
     (guestsAvailable() ? surface.current?.element() : iframe.current)?.getBoundingClientRect() ?? container.current?.getBoundingClientRect();
+  /** A point in the page, in the desktop's viewport. */
   const toDesktop = (at: { x: number; y: number }) => {
     const r = guestRect();
-    return { clientX: (r?.left ?? 0) + at.x, clientY: (r?.top ?? 0) + at.y };
+    const z = live.current.zoom;
+    return { clientX: (r?.left ?? 0) + at.x * z, clientY: (r?.top ?? 0) + at.y * z };
   };
   const sectionOf = () => container.current?.closest<HTMLElement>('[data-window-id]') ?? null;
   /**
@@ -462,7 +468,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
       hoverTab(null, null);
       return null;
     }
-    const at = { x: x - r.left, y: y - r.top };
+    const at = { x: (x - r.left) / target.zoom(), y: (y - r.top) / target.zoom() };
     hoverTab(id === windowId ? null : id, at);
     return { windowId: id, at };
   };
@@ -587,7 +593,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         let at: ShareAnchor | null;
         if (anchor && [anchor.x, anchor.y, anchor.width, anchor.height].every(Number.isFinite)) {
           const p = toDesktop(anchor);
-          at = { x: p.clientX, y: p.clientY, width: Math.max(0, anchor.width), height: Math.max(0, anchor.height) };
+          at = { x: p.clientX, y: p.clientY, width: Math.max(0, anchor.width) * live.current.zoom, height: Math.max(0, anchor.height) * live.current.zoom };
           if (win) at = clampInto(at, win);
         } else {
           // Nothing to point at: the middle of the window.
@@ -664,9 +670,10 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         const s = section.getBoundingClientRect();
         const dx = (r?.left ?? s.left) - s.left;
         const dy = (r?.top ?? s.top) - s.top;
+        const z = live.current.zoom;
         const d = shape
           .filter((q) => [q.x, q.y, q.width, q.height].every(Number.isFinite))
-          .map((q) => `M${q.x + dx} ${q.y + dy}h${q.width}v${q.height}h${-q.width}Z`)
+          .map((q) => `M${q.x * z + dx} ${q.y * z + dy}h${q.width * z}v${q.height * z}h${-q.width * z}Z`)
           .join('');
         section.style.clipPath = `path('${d}')`;
       },
@@ -689,7 +696,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         const from = gestureFrom.current;
         if (!from) return;
         if (done) endMove();
-        else live.current.chrome.gestureMove({ clientX: from.clientX + delta.x, clientY: from.clientY + delta.y });
+        else live.current.chrome.gestureMove({ clientX: from.clientX + delta.x * live.current.zoom, clientY: from.clientY + delta.y * live.current.zoom });
       },
       'window.setBounds': (b) => {
         const w = live.current.win;
@@ -1262,11 +1269,17 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
         });
     };
 
+    // The app zoom's keys stay the app's (din.ownsZoomKeys), told main
+    // before anything else is awaited, so a key pressed early reaches it.
+    const apps = getAppsBridge();
+    if (apps && webContentsId !== null && manifest.din.ownsZoomKeys) {
+      void apps.ownZoomKeys(webContentsId).catch((e: unknown) => console.error('din: keeping zoom keys:', e));
+    }
+
     // Launch files first: with file-folders, their folders are what fs reaches.
     const launch = await launchOf(params, false);
 
     // The bridges it's granted get their own ports to main, before hello.
-    const apps = getAppsBridge();
     const fs = getFsBridge();
     let fsUrlBase: string | null = null;
     let fetchGranted = false;
@@ -1507,6 +1520,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
       appId,
       push,
       guestRect: () => guestRect(),
+      zoom: () => live.current.zoom,
     });
     return () => {
       appWindows.delete(windowId);

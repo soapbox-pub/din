@@ -173,7 +173,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Devices',
     name: 'Display',
     icon: Monitor,
-    search: ['Zoom', 'Scale everything on the desktop up or down.', 'AirPlay', 'monitor', 'screen', 'resolution', 'refresh rate', 'arrange', 'mirror', 'scaling', 'external display', 'projector', 'TV'],
+    search: ['Zoom', 'Scale everything on the desktop up or down.', 'App zoom', 'Zoom another app', 'Reset zoom', 'Zoom in', 'Zoom out', 'Ctrl+Shift+=', 'Ctrl+Shift+-', 'Ctrl+Shift+0', 'AirPlay', 'monitor', 'screen', 'resolution', 'refresh rate', 'arrange', 'mirror', 'scaling', 'external display', 'projector', 'TV'],
   },
   {
     id: 'brightness',

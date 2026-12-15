@@ -31,6 +31,7 @@ import { windowTile } from '@/lib/apps';
 import { APP_INFO_APP_ID, appInfoParams } from '@/lib/settingsWindows';
 import { getPeriodicSyncBridge, tagSummary } from '@/lib/periodicSync';
 import { resolvePath } from './parse';
+import { appZoom, isZoomableApp, MAX_ZOOM, MIN_ZOOM, setAppZoom, stepAppZoom } from '@/lib/appZoom';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { bare, call, command, need, pick } from './util';
 import { bookmarkCommands } from './bookmarks';
@@ -107,6 +108,30 @@ export const appsArea: Area = {
       const native = need(getNativeAppsBridge(), 'Installed apps');
       const apps = await call(native.fileHandlers(args.string('file')));
       return { data: apps.map((app) => ({ id: app.id, name: app.name })), text: apps.map((app) => `${app.id}\t${app.name}`).join('\n') || 'No installed app opens it' };
+    }),
+    command('apps', 'zoom', 'An app’s zoom, or zoom its windows in, out or back to 100% as Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 do (not the Web Browser’s, whose tabs zoom, or Linux apps’)', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+      { name: 'level', type: 'string', positional: true, optional: true, help: `in, out, reset, or a percent (${MIN_ZOOM * 100}–${MAX_ZOOM * 100})` },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps, args.string('app'), (entry) => [entry.id, entry.name], 'app');
+      if (!isZoomableApp(app)) {
+        throw new CommandError(
+          app.native
+            ? `${app.name} is a Linux app, which draws itself: zoom it in its own settings`
+            : `${app.name}’s tabs each have their own zoom, which Ctrl+= and Ctrl+- (with Shift too) change in the tab`,
+        );
+      }
+      const level = args.optString('level')?.trim().toLowerCase().replace(/%$/, '');
+      let zoom = appZoom(app.id);
+      if (level === 'in' || level === 'out') zoom = stepAppZoom(app.id, level === 'in' ? 1 : -1);
+      else if (level === 'reset') zoom = setAppZoom(app.id, 1);
+      else if (level !== undefined) {
+        const percent = Number(level);
+        if (!level || !Number.isFinite(percent)) throw new CommandError('The level is in, out, reset, or a percent', 'usage');
+        zoom = setAppZoom(app.id, percent / 100);
+      }
+      const percent = Math.round(zoom * 100);
+      return { data: { app: app.id, zoom: percent }, text: `${app.name} is at ${percent}%` };
     }),
     command('apps', 'install', 'Install a website as an app', [
       { name: 'url', type: 'string', positional: true, help: 'Its https URL' },

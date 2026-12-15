@@ -278,6 +278,8 @@ import { PowerModeSettings } from '@/components/desktop/apps/PowerModeSettings';
 import { PACKAGE_PREFIX, forgetPackage, forgetThumbnails } from '@/lib/cursorEffects';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
+import { OverlayZoom } from '@/components/ui/overlayZoom';
+import { AppZoomSettings } from '@/components/desktop/apps/AppZoomSettings';
 import {
   DEFAULT_UPDATE_BRANCH,
   DEFAULT_UPDATE_URL,
@@ -407,6 +409,9 @@ export function Settings({ params, windowId }: AppComponentProps) {
     () => paramSection(params) ?? 'wifi',
   );
   const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
+  // The window's zoom: the pointer moves in the desktop's pixels, the
+  // sidebar's width is in the zoomed window's.
+  const zoom = use(OverlayZoom);
   // Only a width dragged to is kept, so the default can change.
   useEffect(() => (sidebarWidth === DEFAULT_SIDEBAR_WIDTH ? localStorage.removeItem(SIDEBAR_WIDTH_KEY) : localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth))), [sidebarWidth]);
   // Search: once the query has two letters or digits, the pane shows every
@@ -534,7 +539,7 @@ export function Settings({ params, windowId }: AppComponentProps) {
     const startWidth = sidebarWidth;
     const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => setSidebarWidth(clampSidebarWidth(startWidth + ev.clientX - startX));
+    const move = (ev: PointerEvent) => setSidebarWidth(clampSidebarWidth(startWidth + (ev.clientX - startX) / zoom));
     const up = () => {
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
@@ -1121,6 +1126,7 @@ function DisplaySection() {
       <InterfaceZoom />
       {arrangement}
       <AirPlayDisplays />
+      <AppZoomSettings />
     </SectionShell>
   );
 }
@@ -1214,6 +1220,9 @@ function DisplayArrange({
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const drag = useRef<{ name: string; px: number; py: number; ox: number; oy: number } | null>(null);
+  // The window's zoom: the pointer moves in the desktop's pixels, `scale` is
+  // in the zoomed window's.
+  const zoom = use(OverlayZoom);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1249,8 +1258,8 @@ function DisplayArrange({
   const onPointerMove = (e: React.PointerEvent) => {
     const st = drag.current;
     if (!st || scale === 0) return;
-    const nx = Math.round(st.ox + (e.clientX - st.px) / scale);
-    const ny = Math.round(st.oy + (e.clientY - st.py) / scale);
+    const nx = Math.round(st.ox + (e.clientX - st.px) / zoom / scale);
+    const ny = Math.round(st.oy + (e.clientY - st.py) / zoom / scale);
     const moving = draft.find((d) => d.name === st.name);
     if (!moving) return;
     const others = on.filter((d) => d.name !== st.name);

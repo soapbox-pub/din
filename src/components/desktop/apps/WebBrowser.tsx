@@ -86,6 +86,8 @@ import {
 } from '@/lib/browser';
 import { getShellShortcuts } from '@/lib/shellShortcuts';
 import { consumeTabCommands, consumeBrowserHotkeys } from '@/lib/browserTabBus';
+import { stepZoom } from '@/lib/appZoom';
+import { announceZoom } from '@/lib/zoomHud';
 import { consumeInspectorDock } from '@/lib/inspectorBus';
 import { onFullscreenMonitor } from '@/lib/pageFullscreen';
 import { isWebviewAvailable } from '@/lib/isElectron';
@@ -264,9 +266,6 @@ const DEVTOOLS_DEFAULT_HEIGHT = 288;
 const DEVTOOLS_DEFAULT_WIDTH = 400;
 const DEVTOOLS_MIN_SIZE = 120;
 const PAGE_MIN_SIZE = 96;
-
-/** Page zoom steps for Ctrl+= / Ctrl+- (Chrome's). */
-const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 
 /** How many closed tabs Ctrl+Shift+T can bring back, per window. */
 const CLOSED_TABS_LIMIT = 25;
@@ -1956,17 +1955,21 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     if (tab) selectTab(tab.id);
   }, [selectTab]);
 
-  /** Step a tab's page zoom in (+1) or out (-1), or reset it (0). */
+  /**
+   * Step a tab's page zoom in (+1) or out (-1), or reset it (0), and show the
+   * level over the window for a moment.
+   */
   const zoomTab = useCallback(
     (id: string, direction: -1 | 0 | 1) => {
-      updateTab(id, (tab) => {
-        if (direction === 0) return { zoom: 1 };
-        const steps = direction > 0 ? ZOOM_STEPS : [...ZOOM_STEPS].reverse();
-        const next = steps.find((z) => (direction > 0 ? z > tab.zoom : z < tab.zoom));
-        return { zoom: next ?? tab.zoom };
-      });
+      const tab = tabsRef.current.find((t) => t.id === id);
+      if (!tab) return;
+      const zoom = direction === 0 ? 1 : stepZoom(tab.zoom, direction);
+      // A key held down steps again before the next render: from here.
+      tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, zoom } : t));
+      updateTab(id, { zoom });
+      announceZoom(windowId, zoom);
     },
-    [updateTab],
+    [updateTab, windowId],
   );
 
   /**
@@ -2231,6 +2234,10 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           break;
         case 'zoom-reset':
           zoomTab(tab.id, 0);
+          break;
+        case 'app-zoom':
+          // Ctrl+Shift+= / - / 0: the tab's zoom here, as Ctrl+= is.
+          zoomTab(tab.id, shortcut.step);
           break;
         case 'fullscreen':
           views.current.get(tab.id)?.toggleFullscreen();
