@@ -28,7 +28,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
-import { runCommand, watchCommand } from './system.mts';
+import { runCommand } from './system.mts';
+import { watchSettings } from './settings-watch.mts';
 
 /** XKB rules/model/layout/variant/options; empty fields take XKB's defaults. */
 export interface Keymap {
@@ -767,7 +768,7 @@ export function registerKeyboardHandlers(options: {
   // Follow GNOME's layout switches while Din runs.
   if (isGnome()) {
     let timer: NodeJS.Timeout | null = null;
-    watchCommand('keyboard-layout', 'gsettings', ['monitor', GNOME_SCHEMA], () => {
+    watchSettings(GNOME_SCHEMA, () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
