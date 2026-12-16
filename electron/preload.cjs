@@ -1202,7 +1202,7 @@ function offscreenDrawNow(canvas, texture) {
 }
 
 /** The input events a page may be sent (see offscreen:input in electron/offscreen-pages.mts). */
-const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText']);
+const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText', 'touchStart', 'touchMove', 'touchEnd', 'touchCancel']);
 
 expose('offscreenPages', {
   /**
@@ -1270,6 +1270,17 @@ expose('offscreenPages', {
     }
     if (input.repeat === true) event.repeat = true;
     if (Array.isArray(input.modifiers)) event.modifiers = input.modifiers.filter((m) => typeof m === 'string');
+    if (Array.isArray(input.points)) {
+      // Each finger's numbers, and no more than hands have.
+      event.points = input.points.slice(0, 10).map((/** @type {Record<string, unknown>} */ p) => {
+        /** @type {Record<string, number>} */
+        const point = {};
+        for (const key of ['id', 'x', 'y', 'radiusX', 'radiusY', 'force']) {
+          if (typeof p?.[key] === 'number' && Number.isFinite(p[key])) point[key] = p[key];
+        }
+        return point;
+      });
+    }
     ipcRenderer.send('offscreen:input', id, event);
   },
   /**

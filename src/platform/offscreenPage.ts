@@ -36,8 +36,21 @@ interface PageEvent {
  * One of the user's input events, in the element's CSS pixels and the
  * DOM's names (main sends it on over the DevTools protocol).
  */
+/** A finger on the page, in the element's CSS pixels. */
+export interface PageTouchPoint {
+  id: number;
+  x: number;
+  y: number;
+  radiusX?: number;
+  radiusY?: number;
+  force?: number;
+}
+
 export interface PageInput {
-  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'imeComposition' | 'insertText';
+  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'imeComposition' | 'insertText'
+    | 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel';
+  /** The fingers still down (touchStart, touchMove); none for touchEnd and touchCancel. */
+  points?: PageTouchPoint[];
   x?: number;
   y?: number;
   button?: 'left' | 'middle' | 'right';
@@ -135,7 +148,7 @@ const CSS_CURSORS = new Set([
 
 const BUTTONS = ['left', 'middle', 'right'] as const;
 
-function modifiersOf(e: MouseEvent | KeyboardEvent): string[] {
+function modifiersOf(e: MouseEvent | KeyboardEvent | TouchEvent): string[] {
   const mods: string[] = [];
   if (e.shiftKey) mods.push('shift');
   if (e.ctrlKey) mods.push('control');
@@ -470,7 +483,7 @@ export class DinPageElement extends HTMLElement {
   }
 
   /** A pointer event's place on the page, in the element's CSS pixels, through any transform on it. */
-  #at(e: MouseEvent): { x: number; y: number } {
+  #at(e: { clientX: number; clientY: number }): { x: number; y: number } {
     const rect = this.getBoundingClientRect();
     const scaleX = rect.width > 0 ? this.clientWidth / rect.width : 1;
     const scaleY = rect.height > 0 ? this.clientHeight / rect.height : 1;
@@ -494,6 +507,31 @@ export class DinPageElement extends HTMLElement {
       this.#send({ type: 'mouseUp', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
     });
     this.addEventListener('mousemove', (e) => this.#send({ type: 'mouseMove', ...this.#at(e), buttons: e.buttons, modifiers: modifiersOf(e) }));
+    // Fingers go to the page (main makes them its touches, scrolling, taps
+    // and long presses: electron/offscreen-pages.mts). Taken from the
+    // desktop: no scrolling of
+    // what's around the page, and no mouse events made up from a tap, which
+    // would click a second time.
+    this.style.touchAction = 'none';
+    const touch = (e: TouchEvent) => {
+      e.preventDefault();
+      if (e.type === 'touchstart' && !this.contains(document.activeElement)) this.focus({ preventScroll: true });
+      const points = [...e.touches].map((t): PageTouchPoint => ({
+        id: t.identifier,
+        ...this.#at(t),
+        radiusX: t.radiusX,
+        radiusY: t.radiusY,
+        force: t.force,
+      }));
+      // A finger lifted with others still down is a move of those left.
+      const type = e.type === 'touchcancel' ? 'touchCancel'
+        : points.length === 0 ? 'touchEnd'
+        : e.type === 'touchstart' ? 'touchStart' : 'touchMove';
+      this.#send({ type, points, modifiers: modifiersOf(e) });
+    };
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      this.addEventListener(type, touch as EventListener, { passive: false });
+    }
     this.addEventListener('mouseleave', () => this.#send({ type: 'mouseLeave' }));
     // The page's own right-click menu comes from its right press (main draws it).
     this.addEventListener('contextmenu', (e) => e.preventDefault());

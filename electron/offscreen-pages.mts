@@ -53,6 +53,8 @@ interface Page {
   size: { width: number; height: number; pixelRatio: number };
   /** A pop-up of the page's own is open (a <select>'s list, a picker). */
   popupOpen: boolean;
+  /** The finger being followed, in the page's CSS pixels, while one is down. */
+  touch: { id: number; start: { x: number; y: number }; last: { x: number; y: number }; at: number; moved: boolean } | null;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
   typingFrame: string | null;
 }
@@ -99,6 +101,11 @@ function tellVisibility(page: Page): void {
   page.contents.executeJavaScript(SET_VISIBILITY.replace('HIDDEN', String(!page.visible))).catch(() => {});
 }
 
+/** How far a finger can wander, in the page's CSS pixels, and still tap (Chromium's touch slop). */
+const TOUCH_SLOP = 15;
+/** A finger lifted sooner than this without moving is a tap. */
+const TAP_MS = 350;
+
 /** Frames handed to the shell and not yet taken: more and the page waits. */
 const MAX_IN_FLIGHT = 2;
 
@@ -122,7 +129,10 @@ const FORWARDED = [
  * in its CSS pixels, with the DOM's names for keys and buttons.
  */
 interface PageInput {
-  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'imeComposition' | 'insertText';
+  type: 'mouseDown' | 'mouseUp' | 'mouseMove' | 'mouseLeave' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'imeComposition' | 'insertText'
+    | 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel';
+  /** The fingers still down, in the element's CSS pixels (touchStart, touchMove). */
+  points?: { id?: number; x?: number; y?: number; radiusX?: number; radiusY?: number; force?: number }[];
   x?: number;
   y?: number;
   button?: 'left' | 'middle' | 'right';
@@ -142,7 +152,10 @@ interface PageInput {
   selectionEnd?: number;
 }
 
-const INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText']);
+const INPUT_TYPES = new Set([
+  'mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText',
+  'touchStart', 'touchMove', 'touchEnd', 'touchCancel',
+]);
 
 /** The DevTools protocol's modifier bits. */
 function modifierBits(modifiers: string[] | undefined): number {
@@ -232,7 +245,7 @@ export function registerOffscreenPages(opts: {
     );
     const contents = win.webContents;
     const id = contents.id;
-    const page: Page = { win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null };
+    const page: Page = { win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     holdDebugger(contents, INPUT_HOLDER);
     pages.set(id, page);
@@ -438,6 +451,57 @@ export function registerOffscreenPages(opts: {
     }
     if (raw.type === 'insertText') {
       if (typeof raw.text === 'string') command('Input.insertText', { text: raw.text });
+      return;
+    }
+
+    // A finger, as a touchscreen's. The protocol's touches reach the page
+    // but never become scrolling or taps in a page drawn offscreen (nothing
+    // there turns them into gestures; checked on Electron 45), so the first
+    // finger goes in as DevTools' touch emulator's pointer, which does: the
+    // page gets its touches, and scrolls and flings. Its taps came to
+    // nothing, so a touch that hardly moved is a click when it's lifted soon
+    // (one held still is the page's menu, the emulator's own). A second finger
+    // waits for the first (no pinching yet). The emulator never answers the
+    // pointer events it takes, so nothing waits on them.
+    if (raw.type === 'touchStart' || raw.type === 'touchMove' || raw.type === 'touchEnd' || raw.type === 'touchCancel') {
+      const fingers = (raw.points ?? []).slice(0, 10);
+      const state = page.touch;
+      const send = (method: string, params: Record<string, unknown>) => {
+        if (!dbg.isAttached() && !holdDebugger(contents, INPUT_HOLDER)) return;
+        dbg.sendCommand(method, params).catch(() => {});
+      };
+      const emulate = (enabled: boolean) => send('Emulation.setEmitTouchEventsForMouse', { enabled, configuration: 'mobile' });
+      const at = (p: { x?: number; y?: number }) => ({ x: finite(p.x, -1e5, 1e5, 0) * toCss, y: finite(p.y, -1e5, 1e5, 0) * toCss });
+      const pointer = (type: string, point: { x: number; y: number }, button: string, buttons: number) =>
+        send('Input.dispatchMouseEvent', { type, ...point, button, buttons, clickCount: 1, modifiers, pointerType: 'mouse' });
+      if (!state && raw.type === 'touchStart' && fingers.length > 0) {
+        const first = fingers[0];
+        const point = at(first);
+        page.touch = { id: finite(first.id, 0, 1e9, 0), start: point, last: point, at: Date.now(), moved: false };
+        emulate(true);
+        pointer('mousePressed', point, 'left', 1);
+        return;
+      }
+      if (!state) return;
+      const finger = fingers.find((p) => finite(p.id, 0, 1e9, -1) === state.id);
+      if (raw.type === 'touchMove' || raw.type === 'touchStart') {
+        if (!finger) return;
+        const point = at(finger);
+        state.last = point;
+        // A finger's own wobble is no drag: Chromium's touch slop.
+        if (Math.hypot(point.x - state.start.x, point.y - state.start.y) > TOUCH_SLOP) state.moved = true;
+        pointer('mouseMoved', point, 'left', 1);
+        return;
+      }
+      // Lifted (the first finger, or every one), or cancelled.
+      if (finger && raw.type !== 'touchCancel') return;
+      page.touch = null;
+      pointer('mouseReleased', state.last, 'left', 0);
+      emulate(false);
+      if (raw.type === 'touchCancel' || state.moved || Date.now() - state.at >= TAP_MS) return;
+      pointer('mouseMoved', state.start, 'none', 0);
+      pointer('mousePressed', state.start, 'left', 1);
+      pointer('mouseReleased', state.start, 'left', 0);
       return;
     }
 
