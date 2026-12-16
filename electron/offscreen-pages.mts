@@ -521,13 +521,54 @@ interface PagePinch {
 /**
  * Run in a frame: where its selection begins and ends (each the bottom of
  * its line, and the line's height), in the frame's CSS pixels, or null
- * where there's none to show handles for (none, collapsed, or in a field,
- * whose own selection has no place to give).
+ * where there's none to show handles for. A field's selection has no
+ * ranges to measure: a one-line field's ends are its text up to each,
+ * measured in its font; a textarea's, a copy laid out as it is, in a
+ * closed shadow root, measured and taken away at once.
  */
 const SELECTION_BOUNDS = `(() => {
-  const s = getSelection();
   const active = document.activeElement;
-  if (!s || s.rangeCount === 0 || s.isCollapsed || active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return null;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    const field = active;
+    const from = field.selectionStart;
+    const to = field.selectionEnd;
+    if (from === null || to === null || from === to) return null;
+    const style = getComputedStyle(field);
+    const box = field.getBoundingClientRect();
+    const px = (v) => parseFloat(v) || 0;
+    const line = px(style.lineHeight) || px(style.fontSize) * 1.2;
+    const left = box.left + px(style.borderLeftWidth) + px(style.paddingLeft) - field.scrollLeft;
+    if (field instanceof HTMLInputElement) {
+      const context = document.createElement('canvas').getContext('2d');
+      context.font = style.font;
+      const at = (i) => left + context.measureText(field.value.slice(0, i)).width;
+      const bottom = box.top + box.height / 2 + line / 2;
+      return { start: { x: at(from), y: bottom, height: line }, end: { x: at(to), y: bottom, height: line } };
+    }
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'closed' });
+    const copy = document.createElement('div');
+    for (const name of ['boxSizing', 'width', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'tabSize', 'textIndent', 'textTransform', 'wordSpacing']) copy.style[name] = style[name];
+    Object.assign(copy.style, { position: 'absolute', top: '0', left: '-99999px', visibility: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', borderStyle: 'solid' });
+    const marks = [from, to].map((i) => {
+      const mark = document.createElement('span');
+      mark.textContent = '\u200b';
+      return [i, mark];
+    });
+    copy.append(field.value.slice(0, from), marks[0][1], field.value.slice(from, to), marks[1][1], field.value.slice(to));
+    root.append(copy);
+    document.documentElement.append(host);
+    const place = (mark) => ({
+      x: box.left + mark.offsetLeft - field.scrollLeft,
+      y: box.top + mark.offsetTop - field.scrollTop + line,
+      height: line,
+    });
+    const result = { start: place(marks[0][1]), end: place(marks[1][1]) };
+    host.remove();
+    return result;
+  }
+  const s = getSelection();
+  if (!s || s.rangeCount === 0 || s.isCollapsed) return null;
   const rects = [...s.getRangeAt(0).getClientRects()].filter((r) => r.width > 0 || r.height > 0);
   if (rects.length === 0) return null;
   const a = rects[0];
@@ -542,7 +583,18 @@ const SELECTION_BOUNDS = `(() => {
 const MOVE_SELECTION_END = `(() => {
   const s = getSelection();
   const p = document.caretPositionFromPoint(X, Y);
-  if (!s || s.rangeCount === 0 || !p) return;
+  if (!p) return;
+  // In a field: the position's its offset in the field's text.
+  const field = p.offsetNode;
+  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+    const from = field.selectionStart;
+    const to = field.selectionEnd;
+    if (from === null || to === null) return;
+    if (WHICH === 'start' && p.offset < to) field.setSelectionRange(p.offset, to);
+    if (WHICH === 'end' && p.offset > from) field.setSelectionRange(from, p.offset);
+    return;
+  }
+  if (!s || s.rangeCount === 0) return;
   const r = s.getRangeAt(0);
   const at = document.createRange();
   at.setStart(p.offsetNode, p.offset);
@@ -1836,7 +1888,7 @@ export function registerOffscreenPages(opts: {
     const toCss = shellZoom(opts.shell()) / (page.contents.getZoomFactor() || 1);
     const x = finite(rawX, -1e5, 1e5, 0) * toCss - selection.frame.dx;
     const y = finite(rawY, -1e5, 1e5, 0) * toCss - selection.frame.dy;
-    const code = MOVE_SELECTION_END.replace('WHICH', JSON.stringify(which)).replace('X', String(x)).replace('Y', String(y));
+    const code = MOVE_SELECTION_END.replaceAll('WHICH', JSON.stringify(which)).replace('X', String(x)).replace('Y', String(y));
     pointerInput(page, () => toFrame(page, selection.frame.session, 'Runtime.evaluate', { expression: code }));
     followTouchSelection(page, selection.frame);
   });
