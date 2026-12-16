@@ -1298,6 +1298,22 @@ expose('offscreenPages', {
     ipcRenderer.send('offscreen:input', id, event);
   },
   /**
+   * A drag the page started (its drag-started event), carried on: over a
+   * page or an app (target, the point in its element's CSS pixels), or over
+   * the desktop's own surfaces (null); dropped there, or called off.
+   * @param {number} id
+   * @param {'over' | 'drop' | 'cancel'} type
+   * @param {{ kind: 'page' | 'guest', id: number, x: number, y: number } | null} target
+   * @param {string[]} modifiers
+   */
+  drag: (id, type, target, modifiers) => {
+    if (type !== 'over' && type !== 'drop' && type !== 'cancel') return;
+    const to = target && (target.kind === 'page' || target.kind === 'guest') && [target.id, target.x, target.y].every(Number.isFinite)
+      ? { kind: target.kind, id: Number(target.id), x: Number(target.x), y: Number(target.y) }
+      : null;
+    ipcRenderer.send('offscreen:drag', id, type, to, Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : []);
+  },
+  /**
    * A page's navigation and page controls, as a <webview>'s methods.
    * @param {number} id
    * @param {string} method

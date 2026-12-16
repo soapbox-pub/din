@@ -22,10 +22,12 @@
 
 import { BrowserWindow, ipcMain, session, sharedTexture } from 'electron';
 import { makingOffscreenGuest } from './guest-kind.mts';
-import { holdDebugger } from './guest-debugger.mts';
+import { holdDebugger, releaseDebugger } from './guest-debugger.mts';
 
 /** Our hold on a page's DevTools connection (guest-debugger.mts), for the user's input. */
 const INPUT_HOLDER = 'offscreen-input';
+/** Our hold on an app's DevTools connection while a page's drag is played into it. */
+const DRAG_HOLDER = 'offscreen-drag';
 
 /** What the desktop asks for, as a <webview>'s attributes would. */
 interface PageRequest {
@@ -65,6 +67,26 @@ interface Page {
   } | null;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
   typingFrame: string | null;
+  /** The user's mouse button is down in the page (a drag that starts now is theirs). */
+  mouseHeld: boolean;
+  /** A drag out of the page, under way: see offscreen:drag. */
+  drag: PageDrag | null;
+}
+
+/**
+ * A drag the page started, which the desktop carries: Chromium hands it
+ * over (Input.dragIntercepted) rather than running it itself, and it's
+ * played into whatever the pointer is over, this page, another, or an app.
+ */
+interface PageDrag {
+  /** What's dragged, as the protocol has it (Input.DragData): played as it is into every target. */
+  data: { items: unknown[]; dragOperationsMask: number };
+  /** The pages and apps it's over or has been, by WebContents id: it leaves each as it goes. */
+  entered: Map<number, Electron.WebContents>;
+  /** Apps whose DevTools connection it holds, to let go once it's over. */
+  held: Set<Electron.WebContents>;
+  /** Commands go out in order, each after the last has been answered. */
+  queue: Promise<unknown>;
 }
 
 const pages = new Map<number, Page>();
@@ -216,6 +238,8 @@ export function registerOffscreenPages(opts: {
    * hand its src on to web-contents-created; false refuses the page.
    */
   harden: (webPreferences: Electron.WebPreferences, params: GuestAttachParams) => boolean;
+  /** An app's (a <webview>'s) WebContents in the shell, by id, or null: somewhere a page's drag can go. */
+  guest: (id: number) => Electron.WebContents | null;
 }): void {
   const send = (id: number, type: string, detail: Record<string, unknown> = {}) => {
     const page = pages.get(id);
@@ -266,9 +290,32 @@ export function registerOffscreenPages(opts: {
     );
     const contents = win.webContents;
     const id = contents.id;
-    const page: Page = { win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null };
+    const page: Page = {
+      win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null,
+    };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     holdDebugger(contents, INPUT_HOLDER);
+    // A drag the page starts while the user's button is down is handed to
+    // the desktop, which carries it (offscreen:drag); one started any other
+    // way has no one to carry it, and is called off.
+    contents.debugger.on('message', (_event, method, params: { data?: PageDrag['data'] }) => {
+      if (method !== 'Input.dragIntercepted' || !params?.data) return;
+      const data = {
+        items: Array.isArray(params.data.items) ? params.data.items : [],
+        dragOperationsMask: Number(params.data.dragOperationsMask) || 0,
+      };
+      if (!page.mouseHeld || page.drag) {
+        contents.debugger.sendCommand('Input.dispatchDragEvent', { type: 'dragCancel', x: 0, y: 0, data }).catch(() => {});
+        return;
+      }
+      page.drag = { data, entered: new Map(), held: new Set(), queue: Promise.resolve() };
+      const items = data.items.flatMap((raw) => {
+        const item = raw as { mimeType?: unknown; data?: unknown; title?: unknown };
+        if (typeof item?.mimeType !== 'string' || typeof item.data !== 'string') return [];
+        return [{ type: item.mimeType, data: item.data, ...(typeof item.title === 'string' ? { title: item.title } : {}) }];
+      });
+      send(id, 'drag-started', { items, operations: data.dragOperationsMask });
+    });
     pages.set(id, page);
     contents.setFrameRate(60);
 
@@ -510,6 +557,8 @@ export function registerOffscreenPages(opts: {
         const first = fingers[0];
         const point = at(first);
         page.touch = { id: finite(first.id, 0, 1e9, 0), start: point, last: point, at: Date.now(), moved: false, pinch: null };
+        // A finger's drags stay in the page, DevTools' own.
+        send('Input.setInterceptDrags', { enabled: false });
         emulate(true);
         pointer('mousePressed', point, 'left', 1);
         return;
@@ -642,6 +691,15 @@ export function registerOffscreenPages(opts: {
     const type = raw.type === 'mouseDown' ? 'mousePressed' : raw.type === 'mouseUp' ? 'mouseReleased' : 'mouseMoved';
     // Gone from the page: the pointer is nowhere over it, so nothing stays hovered.
     const away = raw.type === 'mouseLeave';
+    // While the user's button is down, a drag the page starts is handed to
+    // the desktop to carry, anywhere on the screen (offscreen:drag); other
+    // drags (the Assistant's, a finger's) stay DevTools' own, in the page.
+    if (raw.type === 'mouseDown' && !page.mouseHeld) {
+      page.mouseHeld = true;
+      command('Input.setInterceptDrags', { enabled: true });
+    }
+    // The mouse is the drag's while there is one: offscreen:drag ends it.
+    if (page.drag) return;
     command('Input.dispatchMouseEvent', {
       type,
       x: away ? -1 : x * toCss,
@@ -653,6 +711,87 @@ export function registerOffscreenPages(opts: {
       clickCount: typeof raw.clickCount === 'number' ? raw.clickCount : type === 'mouseMoved' ? 0 : 1,
       modifiers,
       pointerType: 'mouse',
+    });
+    if (raw.type === 'mouseUp' && !raw.buttons) {
+      page.mouseHeld = false;
+      command('Input.setInterceptDrags', { enabled: false });
+    }
+  });
+
+  // A page's drag, carried by the desktop (offscreenPage.ts): over a page
+  // (this one or another) or an app, it's played into it, entering it,
+  // moving over it, and dropped there; over the desktop's own surfaces it's
+  // the desktop's to play, and this leaves any page it was over. Dropped
+  // anywhere but the page it came from, or called off, that page hears it
+  // ended (dragCancel: its dragend), and its button is let go. What's played
+  // is the page's own data, never anything the desktop says.
+  ipcMain.on('offscreen:drag', (event, id, rawType: unknown, rawTarget: unknown, rawModifiers: unknown) => {
+    const page = pageFor(event, id);
+    const drag = page?.drag;
+    if (!page || !drag) return;
+    const type = rawType === 'over' || rawType === 'drop' || rawType === 'cancel' ? rawType : null;
+    if (!type) return;
+    const modifiers = modifierBits(Array.isArray(rawModifiers) ? rawModifiers.filter((m): m is string => typeof m === 'string') : []);
+    const play = (contents: Electron.WebContents, kind: string, x: number, y: number) => {
+      drag.queue = drag.queue
+        .then(() => {
+          if (contents.isDestroyed() || !contents.debugger.isAttached()) return;
+          return contents.debugger.sendCommand('Input.dispatchDragEvent', { type: kind, x, y, data: drag.data, modifiers });
+        })
+        .catch(() => {
+          // It navigated or went away mid-drag.
+        });
+    };
+
+    // Where it is: a page's or an app's WebContents, and the point in its CSS pixels.
+    let target: { contents: Electron.WebContents; x: number; y: number } | null = null;
+    const t = rawTarget as { kind?: unknown; id?: unknown; x?: unknown; y?: unknown } | null;
+    if (t && typeof t === 'object' && typeof t.id === 'number') {
+      const contents = t.kind === 'page' ? (pages.get(t.id)?.contents ?? null) : t.kind === 'guest' ? opts.guest(t.id) : null;
+      if (contents && !contents.isDestroyed()) {
+        const toCss = shellZoom(opts.shell()) / (contents.getZoomFactor() || 1);
+        target = { contents, x: finite(t.x, -1e5, 1e5, 0) * toCss, y: finite(t.y, -1e5, 1e5, 0) * toCss };
+      }
+    }
+    if (target && type !== 'cancel' && !drag.entered.has(target.contents.id)) {
+      const contents = target.contents;
+      // An app's connection is held for the drag; a page's is already ours.
+      if (pages.has(contents.id) || holdDebugger(contents, DRAG_HOLDER)) {
+        if (!pages.has(contents.id)) drag.held.add(contents);
+        drag.entered.set(contents.id, contents);
+        play(contents, 'dragEnter', target.x, target.y);
+      } else {
+        target = null;
+      }
+    }
+    // Left behind: moved over nothing of the page's (as mouseLeave's -1,
+    // -1), whatever was under the drag there hears it go (dragleave).
+    for (const [enteredId, contents] of drag.entered) {
+      if (type !== 'cancel' && enteredId === target?.contents.id) continue;
+      play(contents, 'dragOver', -1, -1);
+      drag.entered.delete(enteredId);
+    }
+    if (type === 'over') {
+      if (target) play(target.contents, 'dragOver', target.x, target.y);
+      return;
+    }
+    // Dropped, or called off: over.
+    const source = page.contents;
+    if (type === 'drop' && target) play(target.contents, 'drop', target.x, target.y);
+    // Dropped on its own page, the page heard how it ended from the drop.
+    if (type !== 'drop' || target?.contents !== source) play(source, 'dragCancel', 0, 0);
+    page.drag = null;
+    drag.queue = drag.queue.then(() => {
+      for (const contents of drag.held) if (!contents.isDestroyed()) releaseDebugger(contents, DRAG_HOLDER);
+      // The button that started it is let go, out of the page's way.
+      page.mouseHeld = false;
+      if (source.isDestroyed() || !source.debugger.isAttached()) return;
+      return Promise.all([
+        source.debugger.sendCommand('Input.dispatchMouseEvent', {
+          type: 'mouseReleased', x: -1, y: -1, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse',
+        }),
+        source.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }),
+      ]).catch(() => {});
     });
   });
 

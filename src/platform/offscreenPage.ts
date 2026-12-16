@@ -17,6 +17,7 @@
  * does taking it out while it's held (hold()), for another surface (a tab
  * in another window) to put it back in.
  */
+import { setDragPoint, setTabDragLabel } from '@/lib/dinDrag';
 
 /** The navigation state main sends with every event. */
 interface PageState {
@@ -88,6 +89,25 @@ interface TypingState {
   caret: { x: number; y: number; height: number } | null;
 }
 
+/** Where a page's drag is, when it's over a page or an app: the point in its element's CSS pixels. */
+export interface DragTarget {
+  kind: 'page' | 'guest';
+  /** The page's or the app's WebContents id. */
+  id: number;
+  x: number;
+  y: number;
+}
+
+/** A drag a page started, which this element carries (see #dragTo). */
+interface PageDrag {
+  /** The page's data, for the desktop's own surfaces' drag events. */
+  data: DataTransfer;
+  /** The desktop's element it's over, which has had dragenter. */
+  over: Element | null;
+  /** Called off (Escape) while the button is still down: the mouse does nothing till it's let go. */
+  ended: boolean;
+}
+
 export interface OffscreenPagesBridge {
   create(request: {
     partition: string;
@@ -103,6 +123,8 @@ export interface OffscreenPagesBridge {
   resize(id: number, width: number, height: number, pixelRatio: number): void;
   setVisible(id: number, visible: boolean): void;
   input(id: number, input: PageInput): void;
+  /** Carry on a drag the page started: over a page or an app (target), or the desktop's own surfaces (null). */
+  drag(id: number, type: 'over' | 'drop' | 'cancel', target: DragTarget | null, modifiers: string[]): void;
   call(id: number, method: string, args: unknown[]): Promise<unknown>;
   onEvent(callback: (event: PageEvent) => void): () => void;
 }
@@ -206,6 +228,38 @@ function typedText(e: KeyboardEvent): string | null {
   return [...e.key].length === 1 ? e.key : null;
 }
 
+/** A pointer event's place in an element, in its CSS pixels, through any transform on it. */
+function pointIn(el: HTMLElement, e: { clientX: number; clientY: number }): { x: number; y: number } {
+  const rect = el.getBoundingClientRect();
+  const scaleX = rect.width > 0 ? el.clientWidth / rect.width : 1;
+  const scaleY = rect.height > 0 ? el.clientHeight / rect.height : 1;
+  return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
+}
+
+/** What a page's drag carries (its drag-started event): each type's data, and a link's title. */
+interface DragItem {
+  type: string;
+  data: string;
+  title?: string;
+}
+
+function dragItems(raw: unknown): DragItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item: Partial<Record<keyof DragItem, unknown>>) =>
+    typeof item?.type === 'string' && typeof item.data === 'string'
+      ? [{ type: item.type, data: item.data, ...(typeof item.title === 'string' ? { title: item.title } : {}) }]
+      : []);
+}
+
+/** What the label following a page's drag says: a link's title or address, or the text. */
+function dragLabel(items: DragItem[]): string {
+  const link = items.find((i) => i.type === 'text/uri-list');
+  const url = link?.data.split(/\r?\n/).find((line) => line && !line.startsWith('#'))?.trim();
+  const text = (link?.title || url || items.find((i) => i.type === 'text/plain')?.data || '').trim().replace(/\s+/g, ' ');
+  if (!text) return 'Dragged item';
+  return text.length > 60 ? text.slice(0, 59) + '…' : text;
+}
+
 export class DinPageElement extends HTMLElement {
   #id: number | null = null;
   #creating = false;
@@ -230,6 +284,10 @@ export class DinPageElement extends HTMLElement {
   #typing: TypingState = { editable: false, password: false, caret: null };
   /** The size the page is laid out at while full screen on one of several monitors, or null for the element's own. */
   #fit: { width: number; height: number } | null = null;
+  /** The mouse buttons down, as of the last mouse event here. */
+  #buttons = 0;
+  /** A drag out of the page, under way. */
+  #drag: PageDrag | null = null;
 
   connectedCallback(): void {
     if (!this.#canvas) this.#build();
@@ -404,6 +462,10 @@ export class DinPageElement extends HTMLElement {
       return;
     }
     if (event.type === 'did-attach') return;
+    if (event.type === 'drag-started') {
+      this.#dragStarted(event.detail);
+      return;
+    }
     if (event.type === 'editable') {
       const d = event.detail as Partial<TypingState>;
       this.#typing = { editable: d.editable === true, password: d.password === true, caret: d.caret ?? null };
@@ -523,10 +585,7 @@ export class DinPageElement extends HTMLElement {
 
   /** A pointer event's place on the page, in the element's CSS pixels, through any transform on it. */
   #at(e: { clientX: number; clientY: number }): { x: number; y: number } {
-    const rect = this.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? this.clientWidth / rect.width : 1;
-    const scaleY = rect.height > 0 ? this.clientHeight / rect.height : 1;
-    return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
+    return pointIn(this, e);
   }
 
   #listenToInput(): void {
@@ -536,16 +595,36 @@ export class DinPageElement extends HTMLElement {
       if (e.pointerType === 'mouse' || e.pointerType === 'pen') this.setPointerCapture(e.pointerId);
     });
     this.addEventListener('mousedown', (e) => {
+      this.#buttons = e.buttons;
       // A press gives the page the keyboard, as it would a field: the
       // desktop's focus, which is the only focus there is.
       if (!this.contains(document.activeElement)) this.focus({ preventScroll: true });
-      this.#send({ type: 'mouseDown', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
       e.preventDefault();
+      if (this.#drag) return;
+      this.#send({ type: 'mouseDown', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
     });
     this.addEventListener('mouseup', (e) => {
+      this.#buttons = e.buttons;
+      // A drag out of the page ends where the button is let go (main lets
+      // the page's button go).
+      if (this.#drag) {
+        if (!(e.buttons & 1)) this.#endDrag(this.#drag.ended ? null : e);
+        return;
+      }
       this.#send({ type: 'mouseUp', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
     });
-    this.addEventListener('mousemove', (e) => this.#send({ type: 'mouseMove', ...this.#at(e), buttons: e.buttons, modifiers: modifiersOf(e) }));
+    this.addEventListener('mousemove', (e) => {
+      this.#buttons = e.buttons;
+      if (this.#drag) {
+        if (!this.#drag.ended) this.#dragTo(e, 'over');
+        return;
+      }
+      this.#send({ type: 'mouseMove', ...this.#at(e), buttons: e.buttons, modifiers: modifiersOf(e) });
+    });
+    // The pointer taken away mid-drag (the window went, another grab): the drag's off.
+    this.addEventListener('lostpointercapture', () => {
+      if (this.#drag) this.#endDrag(null);
+    });
     // Fingers go to the page (main makes them its touches, scrolling, taps
     // and long presses: electron/offscreen-pages.mts). Taken from the
     // desktop: no scrolling of
@@ -605,6 +684,12 @@ export class DinPageElement extends HTMLElement {
       // The page's, not the desktop's: Tab moves focus in the page, keys
       // don't scroll the window it's in.
       e.preventDefault();
+      // Escape calls a drag off, as it does anywhere; keys don't reach the
+      // page mid-drag, as they don't in Chromium.
+      if (this.#drag) {
+        if (type === 'keyDown' && e.key === 'Escape') this.#callOffDrag(e);
+        return;
+      }
       const text = type === 'keyDown' ? typedText(e) : null;
       this.#send({
         type,
@@ -630,6 +715,135 @@ export class DinPageElement extends HTMLElement {
       if (this.contains(e.relatedTarget as Node | null)) return;
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'blur', []).catch(() => {});
     });
+  }
+
+  // --- A drag out of the page. ---
+  //
+  // Chromium hands a drag the page starts to main (Input.setInterceptDrags)
+  // rather than running it itself, as it would only inside the page; main
+  // tells this element, which has the pointer (it was pressed here) and so
+  // follows it anywhere on the screen. Over a page (this one, another tab)
+  // or an app, main plays the drag into it; over the desktop's own surfaces
+  // (the bookmarks bar), this plays it, as drag events carrying the page's
+  // data. A label follows the pointer, as for a drag out of an app.
+
+  #dragStarted(detail: Record<string, unknown>): void {
+    const bridge = window.dinos?.offscreenPages;
+    if (!bridge || this.#id === null) return;
+    // Let go already (or a second one): off.
+    if (!(this.#buttons & 1) || this.#drag) {
+      if (!this.#drag) bridge.drag(this.#id, 'cancel', null, []);
+      return;
+    }
+    const items = dragItems(detail.items);
+    const data = new DataTransfer();
+    for (const item of items) {
+      try {
+        data.setData(item.type, item.data);
+      } catch {
+        // A type a DataTransfer won't hold.
+      }
+    }
+    const operations = Number(detail.operations) || 0;
+    const copy = (operations & 1) !== 0;
+    const link = (operations & 2) !== 0;
+    const move = (operations & 16) !== 0;
+    data.effectAllowed = copy && link && move ? 'all'
+      : copy && move ? 'copyMove' : copy && link ? 'copyLink' : link && move ? 'linkMove'
+      : copy ? 'copy' : link ? 'link' : move ? 'move' : 'none';
+    this.#drag = { data, over: null, ended: false };
+    setTabDragLabel(dragLabel(items));
+  }
+
+  /** The drag's at the pointer: carried on there, or dropped. */
+  #dragTo(e: MouseEvent, type: 'over' | 'drop'): void {
+    const bridge = window.dinos?.offscreenPages;
+    if (!bridge || this.#id === null || !this.#drag) return;
+    // What's under the pointer, not what has it (this element does).
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    let target: DragTarget | null = null;
+    if (hit instanceof DinPageElement && hit.#id !== null) {
+      target = { kind: 'page', id: hit.#id, ...hit.#at(e) };
+    } else if (hit?.tagName === 'WEBVIEW' && hit instanceof HTMLElement) {
+      try {
+        const id = (hit as HTMLElement & { getWebContentsId(): number }).getWebContentsId();
+        target = { kind: 'guest', id, ...pointIn(hit, e) };
+      } catch {
+        // Not attached yet: nothing there to take it.
+      }
+    }
+    this.#dragOverDesktop(target ? null : hit, type, e);
+    bridge.drag(this.#id, type, target, modifiersOf(e));
+    setDragPoint(type === 'over' ? { x: e.clientX, y: e.clientY } : null);
+  }
+
+  /**
+   * Play the drag over the desktop's element under the pointer (null: none
+   * of the desktop's, so it leaves any it was over), as Chromium would: it
+   * enters and leaves elements, and is dropped where a dragover said it
+   * would be taken.
+   */
+  #dragOverDesktop(el: Element | null, type: 'over' | 'drop' | 'cancel', e: MouseEvent | KeyboardEvent): void {
+    const drag = this.#drag;
+    if (!drag) return;
+    const mouse = e instanceof MouseEvent ? e : null;
+    const fire = (target: Element, kind: string, related: Element | null = null): boolean => {
+      const event = new DragEvent(kind, {
+        bubbles: true,
+        cancelable: kind !== 'dragleave',
+        composed: true,
+        dataTransfer: drag.data,
+        relatedTarget: related,
+        clientX: mouse?.clientX ?? 0,
+        clientY: mouse?.clientY ?? 0,
+        screenX: mouse?.screenX ?? 0,
+        screenY: mouse?.screenY ?? 0,
+        ctrlKey: e.ctrlKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    if (drag.over !== el) {
+      const was = drag.over;
+      drag.over = el;
+      if (was) fire(was, 'dragleave', el);
+      if (el) fire(el, 'dragenter', was);
+    }
+    if (!el) return;
+    if (type === 'over') {
+      fire(el, 'dragover');
+      return;
+    }
+    if (type === 'drop' && fire(el, 'dragover')) fire(el, 'drop');
+    else fire(el, 'dragleave');
+    drag.over = null;
+  }
+
+  /** Call the drag off where it is; the mouse does nothing more till its button's let go. */
+  #callOffDrag(e: MouseEvent | KeyboardEvent): void {
+    const drag = this.#drag;
+    if (!drag || drag.ended) return;
+    this.#dragOverDesktop(null, 'cancel', e);
+    if (this.#id !== null) window.dinos?.offscreenPages?.drag(this.#id, 'cancel', null, []);
+    drag.ended = true;
+    setTabDragLabel(null);
+    setDragPoint(null);
+  }
+
+  /** The button's let go (e, where it's dropped), or the drag's off (null). */
+  #endDrag(e: MouseEvent | null): void {
+    const drag = this.#drag;
+    if (!drag) return;
+    if (!drag.ended) {
+      if (e) this.#dragTo(e, 'drop');
+      else this.#callOffDrag(new MouseEvent('mouseup'));
+    }
+    this.#drag = null;
+    setTabDragLabel(null);
+    setDragPoint(null);
   }
 
   // --- A <webview>'s methods, as guest.ts uses them. ---

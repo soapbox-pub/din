@@ -88,6 +88,7 @@ built-in apps and widgets stay `<webview>`s.
 | Keys and clicks | the element's DOM events | Sent over the DevTools protocol, as a person's: `sendInputEvent` can't open a `<select>` there. Clicks in an open pop-up go by `sendInputEvent`, which routes them into it |
 | The wheel | the element's DOM events | By `sendInputEvent`, as the system's, with the device's ticks (a mouse's whole notches, a touchpad's fractions, marked precise so the page follows them straight away): Ctrl+wheel the page doesn't take (a map's zoom does) zooms the tab, which a protocol wheel never does (it has no ticks) |
 | Touch | the element's touch events, `offscreen-pages.mts` | The first finger goes in as DevTools' touch emulator's pointer (the protocol's own touches never become scrolling or taps in an offscreen page): the page gets its touches and scrolls and flings, a long press opens its menu, and a quick touch that hardly moved is a click. Two fingers zoom the tab, as a touchpad's pinch does (Electron gives pages no pinch-zoom of their own, and the protocol's synthetic pinch crashes Din with an offscreen page) |
+| Dragging | `Input.setInterceptDrags`, the element | While the user's button is down, a drag the page starts (text, a link, an image, an element) is handed over (`Input.dragIntercepted`) and the element, which has the pointer, carries it anywhere: over a page (its own, another tab) or an app's `<webview>`, main plays it in with `Input.dispatchDragEvent` (leaving one is a move to -1, -1, which gives its `dragleave`); over the desktop's own surfaces the element fires drag events with the page's data. A label follows the pointer, Escape calls it off, and a drop anywhere but the page it came from gives that page a `dragend` with no effect. A finger's drags and the Assistant's stay DevTools' own, inside the page |
 | An input method's text | `electron/ime-preload.cjs`, the element's hidden field | Each frame says whether its focus is somewhere to type, and where the caret is; while it is, the element's hidden field (in its shadow root) has the keyboard, at the caret, and what an input method composes there goes to the page as `Input.imeSetComposition` and `Input.insertText` |
 | Its visibility | `setGuestHidden` | It stops painting, and its document says it's hidden (it always thinks it's visible otherwise) |
 | Full screen | `enter-html-full-screen`, `PageFullscreenHost` | The element goes full screen in the desktop (main asks, as a user gesture) and the page is laid out at its size; on one of several monitors the element is moved and clipped onto it and lays the page out at its size (`fitTo`). Either one leaving takes the other out |
@@ -107,8 +108,8 @@ pixels, where a `<webview>`'s are the desktop window's (`guestPointOnDesktop`).
 Pages can't be drawn without a GPU (under Xvfb no frame ever comes), though
 their input, IME and everything else work there.
 
-Not yet: the page's accessibility tree for screen readers, and dragging out
-of a page (text, links, images) to the desktop.
+Not yet: the page's accessibility tree for screen readers, and dragging from
+a page into a native (Wayland) app's window.
 
 ## Swapping the engine
 

@@ -8069,7 +8069,7 @@ app.whenReady().then(async () => {
   // Pages drawn by the desktop, out of any window (offscreen-pages.mts).
   const shellContents = () => (shellWindow && !shellWindow.isDestroyed() ? shellWindow.webContents : null);
   setGuestShell(shellContents);
-  registerOffscreenPages({ shell: shellContents, isShellSender, sendToShell, harden: hardenGuest });
+  registerOffscreenPages({ shell: shellContents, isShellSender, sendToShell, harden: hardenGuest, guest: shellGuestFromId });
   // The desktop's own uploads (an avatar, a key file to sign in with) go to
   // its picker too: a native dialog for this window would leave it taking no
   // input, picker and all.
