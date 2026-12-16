@@ -57,6 +57,8 @@ interface Page {
   size: { width: number; height: number; pixelRatio: number };
   /** A pop-up of the page's own is open (a <select>'s list, a picker). */
   popupOpen: boolean;
+  /** Look again, soon, whether it's still open (after a click or a key, which may have closed it). */
+  popupCheck: (() => void) | null;
   /** The finger being followed, in the page's CSS pixels, while one is down. */
   touch: {
     id: number;
@@ -1012,7 +1014,7 @@ export function registerOffscreenPages(opts: {
     const contents = win.webContents;
     const id = contents.id;
     const page: Page = {
-      win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
+      win, contents, visible: true, inFlight: 0, size, popupOpen: false, popupCheck: null, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
       lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
       frames: new PageFrames(contents.debugger), pointerQueue: Promise.resolve(), hover: null, capture: null, dropFrame: null,
@@ -1153,6 +1155,7 @@ export function registerOffscreenPages(opts: {
       if (popupWatch) clearInterval(popupWatch);
       popupWatch = null;
       page.popupOpen = false;
+      page.popupCheck = null;
       send(id, 'popup-closed');
     };
     const popupOpened = () => {
@@ -1172,6 +1175,10 @@ export function registerOffscreenPages(opts: {
         });
       };
       popupWatch = setInterval(() => void locate(), 150);
+      // A choice, or Escape, closes it: seen in a frame or so, not at the next look.
+      page.popupCheck = () => {
+        for (const ms of [20, 60]) setTimeout(() => void (popupWatch && locate()), ms);
+      };
       void locate();
     };
     contents.on('did-start-navigation', (details) => {
@@ -1495,6 +1502,8 @@ export function registerOffscreenPages(opts: {
     const x = typeof raw.x === 'number' ? raw.x : 0;
     const y = typeof raw.y === 'number' ? raw.y : 0;
     const modifiers = modifierBits(raw.modifiers);
+    // A choice, or Escape, may have closed the page's pop-up: it's looked for again soon.
+    if (page.popupOpen && (raw.type === 'mouseUp' || raw.type === 'keyDown' || raw.type === 'touchEnd')) page.popupCheck?.();
     const command = (method: string, params: Record<string, unknown>) => {
       if (!dbg.isAttached()) holdDebugger(contents, INPUT_HOLDER);
       dbg.sendCommand(method, params).catch(() => {});
