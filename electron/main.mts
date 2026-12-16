@@ -199,7 +199,7 @@ import { registerDictationHandlers } from './dictation.mts';
 import { emojiMenuItem, registerEmojiPickerHandlers } from './emoji-picker.mts';
 import { registerLocalModelsHandlers } from './local-models.mts';
 import { registerSpeechHandlers } from './speech.mts';
-import { allowScreenSharing, registerScreenShareHandlers } from './screen-share.mts';
+import { allowScreenSharing, registerScreenShareHandlers, type ShareableScreen } from './screen-share.mts';
 import { onShellCapture, shellCaptured } from './shell-capture.mts';
 import { registerEyeDropperHandlers } from './eyedropper.mts';
 import { registerScreenRecorderHandlers, stopScreenRecording } from './screen-recorder.mts';
@@ -2130,6 +2130,31 @@ async function shellMonitors(): Promise<ShellMonitor[] | null> {
     height: d.bounds.height,
     primary: d.id === primary.id,
   }));
+}
+
+/**
+ * The displays a page may share: each output's name (for din-shell's
+ * screencast portal, screen-source.mts), what the picker calls it, and
+ * where it is in the shell window, for its thumbnail. None in the windowed
+ * dev shell, whose window is no display.
+ */
+async function shareableScreens(): Promise<ShareableScreen[]> {
+  if (DEV_URL) return [];
+  const displays = screen.getAllDisplays();
+  const origin = screenBounds();
+  const outputs = DISPLAY_TOOL === 'xrandr' ? [] : await queryOutputs().catch(() => []);
+  const primary = await primaryDisplay(displays);
+  return displays.map((d, i) => {
+    const output = outputs.find((o) => o.enabled && o.position.x === d.bounds.x && o.position.y === d.bounds.y);
+    const name = output?.name ?? `display-${d.id}`;
+    const builtIn = /^(eDP|LVDS|DSI)/.test(name);
+    return {
+      name,
+      label: builtIn ? 'Built-in display' : d.label || output?.name || `Display ${i + 1}`,
+      primary: d.id === primary.id,
+      rect: { x: d.bounds.x - origin.x, y: d.bounds.y - origin.y, width: d.bounds.width, height: d.bounds.height },
+    };
+  });
 }
 
 let monitorsTimer: NodeJS.Timeout | null = null;
@@ -7573,6 +7598,7 @@ app.whenReady().then(async () => {
       shellGuestFromId(contents.id) !== null && isBrowserTabSession(contents.session),
     isPrivate: isEphemeralBrowserSession,
     undim: undimCapture,
+    screens: shareableScreens,
   });
   registerEyeDropperHandlers({
     isShellSender,

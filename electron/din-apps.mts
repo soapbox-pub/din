@@ -28,7 +28,6 @@ import { fetchAbort, fetchAbortAll, fetchRead, fetchStart, type NappFetchRequest
 import { ptyRoutes } from './pty-routes.mts';
 import type { VolumesState } from './volumes.mts';
 import { fullscreenGuestFrame } from './guest-fullscreen.mts';
-import { shellCaptureStarting } from './shell-capture.mts';
 import type { MessagePortMain } from 'electron';
 
 export const DIN_SCHEME = 'din';
@@ -250,10 +249,10 @@ export function registerDinApps(opts: Options, preloadPath: string): void {
   s.setDisplayMediaRequestHandler((request, callback) => {
     const requester = request.frame ? webContents.fromFrame(request.frame) : undefined;
     const shell = opts.shell();
-    if (!shell || !request.videoRequested || !captures(requester)) return callback({});
-    // The window, which runs past the screen into the Assistant's area: covered while it's captured.
-    shellCaptureStarting(shell);
-    callback({ video: shell.mainFrame });
+    // Din's whole frame, which Studio crops to the primary display itself
+    // (capture.mts's screenRect): never the Assistant's area beside it.
+    if (!shell || !request.videoRequested || !captures(requester)) callback({});
+    else callback({ video: shell.mainFrame });
   });
 
   // An app's preload asking for its port to the desktop.

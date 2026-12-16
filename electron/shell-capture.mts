@@ -1,15 +1,16 @@
 // While Din's whole window is captured as "the screen", the desktop covers
 // the Assistant's area.
 //
-// A page sharing the entire screen, or an app granted capture (Studio), gets
-// a capture of the shell's own frame (screen-share.mts, din-apps.mts), and
-// that frame is Din's whole window: where din-shell runs it on past the
-// displays for the Assistant's windows (DIN_ASSISTANT_AREA in main.mts),
-// whatever the Assistant has open there went into the video too, beside
-// the user's screen. Until the screen is shared from the displays
-// themselves, the desktop draws an opaque cover over that area for as long
-// as the window is captured: told before the capture's first frame, and
-// told again once nothing captures the window any more.
+// A page sharing the entire screen gets what the display shows, from
+// din-shell (screen-source.mts). Where that can't be had, it gets a capture
+// of the shell's own frame (screen-share.mts), which is Din's whole window:
+// where din-shell runs it on past the displays for the Assistant's windows
+// (DIN_ASSISTANT_AREA in main.mts), whatever the Assistant has open there
+// would go into the video too, beside the user's screen. So the desktop
+// draws an opaque cover over that area for as long as the window is
+// captured: told before the capture's first frame, and told again once
+// nothing captures the window any more. (Studio's capture of the frame is
+// cropped to the primary display by Studio itself, and needs none.)
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.

@@ -2134,8 +2134,34 @@ in
     config.common = {
       default = "gtk";
       "org.freedesktop.impl.portal.FileChooser" = "din";
+      "org.freedesktop.impl.portal.ScreenCast" = "wlr";
+    };
+    # Sharing the screen: what a display shows, from din-shell's screencopy,
+    # for a page in Din sharing its entire screen (electron/screen-source.mts),
+    # never Din's own window, which runs on past the displays for the
+    # Assistant's windows. Its chooser shares a display only when Din has
+    # just asked for that one, by a note Din leaves in the runtime directory
+    # for a few seconds; anything else asking (a Flatpak) finds no note and
+    # is refused, as it was with no ScreenCast portal at all.
+    wlr = {
+      enable = true;
+      settings.screencast = {
+        chooser_type = "simple";
+        chooser_cmd = "${pkgs.writeShellScript "din-screencast-choice" ''
+          note="''${XDG_RUNTIME_DIR:-/run/user/$(${pkgs.coreutils}/bin/id -u)}/din/screencast-choice"
+          [ -f "$note" ] || exit 0
+          read -r until output < "$note" || exit 0
+          case "$until" in ""|*[!0-9]*) exit 0 ;; esac
+          [ "$(${pkgs.coreutils}/bin/date +%s)" -le "$until" ] || exit 0
+          case "$output" in ""|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+          printf 'Monitor: %s\n' "$output"
+        ''}";
+      };
     };
   };
+  # The portal copies the screen from din-shell, not from the nested
+  # compositor native apps run on (the session's WAYLAND_DISPLAY).
+  systemd.user.services.xdg-desktop-portal-wlr.environment.WAYLAND_DISPLAY = "din-shell";
   # xdg-desktop-portal 1.20 can run away: one here grew to 423 MB over a day,
   # taking a fifth of a second of its own CPU for each new client (and every
   # PipeWire client asks its Realtime interface as it starts), then to 14 GB
