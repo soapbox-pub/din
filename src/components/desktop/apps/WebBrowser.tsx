@@ -76,7 +76,6 @@ import { getDevtoolsBridge } from '@/lib/devtools';
 import { getMonitorsBridge } from '@/lib/monitors';
 import { findGuest, guestPointOnDesktop, type GuestHandoff } from '@/platform/guest';
 import { offscreenPagesAvailable } from '@/platform/offscreenPage';
-import { getDrawPages } from '@/lib/browserPages';
 import {
   getBrowserBridge,
   VIDEO_DOWNLOAD_FORMATS,
@@ -2512,7 +2511,6 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             id={tab.id}
             initialSrc={tab.initialSrc}
             adoptPage={tab.adoptPage}
-            assistantWindow={assistant}
             zoom={tab.zoom}
             partition={tab.tor ? WEBBROWSER_TOR_PARTITION : tabPartition}
             isPrivate={isPrivate}
@@ -4482,7 +4480,6 @@ const TabSurface = memo(function TabSurface({
   id,
   initialSrc,
   adoptPage,
-  assistantWindow,
   zoom,
   partition,
   isPrivate,
@@ -4522,8 +4519,6 @@ const TabSurface = memo(function TabSurface({
   initialSrc: string;
   /** A live page from another window to show instead of loading `initialSrc`. Fixed. */
   adoptPage: GuestHandoff | null;
-  /** The window is the Assistant's, whose pages Din always draws itself. */
-  assistantWindow: boolean;
   /** The tab's page zoom; 1 is 100%. */
   zoom: number;
   /** Session partition for this tab's surface (private windows override it). */
@@ -4584,13 +4579,12 @@ const TabSurface = memo(function TabSurface({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [resizing, setResizing] = useState(false);
-  // The tab's page is one Din draws itself (src/platform/offscreenPage.ts),
-  // where it can be: the keyboard stays in the desktop, so nothing the
-  // Assistant does in a page of its own can take it from the user's, and a
-  // page moves between windows as it is. The Assistant's always are; the
-  // user's unless Browser Settings says otherwise (src/lib/browserPages.ts).
-  // Decided when the surface is made, and kept for its life.
-  const [offscreen] = useState(() => offscreenPagesAvailable() && (assistantWindow || getDrawPages()));
+  // Every tab's page is one Din draws itself (src/platform/offscreenPage.ts):
+  // the keyboard stays in the desktop, so nothing the Assistant does in a
+  // page of its own can take it from the user's, and a page moves between
+  // windows as it is. Where pages can't be drawn that way (a plain browser),
+  // it's an iframe.
+  const offscreen = offscreenPagesAvailable();
 
   const onLoadStart = useCallback(
     () => onEvent(id, { kind: 'loading', value: true }),

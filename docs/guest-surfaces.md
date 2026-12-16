@@ -111,9 +111,7 @@ Not yet: the page's accessibility tree for screen readers, dragging out
 of a page (text, links, images) to the desktop, pinching with two fingers,
 and scrolling's feel: momentum after a touchpad's fingers lift, a
 touchpad's fine deltas (it goes as a mouse wheel's notches), and a frame
-more between input and the picture than a `<webview>` has. Browser Settings
-→ Draw pages in Din (`din browser draw-pages`) puts the user's own tabs back
-in `<webview>`s; the Assistant's are `<din-page>`s either way.
+more between input and the picture than a `<webview>` has.
 
 ## Swapping the engine
 
