@@ -1807,6 +1807,21 @@ expose('menus', {
    * @param {number} token
    */
   close: (token) => ipcRenderer.send('menus:close', token),
+  /**
+   * A menu main has put away (its page went on to something else). Returns an unsubscribe fn.
+   * @param {(token: number) => void} callback
+   */
+  onDismiss: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {unknown} token
+     */
+    const handler = (_event, token) => {
+      if (typeof token === 'number') callback(token);
+    };
+    ipcRenderer.on('menus:dismiss', handler);
+    return () => ipcRenderer.removeListener('menus:dismiss', handler);
+  },
 });
 
 // Tray bridge (window.dinos.tray), backed by the tray:* handlers in

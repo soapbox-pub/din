@@ -49,6 +49,15 @@ export function MenuHost() {
     });
   }, [config.zoomLevel]);
 
+  // Main put it away (a finger held on a link went on to drag it).
+  useEffect(() => {
+    return getMenusBridge()?.onDismiss?.((token) => {
+      if (latest.current !== token) return;
+      latest.current = null;
+      setMenu((current) => (current?.token === token ? null : current));
+    });
+  }, []);
+
   if (!menu) return null;
   const bridge = getMenusBridge();
   return (

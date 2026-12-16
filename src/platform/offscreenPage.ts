@@ -352,6 +352,8 @@ export class DinPageElement extends HTMLElement {
   #pointer = { x: 0, y: 0 };
   /** A drag out of the page, under way. */
   #drag: PageDrag | null = null;
+  /** A finger's on the page (a drag it starts is carried like the mouse's). */
+  #fingerDown = false;
   /** The page's accessibility tree, for a screen reader (pageMirror.ts). */
   #mirror: PageMirror | null = null;
 
@@ -740,8 +742,9 @@ export class DinPageElement extends HTMLElement {
     });
     this.#listenToDropsIn();
     // The pointer taken away mid-drag (the window went, another grab): the drag's off.
-    this.addEventListener('lostpointercapture', () => {
-      if (this.#drag) this.#endDrag(null);
+    // A finger's capture goes as it's lifted, before its touchend drops the drag there.
+    this.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerType !== 'touch' && this.#drag) this.#endDrag(null);
     });
     // Fingers go to the page (main makes them its touches, scrolling, taps
     // and long presses: electron/offscreen-pages.mts). Taken from the
@@ -751,6 +754,24 @@ export class DinPageElement extends HTMLElement {
     this.style.touchAction = 'none';
     const touch = (e: TouchEvent) => {
       e.preventDefault();
+      // A drag a finger started (main hands it here, as a mouse's): carried
+      // with the finger anywhere on the screen, dropped where it's lifted.
+      if (this.#drag) {
+        const finger = e.touches[0] ?? e.changedTouches[0];
+        if (finger) this.#pointer = { x: finger.clientX, y: finger.clientY };
+        const at = new MouseEvent('mousemove', { clientX: this.#pointer.x, clientY: this.#pointer.y });
+        if (e.type === 'touchmove') {
+          if (!this.#drag.ended) this.#dragTo(at, 'over');
+        } else if ((e.type === 'touchend' || e.type === 'touchcancel') && e.touches.length === 0) {
+          this.#fingerDown = false;
+          this.#endDrag(e.type === 'touchend' && !this.#drag.ended ? at : null);
+          this.#send({ type: e.type === 'touchend' ? 'touchEnd' : 'touchCancel', points: [], modifiers: modifiersOf(e) });
+        }
+        return;
+      }
+      this.#fingerDown = e.touches.length > 0;
+      const finger = e.touches[0];
+      if (finger) this.#pointer = { x: finger.clientX, y: finger.clientY };
       if (e.type === 'touchstart' && !this.contains(document.activeElement)) this.focus({ preventScroll: true });
       const points = [...e.touches].map((t): PageTouchPoint => ({
         id: t.identifier,
@@ -1006,8 +1027,8 @@ export class DinPageElement extends HTMLElement {
   #dragStarted(detail: Record<string, unknown>): void {
     const bridge = window.dinos?.offscreenPages;
     if (!bridge || this.#id === null) return;
-    // Let go already (or a second one): off.
-    if (!(this.#buttons & 1) || this.#drag) {
+    // Let go already (or a second one): off. A finger's counts as the button.
+    if ((!(this.#buttons & 1) && !this.#fingerDown) || this.#drag) {
       if (!this.#drag) bridge.drag(this.#id, 'cancel', null, []);
       return;
     }

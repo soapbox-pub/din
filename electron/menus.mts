@@ -95,6 +95,18 @@ export function showMenu(contents: WebContents, menu: Menu, x: number, y: number
   send('menus:show', { token, x, y, guest, items: entries });
 }
 
+/**
+ * Put away the menu shown for `contents`, if one is up: a finger held on a
+ * link opens its menu, and moving it on drags the link instead.
+ */
+export function dismissMenuOf(contents: WebContents): void {
+  for (const [token, menu] of shown) {
+    if (menu.contents !== contents) continue;
+    shown.delete(token);
+    send('menus:dismiss', token);
+  }
+}
+
 /** Register the menus IPC surface (window.dinos.menus in the preload). */
 export function registerMenuHandlers(options: {
   assertShellSender: (event: Electron.IpcMainEvent) => void;

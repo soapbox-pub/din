@@ -24,6 +24,7 @@ import { app, BrowserWindow, ipcMain, session, sharedTexture } from 'electron';
 import { makingOffscreenGuest } from './guest-kind.mts';
 import { holdDebugger, releaseDebugger } from './guest-debugger.mts';
 import { PageFrames } from './page-frames.mts';
+import { dismissMenuOf } from './menus.mts';
 
 /** Our hold on a page's DevTools connection (guest-debugger.mts), for the user's input. */
 const INPUT_HOLDER = 'offscreen-input';
@@ -65,6 +66,8 @@ interface Page {
     moved: boolean;
     /** Two fingers down: see PagePinch. */
     pinch: PagePinch | null;
+    /** Held, then moved: asking whether what's under it drags, dragging it (the desktop carries it), or not. */
+    drag?: 'asking' | 'dragging' | 'no';
     /** The frame it came down in (a session; undefined is the page's own), and where that frame is in the page. */
     frame: { session?: string; dx: number; dy: number };
   } | null;
@@ -439,6 +442,8 @@ const TOUCH_SLOP = 15;
 const MAX_PINCH_SCALE = 5;
 /** A finger lifted sooner than this without moving is a tap. */
 const TAP_MS = 350;
+/** A finger held this long on a link, a picture or what drags, then moved, drags it out (Chromium's long press). */
+const LONG_PRESS_MS = 500;
 
 /** Frames handed to the shell and not yet taken: more and the page waits. */
 const MAX_IN_FLIGHT = 2;
@@ -656,7 +661,7 @@ const DRAG_SOURCE = `(() => {
   const x = X;
   const y = Y;
   const box = (r, kind) => ({ x: r.left, y: r.top, width: r.width, height: r.height, kind });
-  const s = getSelection();
+  const s = SELECTION && getSelection();
   if (s && !s.isCollapsed && s.rangeCount > 0) {
     const r = s.getRangeAt(0).getBoundingClientRect();
     if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return box(r, 'picture');
@@ -1113,7 +1118,7 @@ export function registerOffscreenPages(opts: {
         if (pressed) {
           const found = (await contents.debugger
             .sendCommand('Runtime.evaluate', {
-              expression: DRAG_SOURCE.replace('X', String(pressed.x)).replace('Y', String(pressed.y)),
+              expression: DRAG_SOURCE.replace('SELECTION', 'true').replace('X', String(pressed.x)).replace('Y', String(pressed.y)),
               returnByValue: true,
             }, pressed.session)
             .catch(() => null)) as { result?: { value?: { x?: number; y?: number; width?: number; height?: number; kind?: string } | null } } | null;
@@ -1620,10 +1625,61 @@ export function registerOffscreenPages(opts: {
         return;
       }
       const finger = fingers.find((p) => finite(p.id, 0, 1e9, -1) === state.id);
+      // A finger's drag is the desktop's to carry, and to drop where it's lifted.
+      if (state.drag === 'dragging') {
+        if (!finger || raw.type === 'touchCancel') page.touch = null;
+        return;
+      }
       if (raw.type === 'touchMove' || raw.type === 'touchStart') {
         if (!finger) return;
         const point = at(finger);
         state.last = point;
+        // Held on a link, a picture, a selection or what drags, then moved:
+        // it's dragged, out of the page if it goes there, as Chrome does on
+        // a touchscreen. Chromium starts no drag from a finger in a page
+        // drawn offscreen (nor with its touch drag flags), so the held touch
+        // ends (its menu, the long press's, goes) and the mouse's press and
+        // move at the same points start the drag, which the desktop carries
+        // with the finger as it does with the mouse (drag-started).
+        if (!state.moved && !state.drag && Date.now() - state.at >= LONG_PRESS_MS &&
+            Math.hypot(point.x - state.start.x, point.y - state.start.y) > TOUCH_SLOP) {
+          state.drag = 'asking';
+          const frame = state.frame;
+          pointerInput(page, async () => {
+            const found = (await contents.debugger
+              .sendCommand('Runtime.evaluate', {
+                // Not a selection: a finger held there and moved on adjusts it.
+                expression: DRAG_SOURCE.replace('SELECTION', 'false').replace('X', String(state.start.x - frame.dx)).replace('Y', String(state.start.y - frame.dy)),
+                returnByValue: true,
+              }, frame.session)
+              .catch(() => null)) as { result?: { value?: unknown } } | null;
+            if (page.touch !== state) return;
+            if (!found?.result?.value) {
+              state.drag = 'no';
+              return;
+            }
+            state.drag = 'dragging';
+            dismissMenuOf(contents);
+            const mouse = (type: string, p: { x: number; y: number }, buttons: number) =>
+              toFrame(page, frame.session, 'Input.dispatchMouseEvent', {
+                type, x: p.x - frame.dx, y: p.y - frame.dy, button: buttons ? 'left' : 'none', buttons, clickCount: 1, modifiers, pointerType: 'mouse',
+              });
+            await toFrame(page, frame.session, 'Input.dispatchMouseEvent', {
+              type: 'mouseReleased', x: state.last.x - frame.dx, y: state.last.y - frame.dy, button: 'left', buttons: 0, clickCount: 1, modifiers, pointerType: 'mouse',
+            });
+            await toFrame(page, frame.session, 'Emulation.setEmitTouchEventsForMouse', { enabled: false, configuration: 'mobile' });
+            page.mouseHeld = true;
+            page.pressedPoint = { session: frame.session, x: state.start.x - frame.dx, y: state.start.y - frame.dy };
+            await toFrame(page, undefined, 'Input.setInterceptDrags', { enabled: true });
+            if (frame.session !== undefined) await toFrame(page, frame.session, 'Input.setInterceptDrags', { enabled: true });
+            await mouse('mouseMoved', state.start, 0);
+            await mouse('mousePressed', state.start, 1);
+            await mouse('mouseMoved', { x: (state.start.x + state.last.x) / 2, y: (state.start.y + state.last.y) / 2 }, 1);
+            await mouse('mouseMoved', state.last, 1);
+          });
+          return;
+        }
+        if (state.drag === 'asking') return;
         // A finger's own wobble is no drag: Chromium's touch slop.
         if (Math.hypot(point.x - state.start.x, point.y - state.start.y) > TOUCH_SLOP) state.moved = true;
         pointer('mouseMoved', point, 'left', 1);
