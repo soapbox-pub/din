@@ -83,6 +83,8 @@ struct Target {
     drop_pending: bool,
     /// XdndDrop went out: it's reading the files, and is never left.
     dropped: bool,
+    /// The XDND version it speaks.
+    version: u32,
 }
 
 pub struct Xdnd {
@@ -94,9 +96,34 @@ pub struct Xdnd {
     /// The types it comes as, best first: each one's atom and name.
     types: Vec<(u32, String)>,
     target: Option<Target>,
+    /// What the target did with a drop, once known: took it, or not. Kept
+    /// only while the shell waits on it (expect_result).
+    result: Option<bool>,
+    expecting: bool,
 }
 
 impl Xdnd {
+    /// The shell wants to hear what the target does with the drop that follows.
+    pub fn expect_result(&mut self) {
+        self.expecting = true;
+        self.result = None;
+    }
+
+    /// What the target did with the last drop, once (take_result: took it, or not).
+    pub fn take_result(&mut self) -> Option<bool> {
+        let result = self.result.take();
+        if result.is_some() {
+            self.expecting = false;
+        }
+        result
+    }
+
+    fn settle(&mut self, taken: bool) {
+        if self.expecting {
+            self.result = Some(taken);
+        }
+    }
+
     /// Connect to Xwayland, with a source window to drag from.
     pub fn start(display: u32) -> Option<Self> {
         let (conn, screen) = RustConnection::connect(Some(&format!(":{display}"))).ok()?;
@@ -132,7 +159,7 @@ impl Xdnd {
         )
         .ok()?;
         conn.flush().ok()?;
-        Some(Self { conn, source, atoms, contents: None, types: Vec::new(), target: None })
+        Some(Self { conn, source, atoms, contents: None, types: Vec::new(), target: None, result: None, expecting: false })
     }
 
     /// A drag of these contents begins: they're what XdndSelection gives,
@@ -172,7 +199,11 @@ impl Xdnd {
     /// The drag was dropped where it last was. Whether an X window takes it
     /// is up to its answer, which may still be on its way.
     pub fn drop(&mut self) {
-        let Some(target) = self.target.as_mut() else { return };
+        // Over no X window that takes drops: nothing took it.
+        let Some(target) = self.target.as_mut() else {
+            self.settle(false);
+            return;
+        };
         if target.waiting.is_some() {
             target.drop_pending = true;
             return;
@@ -201,6 +232,7 @@ impl Xdnd {
             && target.waiting.is_some_and(|since| since.elapsed() > STATUS_TIMEOUT)
         {
             self.leave();
+            self.settle(false);
         }
         self.conn.flush().is_ok()
     }
@@ -226,7 +258,13 @@ impl Xdnd {
                         self.position(point);
                     }
                 } else if message.type_ == self.atoms.finished {
+                    // From version 5 it says whether it took the drop; before, finishing is taking it.
+                    let taken = !target.dropped || data[1] & 1 != 0 || target.version < 5;
+                    let dropped = target.dropped;
                     self.target = None;
+                    if dropped {
+                        self.settle(taken);
+                    }
                 }
             }
             Event::SelectionRequest(request) if request.selection == self.atoms.selection => self.answer(&request),
@@ -272,8 +310,16 @@ impl Xdnd {
         let more = u32::from(self.types.len() > 3);
         let data = [self.source, (version << 24) | more, first(0), first(1), first(2)];
         self.send(dest, window, self.atoms.enter, data);
-        self.target =
-            Some(Target { window, dest, waiting: None, pending: None, accepts: false, drop_pending: false, dropped: false });
+        self.target = Some(Target {
+            window,
+            dest,
+            waiting: None,
+            pending: None,
+            accepts: false,
+            drop_pending: false,
+            dropped: false,
+            version,
+        });
     }
 
     /// Where a window's drops go and the XDND version it speaks, if it takes
@@ -307,6 +353,7 @@ impl Xdnd {
         let Some(target) = self.target.as_mut() else { return };
         if !target.accepts {
             self.leave();
+            self.settle(false);
             return;
         }
         target.drop_pending = false;

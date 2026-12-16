@@ -159,3 +159,22 @@ export function subscribeDrag(listener: () => void): () => void {
 export function useCurrentDinDrag(): DinDragEntry | null {
   return useSyncExternalStore(subscribeDrag, currentDrag);
 }
+
+/** What an app did with a drop: took it (a copy, the one action offered), or not. */
+export type DropAnswer = 'copy' | 'none';
+
+const dropAnswers = new WeakMap<DataTransfer, Promise<DropAnswer>>();
+
+/**
+ * A drag dropped on a native app's window (NativeWindowView) is answered
+ * later, by the app (din-shell's drag-result): kept here by the drag's
+ * data, for the page it came from to wait on (offscreenPage.ts).
+ */
+export function setDropAnswer(data: DataTransfer, answer: Promise<DropAnswer>): void {
+  dropAnswers.set(data, answer);
+}
+
+/** What the app a drag was dropped on did with it, when it says; undefined if it went to no app. */
+export function dropAnswerOf(data: DataTransfer): Promise<DropAnswer> | undefined {
+  return dropAnswers.get(data);
+}

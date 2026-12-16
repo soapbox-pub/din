@@ -17,7 +17,7 @@
  * does taking it out while it's held (hold()), for another surface (a tab
  * in another window) to put it back in.
  */
-import { setDragPoint, setTabDragLabel } from '@/lib/dinDrag';
+import { dropAnswerOf, setDragPoint, setTabDragLabel } from '@/lib/dinDrag';
 import { type AxTree, PageMirror } from './pageMirror';
 import { hidePageTooltip, setPageTooltip } from './pageTooltip';
 
@@ -1119,6 +1119,15 @@ export class DinPageElement extends HTMLElement {
       }
     }
     const effect = this.#dragOverDesktop(target ? null : hit, type, e);
+    // Dropped on a native app: the page hears how it went once the app says.
+    const answer = type === 'drop' && !target && this.#drag ? dropAnswerOf(this.#drag.data) : undefined;
+    if (answer) {
+      const id = this.#id;
+      const modifiers = modifiersOf(e);
+      void answer.then((action) => bridge.drag(id, 'drop', null, modifiers, action));
+      setDragPoint(null);
+      return;
+    }
     bridge.drag(this.#id, type, target, modifiersOf(e), effect ?? undefined);
     setDragPoint(type === 'over' ? { x: e.clientX, y: e.clientY } : null);
     if (this.#drag?.ghost) this.#moveGhost(this.#drag.ghost, e.clientX, e.clientY);

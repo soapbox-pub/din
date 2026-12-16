@@ -537,7 +537,7 @@ export function NativeWindowView({ windowId, params }: AppComponentProps) {
         if (!activeFileDrag(event) && !nativeDragOf(event.dataTransfer)) return;
         event.preventDefault();
         const [x, y] = localPoint(event.currentTarget, event);
-        sendNativeDrop(xid, x, y);
+        sendNativeDrop(xid, x, y, event.dataTransfer);
       }}
       onBlur={releaseNativeKeys}
       onKeyDown={(event) => {

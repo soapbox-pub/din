@@ -24,6 +24,7 @@ import { keepAccelerated } from '@/lib/cpuCanvas';
 import { getFileClipboard, setFileClipboard } from '@/lib/fileClipboard';
 import { getMonitorsBridge, type Monitor, type Rect } from '@/lib/monitors';
 import { noteNativeFrame, noteNativeInput } from '@/lib/nativeLatency';
+import { setDropAnswer, type DropAnswer } from '@/lib/dinDrag';
 
 /** One X window as the shell knows it. */
 export interface NativeSurface {
@@ -141,7 +142,9 @@ type WorkerMessage =
   /** An app copied (files as paths, images as PNG). */
   | { type: 'clipboard'; text?: string; files?: string[]; cut?: boolean; image?: Uint8Array<ArrayBuffer> }
   /** Where the Wayland compositor streams its pixels (see connectFrameStream). */
-  | { type: 'frame-stream'; url: string };
+  | { type: 'frame-stream'; url: string }
+  /** What the app a drag was dropped on did with it. */
+  | { type: 'drag-result'; action?: string };
 
 interface NativeDisplayBridge {
   connect(): void;
@@ -436,6 +439,9 @@ function onMessage(message: WorkerMessage): void {
       return setCursor(message);
     case 'clipboard':
       void receiveClipboard(message);
+      return;
+    case 'drag-result':
+      dropAnswered?.(message.action === 'none' ? 'none' : 'copy');
       return;
   }
 }
@@ -1083,11 +1089,32 @@ export function sendNativeDragLeave(): void {
   if (dragging) send({ type: 'leave' });
 }
 
-/** It was dropped on window `id`, at (x, y). */
-export function sendNativeDrop(id: number, x: number, y: number): void {
+/** How long a drop waits for its app to say what it did with it, before it's taken as copied. */
+const DROP_ANSWER_MS = 1500;
+
+/** Settles the drop waiting on its app's answer, if one is. */
+let dropAnswered: ((answer: DropAnswer) => void) | null = null;
+
+/**
+ * It was dropped on window `id`, at (x, y). With the drag's data, what the
+ * app does with it is kept for the page it came from (setDropAnswer): the
+ * app's own answer, or a copy if none comes.
+ */
+export function sendNativeDrop(id: number, x: number, y: number, data?: DataTransfer | null): void {
   if (!dragging) return;
   dragging = false;
   send({ type: 'drag-drop', id, x, y });
+  if (!data) return;
+  dropAnswered?.('copy');
+  setDropAnswer(data, new Promise<DropAnswer>((resolve) => {
+    const settle = (answer: DropAnswer) => {
+      clearTimeout(timer);
+      if (dropAnswered === settle) dropAnswered = null;
+      resolve(answer);
+    };
+    const timer = setTimeout(() => settle('copy'), DROP_ANSWER_MS);
+    dropAnswered = settle;
+  }));
 }
 
 /**

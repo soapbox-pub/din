@@ -1307,7 +1307,17 @@ impl State {
                 if self.dragging {
                     self.motion(id, num("x"), num("y"), None);
                     self.xdnd_over(id, num("x"), num("y"));
+                    // What the app does with it comes later: XDND's answer
+                    // for an X window, the data device's for a Wayland one.
+                    let x11 = self.toplevels.iter().find(|t| t.id == id).is_some_and(|t| t.x11().is_some());
+                    self.drop_waiting = Some(if x11 { crate::state::DropTarget::X11 } else { crate::state::DropTarget::Wayland });
+                    if x11 && let Some(xdnd) = self.xdnd.as_mut() {
+                        xdnd.expect_result();
+                    }
                     self.drag_end(false);
+                    if x11 && self.xdnd.is_none() {
+                        self.tell_drop(false);
+                    }
                 }
             }
             "drag-end" => self.drag_end(true),
