@@ -10,6 +10,7 @@
  */
 
 import { joinPath, type FsBridge } from '@/lib/fs';
+import { screenRect } from '@/lib/monitors';
 
 export interface Screenshot {
   /** The captured image as a `data:` URL: a PNG or a JPEG. */
@@ -182,15 +183,17 @@ export async function captureDesktop(bridge: ScreenshotBridge): Promise<Screensh
 
 /**
  * Crop a full-desktop capture to the selected region. The selection is in
- * viewport CSS pixels while the capture is in device pixels; the shell
- * window fills the viewport, so the two relate by a plain per-axis scale.
+ * viewport CSS pixels while the capture is of the screen, in device pixels
+ * (never the Assistant's area beyond it, which the window also covers), so
+ * the two relate by the screen's place and a plain per-axis scale.
  */
 export async function cropCapture(shot: Screenshot, region: ViewportRect): Promise<Screenshot> {
-  const sx = shot.width / window.innerWidth;
-  const sy = shot.height / window.innerHeight;
+  const screen = screenRect();
+  const sx = shot.width / screen.width;
+  const sy = shot.height / screen.height;
   const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
-  const x = clamp(Math.round(region.x * sx), 0, shot.width - 1);
-  const y = clamp(Math.round(region.y * sy), 0, shot.height - 1);
+  const x = clamp(Math.round((region.x - screen.x) * sx), 0, shot.width - 1);
+  const y = clamp(Math.round((region.y - screen.y) * sy), 0, shot.height - 1);
   const width = clamp(Math.round(region.width * sx), 1, shot.width - x);
   const height = clamp(Math.round(region.height * sy), 1, shot.height - y);
   if (x === 0 && y === 0 && width === shot.width && height === shot.height) return shot;

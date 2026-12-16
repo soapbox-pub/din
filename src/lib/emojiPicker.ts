@@ -17,6 +17,7 @@ import { focusedDictationTarget, type DictationTarget } from '@/lib/dictation';
 import type { SkinTone } from '@/lib/emojiData';
 import { findGuest, guestId, isGuestElement } from '@/platform/guest';
 import { caretSpot } from '@/shared/caret';
+import { screenRect } from '@/lib/monitors';
 
 /** Where the caret is, in the desktop's CSS pixels: the picker opens below it, or above when there's no room. */
 export interface EmojiAnchor {
@@ -105,7 +106,8 @@ function fallbackAnchor(el: HTMLElement | null): EmojiAnchor {
   if (box && box.width > 0 && box.height > 0) {
     return { x: box.left + box.width / 2 - 176, y: box.top + box.height / 3, height: 0 };
   }
-  return { x: window.innerWidth / 2 - 176, y: window.innerHeight / 3, height: 0 };
+  const screen = screenRect();
+  return { x: screen.x + screen.width / 2 - 176, y: screen.y + screen.height / 3, height: 0 };
 }
 
 /** Where the caret is in `el`: a web page's, or a field of the desktop's own. */

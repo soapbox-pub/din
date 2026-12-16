@@ -75,6 +75,7 @@ import { prefersReducedMotion } from '@/shared/reducedMotion';
 import { useWindowZoom } from '@/lib/appZoom';
 import { OverlayZoom } from '@/components/ui/overlayZoom';
 import { ZoomHud } from '@/components/desktop/ZoomHud';
+import { screenRect } from '@/lib/monitors';
 
 /**
  * Dragging with the pointer within this many pixels of a monitor's top edge
@@ -323,8 +324,8 @@ function dockTarget(workspace: HTMLElement | null, dockId: string, edge: DockEdg
   const wsTop = ws?.top ?? 0;
   const tile = getDockTileRect(dockId, edge);
   if (tile) return { x: tile.x - wsLeft, y: tile.y - wsTop, width: tile.width, height: tile.height, edge };
-  const w = ws?.width ?? window.innerWidth;
-  const h = ws?.height ?? window.innerHeight;
+  const w = ws?.width ?? screenRect().width;
+  const h = ws?.height ?? screenRect().height;
   const size = 80;
   switch (edge) {
     case 'top':

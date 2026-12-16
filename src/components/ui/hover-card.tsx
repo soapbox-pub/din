@@ -2,6 +2,7 @@ import * as React from "react"
 import { HoverCard as HoverCardPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -30,6 +31,7 @@ function HoverCardContent({
   return (
     <HoverCardPrimitive.Portal container={portalContainer()} data-slot="hover-card-portal">
       <HoverCardPrimitive.Content
+        collisionBoundary={screenBoundary()}
         data-slot="hover-card-content"
         align={align}
         sideOffset={sideOffset}

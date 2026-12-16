@@ -3,6 +3,7 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -89,6 +90,7 @@ function ContextMenuSubContent({
     // menu's edges.
     <ContextMenuPrimitive.Portal container={portalContainer()}>
       <ContextMenuPrimitive.SubContent
+        collisionBoundary={screenBoundary()}
         style={zoomed}
         data-slot="context-menu-sub-content"
         className={cn(
@@ -110,6 +112,7 @@ function ContextMenuContent({
   return (
     <ContextMenuPrimitive.Portal container={portalContainer()}>
       <ContextMenuPrimitive.Content
+        collisionBoundary={screenBoundary()}
         style={zoomed}
         data-slot="context-menu-content"
         className={cn(

@@ -5,6 +5,7 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { Menubar as MenubarPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -78,6 +79,7 @@ function MenubarContent({
   return (
     <MenubarPortal>
       <MenubarPrimitive.Content
+        collisionBoundary={screenBoundary()}
         data-slot="menubar-content"
         align={align}
         alignOffset={alignOffset}
@@ -257,6 +259,7 @@ function MenubarSubContent({
     // menu's edges.
     <MenubarPrimitive.Portal container={portalContainer()}>
       <MenubarPrimitive.SubContent
+        collisionBoundary={screenBoundary()}
         data-slot="menubar-sub-content"
         style={zoomed}
         className={cn(

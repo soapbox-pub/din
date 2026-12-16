@@ -39,6 +39,7 @@ import { noteNativeInput } from '@/lib/nativeLatency';
 import { useMonitors } from '@/contexts/MonitorsContext';
 import { contains, type Rect } from '@/lib/monitors';
 import { isLaunchedGame, isSteamGame, setGameFullscreen } from '@/lib/gameMode';
+import { screenRect } from '@/lib/monitors';
 
 /**
  * How often the canvas's screen position is re-reported. Pointer and focus
@@ -640,8 +641,8 @@ function workspaceOrigin(host: HTMLElement | null): { x: number; y: number; widt
   return {
     x: rect?.left ?? 0,
     y: rect?.top ?? 0,
-    width: parent?.clientWidth ?? window.innerWidth,
-    height: parent?.clientHeight ?? window.innerHeight,
+    width: parent?.clientWidth ?? screenRect().width,
+    height: parent?.clientHeight ?? screenRect().height,
   };
 }
 

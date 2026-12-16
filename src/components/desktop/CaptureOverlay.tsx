@@ -5,6 +5,7 @@ import { portalContainer } from '@/lib/portalContainer';
 import { useMonitors } from '@/contexts/MonitorsContext';
 import { ScreenLayer } from '@/components/desktop/MonitorsProvider';
 import type { Screenshot, ViewportRect } from '@/lib/screenshot';
+import { screenRect } from '@/lib/monitors';
 
 /** Ignore drags smaller than this on a side (a stray click, not a selection). */
 const MIN_DRAG_PX = 4;
@@ -18,12 +19,13 @@ export type Session =
   | { phase: 'select'; frozen: Screenshot }
   | { phase: 'countdown'; left: number; recording?: boolean };
 
-/** The drag rectangle between two viewport points, clamped to the viewport. */
+/** The drag rectangle between two viewport points, clamped to the screen. */
 function rectFrom(a: { x: number; y: number }, b: { x: number; y: number }): ViewportRect {
-  const x0 = Math.max(0, Math.min(a.x, b.x));
-  const y0 = Math.max(0, Math.min(a.y, b.y));
-  const x1 = Math.min(window.innerWidth, Math.max(a.x, b.x));
-  const y1 = Math.min(window.innerHeight, Math.max(a.y, b.y));
+  const screen = screenRect();
+  const x0 = Math.max(screen.x, Math.min(a.x, b.x));
+  const y0 = Math.max(screen.y, Math.min(a.y, b.y));
+  const x1 = Math.min(screen.x + screen.width, Math.max(a.x, b.x));
+  const y1 = Math.min(screen.y + screen.height, Math.max(a.y, b.y));
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
@@ -48,7 +50,7 @@ export function CaptureOverlay({
 }) {
   const [drag, setDrag] = useState<ViewportRect | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);
-  const { primary } = useMonitors();
+  const { primary, screen } = useMonitors();
   // Hints sit at the top middle of the primary monitor.
   const hintStyle = { left: primary.x + primary.width / 2, top: primary.y + 20 };
 
@@ -140,13 +142,13 @@ export function CaptureOverlay({
       onPointerCancel={onPointerCancel}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* The capture fills the viewport, which is what the shell window captured. */}
+      {/* The capture is of the screen (never the Assistant's area beside it), laid back where it was. */}
       <img
         src={session.frozen.dataUrl}
         alt=""
         draggable={false}
-        className="pointer-events-none absolute top-0 left-0 max-w-none"
-        style={{ width: window.innerWidth, height: window.innerHeight }}
+        className="pointer-events-none absolute max-w-none"
+        style={{ left: screen.x, top: screen.y, width: screen.width, height: screen.height }}
       />
       {/* Once a drag is live, the selection's oversized box-shadow dims
           everything BUT the rectangle, keeping the pick bright. */}
@@ -160,7 +162,7 @@ export function CaptureOverlay({
           <div
             className={cn(
               'absolute right-0 rounded bg-black/75 px-1.5 py-0.5 text-[11px] leading-none text-white tabular-nums',
-              drag.y + drag.height + 24 > window.innerHeight
+              drag.y + drag.height + 24 > screen.y + screen.height
                 ? 'bottom-full mb-1'
                 : 'top-full mt-1',
             )}

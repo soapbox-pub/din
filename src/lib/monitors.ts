@@ -78,6 +78,38 @@ export function getMonitorsBridge(): MonitorsBridge | undefined {
   return window.dinos?.monitors;
 }
 
+/**
+ * The user's screen: the box around every monitor, in viewport CSS pixels.
+ *
+ * Din's window isn't the screen. Where din-shell gives it the Assistant's
+ * area, it runs on past the displays' right edge, where nothing is ever
+ * seen, so the viewport (window.innerWidth, 100vw, a fixed inset-0 layer
+ * over the whole window) is wider than anything the user looks at. What's
+ * about the screen (placing something on it, clamping to its edges, freezing
+ * or capturing it, covering it) goes by this, never by the viewport; lint
+ * keeps window.innerWidth and window.innerHeight out of the desktop. The
+ * MonitorsProvider keeps it current; before it has, it's the viewport.
+ */
+export function screenRect(): Rect {
+  return currentScreen ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+}
+
+let currentScreen: Rect | null = null;
+
+/** The box around the monitors (MonitorsProvider keeps screenRect() current with it). */
+export function screenOf(monitors: Monitor[]): Rect {
+  const x = Math.min(...monitors.map((m) => m.x));
+  const y = Math.min(...monitors.map((m) => m.y));
+  const right = Math.max(...monitors.map((m) => m.x + m.width));
+  const bottom = Math.max(...monitors.map((m) => m.y + m.height));
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/** For MonitorsProvider alone: the screen screenRect() answers with. */
+export function setScreenRect(rect: Rect): void {
+  currentScreen = rect;
+}
+
 /** The whole viewport as a single primary monitor. */
 export function viewportMonitor(): Monitor {
   return {

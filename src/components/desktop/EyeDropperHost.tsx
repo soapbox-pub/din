@@ -98,7 +98,7 @@ async function decode(shot: Screenshot): Promise<HTMLCanvasElement> {
 }
 
 function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: (color: string | null) => void }) {
-  const { primary } = useMonitors();
+  const { primary, screen } = useMonitors();
   const layerRef = useRef<HTMLDivElement>(null);
   const loupeRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -111,9 +111,12 @@ function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: 
   const frame = useRef(0);
 
   const { shot, pixels } = session;
-  // The capture is of the shell window, which fills the viewport.
-  const sx = shot.width / window.innerWidth;
-  const sy = shot.height / window.innerHeight;
+  // The capture is of the screen (never the Assistant's area beside it):
+  // a viewport point is (x - ox) * sx in it.
+  const ox = screen.x;
+  const oy = screen.y;
+  const sx = shot.width / screen.width;
+  const sy = shot.height / screen.height;
 
   const draw = useCallback(() => {
     frame.current = 0;
@@ -122,7 +125,7 @@ function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: 
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!p || !loupe || !canvas || !ctx) return;
-    loupe.style.transform = `translate(${p.x / sx - LOUPE_SIZE / 2}px, ${p.y / sy - LOUPE_SIZE / 2}px)`;
+    loupe.style.transform = `translate(${ox + p.x / sx - LOUPE_SIZE / 2}px, ${oy + p.y / sy - LOUPE_SIZE / 2}px)`;
 
     const dpr = window.devicePixelRatio || 1;
     const size = Math.round(LOUPE_SIZE * dpr);
@@ -165,7 +168,7 @@ function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: 
     color.current = hex;
     if (labelRef.current) labelRef.current.textContent = hex.toUpperCase();
     if (swatchRef.current) swatchRef.current.style.background = hex;
-  }, [pixels, sx, sy]);
+  }, [pixels, ox, oy, sx, sy]);
 
   const moveTo = useCallback(
     (x: number, y: number) => {
@@ -195,8 +198,8 @@ function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: 
     const onKey = (e: KeyboardEvent) => {
       const step = e.shiftKey ? 10 : 1;
       const p = at.current ?? {
-        x: (primary.x + primary.width / 2) * sx,
-        y: (primary.y + primary.height / 2) * sy,
+        x: (primary.x + primary.width / 2 - ox) * sx,
+        y: (primary.y + primary.height / 2 - oy) * sy,
       };
       const moves: Record<string, [number, number]> = {
         ArrowLeft: [-step, 0],
@@ -213,7 +216,7 @@ function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: 
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [moveTo, onAnswer, primary, sx, sy]);
+  }, [moveTo, onAnswer, primary, ox, oy, sx, sy]);
 
   const host = (() => {
     try {
@@ -237,23 +240,23 @@ function EyeDropperOverlay({ session, onAnswer }: { session: Session; onAnswer: 
         e.preventDefault();
         if (e.button === 2) return onAnswer(null);
         if (e.button !== 0) return;
-        moveTo(e.clientX * sx, e.clientY * sy);
+        moveTo((e.clientX - ox) * sx, (e.clientY - oy) * sy);
         draw();
         onAnswer(color.current);
       }}
       onPointerMove={(e) => {
         e.stopPropagation();
-        moveTo(e.clientX * sx, e.clientY * sy);
+        moveTo((e.clientX - ox) * sx, (e.clientY - oy) * sy);
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* The frozen screen, as CaptureOverlay lays it: the capture fills the viewport. */}
+      {/* The frozen screen, as CaptureOverlay lays it: back where it was. */}
       <img
         src={shot.dataUrl}
         alt=""
         draggable={false}
-        className="pointer-events-none absolute top-0 left-0 max-w-none"
-        style={{ width: window.innerWidth, height: window.innerHeight }}
+        className="pointer-events-none absolute max-w-none"
+        style={{ left: screen.x, top: screen.y, width: screen.width, height: screen.height }}
       />
       <div
         ref={loupeRef}

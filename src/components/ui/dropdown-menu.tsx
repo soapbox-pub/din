@@ -5,6 +5,7 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -43,6 +44,7 @@ function DropdownMenuContent({
   return (
     <DropdownMenuPrimitive.Portal container={portalContainer()}>
       <DropdownMenuPrimitive.Content
+        collisionBoundary={screenBoundary()}
         style={zoomed}
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
@@ -239,6 +241,7 @@ function DropdownMenuSubContent({
     // menu's edges.
     <DropdownMenuPrimitive.Portal container={portalContainer()}>
       <DropdownMenuPrimitive.SubContent
+        collisionBoundary={screenBoundary()}
         style={zoomed}
         data-slot="dropdown-menu-sub-content"
         className={cn(

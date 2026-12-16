@@ -38,6 +38,7 @@ import { TileMenuContent } from '@/components/desktop/TileMenuContent';
 import { useMenuAbove, type MenuAboveContentProps } from '@/hooks/useMenuAbove';
 import { useReducedMotion } from '@/shared/reducedMotion';
 import { moveAmongItems } from '@/lib/desktopFocus';
+import { screenRect } from '@/lib/monitors';
 
 /**
  * Width and height of one dock slot at rest in the previews, in px (icon plus
@@ -449,9 +450,9 @@ export function Dock({
         return;
       }
       last = { x: e.clientX, y: e.clientY };
-      // At or past the viewport's bottom edge is the edge itself; past the
-      // primary monitor's bottom but inside the viewport is another monitor.
-      const fromBottom = e.clientY >= window.innerHeight
+      // At or past the screen's bottom edge is the edge itself; past the
+      // primary monitor's bottom but on the screen is another monitor.
+      const fromBottom = e.clientY >= screenRect().y + screenRect().height
         ? 0
         : primary.y + primary.height - e.clientY;
       // Only the primary monitor's bottom edge is the Dock's.
@@ -475,7 +476,8 @@ export function Dock({
       const fromBottom = primary.y + primary.height - y;
       // It left through the bottom if that was the nearest edge, and it was
       // already in the lower part of the screen (a fast throw skips rows).
-      const nearest = Math.min(y, x, window.innerWidth - x);
+      const screen = screenRect();
+      const nearest = Math.min(y - screen.y, x - screen.x, screen.x + screen.width - x);
       if (fromBottom >= -1 && fromBottom <= nearest && fromBottom <= primary.height / 4) {
         setRevealed(true);
       }

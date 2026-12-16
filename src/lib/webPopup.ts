@@ -1,4 +1,5 @@
 import type { CrxPopupFeatures } from '@/lib/crx';
+import { screenRect } from '@/lib/monitors';
 
 /** The hidden app a page's pop-up window opens in (see WebPopup). */
 export const WEB_POPUP_APP_ID = 'web-popup';
@@ -13,9 +14,10 @@ const BORDER = 2;
  * kept on the screen.
  */
 export function popupWindowSize(popup: CrxPopupFeatures): { width: number; height: number } {
+  const screen = screenRect();
   return {
-    width: Math.min(popup.width + BORDER, window.innerWidth - 32),
-    height: Math.min(popup.height + CHROME_HEIGHT + BORDER, window.innerHeight - 96),
+    width: Math.min(popup.width + BORDER, screen.width - 32),
+    height: Math.min(popup.height + CHROME_HEIGHT + BORDER, screen.height - 96),
   };
 }
 

@@ -7,9 +7,15 @@ export interface MonitorsLayout {
   monitors: Monitor[];
   /** The one carrying the menu bar, Dock, and system UI. */
   primary: Monitor;
-  /** The whole viewport. */
+  /**
+   * The whole viewport: Din's window, which may run on past the screen into
+   * the Assistant's area. Only what has to reach there (the window stack)
+   * goes by this; anything about the user's screen goes by `screen`.
+   */
   width: number;
   height: number;
+  /** The user's screen: the box around every monitor (screenRect in src/lib/monitors.ts). */
+  screen: Rect;
   /** Whether the host's monitors are known yet (until then, the viewport stands in). */
   ready: boolean;
   /**

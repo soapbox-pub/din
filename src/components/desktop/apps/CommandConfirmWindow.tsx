@@ -8,6 +8,7 @@ import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
 import { answerCommandQuestion, getCommandQuestion, type CommandAnswer } from '@/lib/commandConfirmWindows';
 import { PanelButton, PanelWindow } from '@/shared/panelWindow';
+import { screenRect } from '@/lib/monitors';
 
 /** How many windows show each question (one, but for a remount). */
 const mounted = new Map<number, number>();
@@ -71,7 +72,7 @@ export function CommandConfirmWindow({ windowId, params }: AppComponentProps) {
     fitted.current = true;
     if (win.maximized || win.snapped) return;
     const height = Math.round(
-      Math.min(win.height + content.current.offsetHeight - scroller.current.clientHeight, window.innerHeight * 0.85),
+      Math.min(win.height + content.current.offsetHeight - scroller.current.clientHeight, screenRect().height * 0.85),
     );
     if (Math.abs(height - win.height) < 2) return;
     const y = Math.max(0, win.y - Math.round((height - win.height) / 2));

@@ -12,6 +12,7 @@ import { getSystemCursorBridge } from '@/lib/systemCursor';
 import { ScreenLayer } from '@/components/desktop/MonitorsProvider';
 import { useCursorEffectTint } from '@/components/desktop/useCursorEffectTint';
 import { useReducedMotion } from '@/shared/reducedMotion';
+import { screenRect } from '@/lib/monitors';
 
 /** The pointer's own arrow, for Mouse Trails to copy; null until it's known, or outside the shell. */
 function useCursorImage(wanted: boolean, zoom: number): CursorImage | null {
@@ -102,8 +103,9 @@ export function CursorEffectsLayer() {
     cursorEffects.setTint(tint);
   }, [tint]);
 
-  const width = layout?.width ?? window.innerWidth;
-  const height = layout?.height ?? window.innerHeight;
+  // The screen's size: the effects are drawn there, never in the Assistant's area beyond it.
+  const width = layout?.screen.width ?? screenRect().width;
+  const height = layout?.screen.height ?? screenRect().height;
   useEffect(() => {
     cursorEffects.setViewport(width, height);
   }, [width, height]);

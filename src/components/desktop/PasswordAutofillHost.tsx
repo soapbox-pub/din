@@ -11,6 +11,7 @@ import { findGuest } from '@/platform/guest';
 import { formatAddress } from '@/shared/phone';
 import { useGuestBox, type Box } from './guestBox';
 import { bundledIconProps } from '@/shared/iconSizes';
+import { screenRect } from '@/lib/monitors';
 
 const LIST_WIDTH = 320;
 const OFFER_WIDTH = 340;
@@ -226,6 +227,8 @@ function SuggestionList({
   useLayoutEffect(() => setHeight(listRef.current?.offsetHeight ?? 0), [rows.length]);
 
   const { rect } = suggestion;
+  // Kept on the screen, never in the Assistant's area beyond it.
+  const screen = screenRect();
   let left: number;
   let top: number;
   let width = LIST_WIDTH;
@@ -240,13 +243,13 @@ function SuggestionList({
     left = field.left;
     // Below the field, or above it if there's no room below.
     top = field.bottom + 4;
-    if (top + height > window.innerHeight - MARGIN && field.top - height - 4 > MARGIN) top = field.top - height - 4;
+    if (top + height > screen.y + screen.height - MARGIN && field.top - height - 4 > screen.y + MARGIN) top = field.top - height - 4;
   } else {
     // A field inside a frame of its own: where in the page isn't known, so at its top.
     left = box.left + (box.width - width) / 2;
     top = box.top + MARGIN;
   }
-  left = Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
+  left = Math.max(screen.x + MARGIN, Math.min(left, screen.x + screen.width - width - MARGIN));
   const codes = suggestion.kind === 'one-time-code';
   const cards = suggestion.kind === 'card';
 

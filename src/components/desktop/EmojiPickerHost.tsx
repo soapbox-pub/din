@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { SearchField } from '@/shared/appChrome';
 import { focusRing, glassPanel } from '@/shared/appChromeStyles';
 import { Skeleton } from '@/components/ui/skeleton';
+import { screenRect } from '@/lib/monitors';
 
 /** Emoji to a row. */
 const COLUMNS = 9;
@@ -93,13 +94,15 @@ function EmojiPanel({ state }: { state: EmojiPickerState }) {
   const position = useMemo(() => {
     const zoom = config.zoomLevel / 100;
     const anchor = state.anchor ?? (state.point ? { x: state.point.x / zoom, y: state.point.y / zoom, height: 0 } : null);
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const a = anchor ?? { x: vw / 2 - WIDTH / 2, y: vh / 3, height: 0 };
-    const left = Math.min(Math.max(a.x - 24, MARGIN), vw - WIDTH - MARGIN);
+    // Kept on the screen, never in the Assistant's area beyond it.
+    const screen = screenRect();
+    const right = screen.x + screen.width;
+    const bottom = screen.y + screen.height;
+    const a = anchor ?? { x: screen.x + screen.width / 2 - WIDTH / 2, y: screen.y + screen.height / 3, height: 0 };
+    const left = Math.min(Math.max(a.x - 24, screen.x + MARGIN), right - WIDTH - MARGIN);
     let top = a.y + a.height + GAP;
-    if (top + HEIGHT > vh - MARGIN) top = a.y - HEIGHT - GAP;
-    top = Math.min(Math.max(top, MARGIN), vh - HEIGHT - MARGIN);
+    if (top + HEIGHT > bottom - MARGIN) top = a.y - HEIGHT - GAP;
+    top = Math.min(Math.max(top, screen.y + MARGIN), bottom - HEIGHT - MARGIN);
     return { left, top };
   }, [state.anchor, state.point, config.zoomLevel]);
 

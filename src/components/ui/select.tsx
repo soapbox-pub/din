@@ -5,6 +5,7 @@ import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 import { Select as SelectPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -68,6 +69,7 @@ function SelectContent({
   return (
     <SelectPrimitive.Portal container={portalContainer()}>
       <SelectPrimitive.Content
+        collisionBoundary={screenBoundary()}
         data-slot="select-content"
         style={zoomed}
         className={cn(

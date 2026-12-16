@@ -2,6 +2,7 @@ import * as React from "react"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -41,6 +42,7 @@ function TooltipContent({
   return (
     <TooltipPrimitive.Portal container={portalContainer()}>
       <TooltipPrimitive.Content
+        collisionBoundary={screenBoundary()}
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         style={zoomed}

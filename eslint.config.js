@@ -113,6 +113,24 @@ export default defineConfig(
     },
   },
   {
+    // The desktop's window isn't the screen: din-shell runs it on past the
+    // displays into the Assistant's area, where nothing is seen. What's about
+    // the screen goes by screenRect() or useMonitors().screen (src/lib/monitors.ts).
+    // Exempt: what's about the window itself (tracking the monitors in it, a
+    // fullscreen page's fit into it), and useIsMobile, for apps' sidebars,
+    // where the viewport is their own window.
+    name: "app/screen-not-window",
+    files: ["src/components/**/*.{ts,tsx}", "src/lib/**/*.{ts,tsx}", "src/hooks/**/*.{ts,tsx}", "src/contexts/**/*.{ts,tsx}", "src/platform/**/*.{ts,tsx}"],
+    ignores: ["src/lib/monitors.ts", "src/components/desktop/MonitorsProvider.tsx", "src/components/desktop/PageFullscreenHost.tsx", "src/hooks/useIsMobile.tsx", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": ["error", ...["innerWidth", "innerHeight"].map((property) => ({
+        object: "window",
+        property,
+        message: "Din's window runs past the screen into the Assistant's area: use screenRect() or useMonitors().screen (src/lib/monitors.ts).",
+      }))],
+    },
+  },
+  {
     // The one place that knows the guest engine (docs/guest-surfaces.md).
     name: "app/platform",
     files: ["src/platform/**/*.{ts,tsx}"],

@@ -2,6 +2,7 @@ import * as React from "react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
 import { useOverlayZoom } from "./overlayZoom"
 
@@ -28,6 +29,7 @@ function PopoverContent({
   return (
     <PopoverPrimitive.Portal container={portalContainer()}>
       <PopoverPrimitive.Content
+        collisionBoundary={screenBoundary()}
         style={zoomed}
         data-slot="popover-content"
         align={align}
