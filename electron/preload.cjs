@@ -1149,10 +1149,12 @@ const offscreenCanvases = new Map();
 const offscreenPopupCanvases = new Map();
 
 /**
- * The newest frame of each canvas not yet drawn. Frames are drawn once a
- * screen refresh, the newest of them: a page that paints faster than the
- * screen shows (a game, an animation catching up) costs one draw a refresh,
- * and the frames it skips go back to the page at once.
+ * The newest frame of each canvas not yet drawn. A frame is drawn as it
+ * comes, so it's in the screen's next picture, unless one was already
+ * drawn since the last refresh: then it waits for the next, and a newer one
+ * takes its place. A page that paints faster than the screen shows (a
+ * game, an animation catching up) costs a draw a refresh, and the frames it
+ * skips go back to the page at once.
  * @type {Map<HTMLCanvasElement, Electron.SharedTextureImported>}
  */
 const offscreenPending = new Map();
@@ -1169,16 +1171,27 @@ function offscreenDraw(id, texture, popup) {
     texture.release();
     return;
   }
+  // The first frame since the last refresh is drawn now, for the screen's
+  // next picture to have it; any more before that refresh wait for it, the
+  // newest of them drawn then.
+  if (!offscreenDrawQueued) {
+    offscreenDrawQueued = true;
+    offscreenDrawNow(canvas, texture);
+    requestAnimationFrame(offscreenDrawPending);
+    return;
+  }
   offscreenPending.get(canvas)?.release();
   offscreenPending.set(canvas, texture);
-  if (offscreenDrawQueued) return;
-  offscreenDrawQueued = true;
-  requestAnimationFrame(() => {
-    offscreenDrawQueued = false;
-    const frames = [...offscreenPending];
-    offscreenPending.clear();
-    for (const [target, newest] of frames) offscreenDrawNow(target, newest);
-  });
+}
+
+/** The frames that came since the last refresh, drawn at this one. */
+function offscreenDrawPending() {
+  const frames = [...offscreenPending];
+  offscreenPending.clear();
+  for (const [target, newest] of frames) offscreenDrawNow(target, newest);
+  // Drawn something now: the next frame waits for the next refresh too.
+  if (frames.length > 0) requestAnimationFrame(offscreenDrawPending);
+  else offscreenDrawQueued = false;
 }
 
 /**
@@ -1262,13 +1275,14 @@ expose('offscreenPages', {
     if (!input || !OFFSCREEN_INPUT_TYPES.has(input.type)) return;
     /** @type {Record<string, unknown>} */
     const event = { type: input.type };
-    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'clickCount', 'buttons', 'keyCode', 'location', 'selectionStart', 'selectionEnd']) {
+    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'wheelTicksX', 'wheelTicksY', 'clickCount', 'buttons', 'keyCode', 'location', 'selectionStart', 'selectionEnd']) {
       if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];
     }
     for (const key of ['button', 'key', 'code', 'text']) {
       if (typeof input[key] === 'string') event[key] = input[key];
     }
     if (input.repeat === true) event.repeat = true;
+    if (input.precise === true) event.precise = true;
     if (Array.isArray(input.modifiers)) event.modifiers = input.modifiers.filter((m) => typeof m === 'string');
     if (Array.isArray(input.points)) {
       // Each finger's numbers, and no more than hands have.

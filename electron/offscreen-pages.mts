@@ -140,6 +140,11 @@ interface PageInput {
   clickCount?: number;
   deltaX?: number;
   deltaY?: number;
+  /** Notches, Chromium's way (up and left positive); fractions of one for a touchpad. */
+  wheelTicksX?: number;
+  wheelTicksY?: number;
+  /** A touchpad's fine deltas, which the page follows rather than animating a step. */
+  precise?: boolean;
   key?: string;
   code?: string;
   keyCode?: number;
@@ -558,8 +563,12 @@ export function registerOffscreenPages(opts: {
           y: Math.round(y * toDip),
           deltaX: -deltaX * toDip,
           deltaY: -deltaY * toDip,
-          wheelTicksX: -Math.sign(deltaX),
-          wheelTicksY: -Math.sign(deltaY),
+          // The device's own: a mouse's whole notches, a touchpad's
+          // fractions of one, which it scrolls by straight away, as it
+          // would anywhere, where a notch is eased.
+          wheelTicksX: typeof raw.wheelTicksX === 'number' && raw.wheelTicksX !== 0 ? raw.wheelTicksX : -Math.sign(deltaX),
+          wheelTicksY: typeof raw.wheelTicksY === 'number' && raw.wheelTicksY !== 0 ? raw.wheelTicksY : -Math.sign(deltaY),
+          hasPreciseScrollingDeltas: raw.precise === true,
           canScroll: true,
           modifiers: (raw.modifiers ?? []) as Electron.MouseWheelInputEvent['modifiers'],
         });

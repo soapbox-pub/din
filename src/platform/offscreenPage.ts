@@ -60,6 +60,14 @@ export interface PageInput {
   /** Scrolled by, in CSS pixels, as WheelEvent's deltas (down and right are positive). */
   deltaX?: number;
   deltaY?: number;
+  /**
+   * The wheel's notches (a mouse's are whole, up and left positive, as
+   * Chromium's ticks), or fractions of one for a touchpad's fine deltas.
+   */
+  wheelTicksX?: number;
+  wheelTicksY?: number;
+  /** A touchpad's (or another fine device's) deltas, which follow the fingers rather than step. */
+  precise?: boolean;
   key?: string;
   code?: string;
   keyCode?: number;
@@ -538,7 +546,27 @@ export class DinPageElement extends HTMLElement {
     this.addEventListener('wheel', (e) => {
       e.preventDefault();
       const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? this.clientHeight : 1;
-      this.#send({ type: 'mouseWheel', ...this.#at(e), deltaX: e.deltaX * unit, deltaY: e.deltaY * unit, modifiers: modifiersOf(e) });
+      // Chromium's own: a mouse's notch is 120 of these, a touchpad's
+      // movement whatever fraction of that it comes to.
+      const legacy = e as WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number };
+      // How many, from it; which way, from the deltas, as its sign isn't
+      // the same for every event (a made-up one's is the deltas').
+      const ticksX = -Math.sign(e.deltaX) * Math.abs(legacy.wheelDeltaX ?? 0) / 120;
+      const ticksY = -Math.sign(e.deltaY) * Math.abs(legacy.wheelDeltaY ?? 0) / 120;
+      // Ctrl+wheel zooms (a touchpad's pinch comes as one too), which
+      // Chromium does only for a notch.
+      const notched = e.ctrlKey || e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+        (Number.isInteger(ticksX) && Number.isInteger(ticksY) && (ticksX !== 0 || ticksY !== 0));
+      this.#send({
+        type: 'mouseWheel',
+        ...this.#at(e),
+        deltaX: e.deltaX * unit,
+        deltaY: e.deltaY * unit,
+        wheelTicksX: ticksX,
+        wheelTicksY: ticksY,
+        precise: !notched,
+        modifiers: modifiersOf(e),
+      });
     }, { passive: false });
     const key = (type: 'keyDown' | 'keyUp', e: KeyboardEvent) => {
       // The input method's (in the field above): what it makes of them comes as text.
