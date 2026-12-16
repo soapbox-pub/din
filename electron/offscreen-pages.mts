@@ -90,6 +90,8 @@ interface Page {
   dropFrame: { session?: string } | null;
   /** The frame that asked for (or holds) the pointer lock: its session and context, to answer it. */
   lockFrame: { session?: string; contextId: number } | null;
+  /** A selection a finger made, whose handles the element shows: its frame, and the timer following it. */
+  touchSelection: { frame: { session?: string; dx: number; dy: number }; timer: NodeJS.Timeout } | null;
   /** When the user last pressed a button in the page: a pointer lock asked for long after isn't theirs. */
   pressedAt: number;
   /** The locked pointer's movement not yet handed to the page, and whether a hand-over is on its way. */
@@ -510,6 +512,46 @@ interface PagePinch {
   at: { x: number; y: number };
 }
 
+/**
+ * Run in a frame: where its selection begins and ends (each the bottom of
+ * its line, and the line's height), in the frame's CSS pixels, or null
+ * where there's none to show handles for (none, collapsed, or in a field,
+ * whose own selection has no place to give).
+ */
+const SELECTION_BOUNDS = `(() => {
+  const s = getSelection();
+  const active = document.activeElement;
+  if (!s || s.rangeCount === 0 || s.isCollapsed || active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return null;
+  const rects = [...s.getRangeAt(0).getClientRects()].filter((r) => r.width > 0 || r.height > 0);
+  if (rects.length === 0) return null;
+  const a = rects[0];
+  const b = rects[rects.length - 1];
+  return { start: { x: a.left, y: a.bottom, height: a.height }, end: { x: b.right, y: b.bottom, height: b.height } };
+})()`;
+
+/**
+ * Run in a frame: move one end of its selection (WHICH, start or end) to
+ * the text at a point (X, Y), the other end staying, never crossing it.
+ */
+const MOVE_SELECTION_END = `(() => {
+  const s = getSelection();
+  const p = document.caretPositionFromPoint(X, Y);
+  if (!s || s.rangeCount === 0 || !p) return;
+  const r = s.getRangeAt(0);
+  const at = document.createRange();
+  at.setStart(p.offsetNode, p.offset);
+  if (WHICH === 'start') {
+    if (at.compareBoundaryPoints(Range.START_TO_END, r) >= 0) return;
+    s.setBaseAndExtent(r.endContainer, r.endOffset, p.offsetNode, p.offset);
+  } else {
+    if (at.compareBoundaryPoints(Range.START_TO_START, r) <= 0) return;
+    s.setBaseAndExtent(r.startContainer, r.startOffset, p.offsetNode, p.offset);
+  }
+})(); void 0`;
+
+/** How often a touch selection's handles follow it (its page scrolling, its words changing). */
+const SELECTION_FOLLOW_MS = 120;
+
 /** How far the emulator's drag goes before it's a pinch: past its touch slop. */
 const PINCH_SLOP = 24;
 /** The emulator's pinch: its scale is e^(this x how far its drag has risen). */
@@ -786,6 +828,7 @@ export function registerOffscreenPages(opts: {
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
       lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
       frames: new PageFrames(contents.debugger), pointerQueue: Promise.resolve(), hover: null, capture: null, dropFrame: null,
+      touchSelection: null,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -1309,6 +1352,13 @@ export function registerOffscreenPages(opts: {
       page.touch = null;
       pointer('mouseReleased', state.last, 'left', 0);
       emulate(false);
+      // A long press selects a word (Chromium's own): its handles show.
+      if (raw.type !== 'touchCancel' && !state.moved && Date.now() - state.at >= TAP_MS) {
+        pointerInput(page, () => {
+          setTimeout(() => followTouchSelection(page, state.frame), SELECTION_FOLLOW_MS);
+        });
+        return;
+      }
       // In a frame of another process the emulator's own tap is a click.
       if (raw.type === 'touchCancel' || state.moved || Date.now() - state.at >= TAP_MS || state.frame.session !== undefined) return;
       pointer('mouseMoved', state.start, 'none', 0);
@@ -1668,6 +1718,48 @@ export function registerOffscreenPages(opts: {
   ipcMain.on('offscreen:pointer-lock', (event, id, locked: unknown) => {
     const page = pageFor(event, id);
     if (page && typeof locked === 'boolean') answerPointerLock(page, locked);
+  });
+
+  // Touch selection handles: a selection a finger made shows a handle at
+  // each end (the element draws them, as Chromium draws them only in a
+  // window of the page's own), which follow it while it's there, and
+  // dragging one moves that end to the text under the finger.
+  const followTouchSelection = (page: Page, frame: { session?: string; dx: number; dy: number }) => {
+    if (page.touchSelection) clearTimeout(page.touchSelection.timer);
+    const contents = page.contents;
+    const look = async () => {
+      if (contents.isDestroyed()) return;
+      const result = (await contents.debugger
+        .sendCommand('Runtime.evaluate', { expression: SELECTION_BOUNDS, returnByValue: true }, frame.session)
+        .catch(() => null)) as { result?: { value?: { start: { x: number; y: number; height: number }; end: { x: number; y: number; height: number } } | null } } | null;
+      const bounds = result?.result?.value;
+      if (!bounds) {
+        page.touchSelection = null;
+        send(contents.id, 'touch-selection', { shown: false });
+        return;
+      }
+      // The frame's CSS pixels to the element's.
+      const toElement = (contents.getZoomFactor() || 1) / shellZoom(opts.shell());
+      const place = (p: { x: number; y: number; height: number }) => ({
+        x: (p.x + frame.dx) * toElement,
+        y: (p.y + frame.dy) * toElement,
+        height: p.height * toElement,
+      });
+      send(contents.id, 'touch-selection', { shown: true, start: place(bounds.start), end: place(bounds.end) });
+      page.touchSelection = { frame, timer: setTimeout(() => void look(), SELECTION_FOLLOW_MS) };
+    };
+    page.touchSelection = { frame, timer: setTimeout(() => void look(), 0) };
+  };
+  ipcMain.on('offscreen:selection-handle', (event, id, which: unknown, rawX: unknown, rawY: unknown) => {
+    const page = pageFor(event, id);
+    const selection = page?.touchSelection;
+    if (!page || !selection || (which !== 'start' && which !== 'end')) return;
+    const toCss = shellZoom(opts.shell()) / (page.contents.getZoomFactor() || 1);
+    const x = finite(rawX, -1e5, 1e5, 0) * toCss - selection.frame.dx;
+    const y = finite(rawY, -1e5, 1e5, 0) * toCss - selection.frame.dy;
+    const code = MOVE_SELECTION_END.replace('WHICH', JSON.stringify(which)).replace('X', String(x)).replace('Y', String(y));
+    pointerInput(page, () => toFrame(page, selection.frame.session, 'Runtime.evaluate', { expression: code }));
+    followTouchSelection(page, selection.frame);
   });
 
   // A drag from somewhere else (an app's text or link, the desktop's) over

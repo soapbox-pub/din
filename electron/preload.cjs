@@ -1320,6 +1320,18 @@ expose('offscreenPages', {
       typeof effect === 'string' ? effect : undefined);
   },
   /**
+   * A touch selection's handle dragged (its touch-selection event): that end
+   * of the selection goes to the text at a point in the element's CSS pixels.
+   * @param {number} id
+   * @param {'start' | 'end'} which
+   * @param {number} x
+   * @param {number} y
+   */
+  selectionHandle: (id, which, x, y) => {
+    if (which !== 'start' && which !== 'end') return;
+    ipcRenderer.send('offscreen:selection-handle', id, which, Number(x), Number(y));
+  },
+  /**
    * Whether the element holds the pointer lock the page asked for (its
    * pointer-lock event), or has let it go.
    * @param {number} id

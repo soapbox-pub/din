@@ -129,6 +129,8 @@ export interface OffscreenPagesBridge {
   resize(id: number, width: number, height: number, pixelRatio: number): void;
   setVisible(id: number, visible: boolean): void;
   input(id: number, input: PageInput): void;
+  /** A touch selection's handle dragged: that end of the selection goes to the text at a point. */
+  selectionHandle(id: number, which: 'start' | 'end', x: number, y: number): void;
   /** Whether the element holds the pointer lock the page asked for, or has let it go. */
   pointerLock(id: number, locked: boolean): void;
   /** A drag from somewhere else over the page: moving over it (its types), leaving it, or dropped there (its data). */
@@ -289,6 +291,9 @@ function dragLabel(items: DragItem[]): string {
   return text.length > 60 ? text.slice(0, 59) + '…' : text;
 }
 
+/** A touch selection handle's size, in CSS pixels: a fingertip's. */
+const HANDLE_SIZE = 22;
+
 /** The elements that hear the desktop's pointerlockchange: each once. */
 const lockWatched = new WeakSet<Element>();
 
@@ -318,6 +323,8 @@ export class DinPageElement extends HTMLElement {
   #fit: { width: number; height: number } | null = null;
   /** The mouse buttons down, as of the last mouse event here. */
   #buttons = 0;
+  /** The handles of a selection a finger made, at its ends. */
+  #handles: { start: HTMLElement; end: HTMLElement } | null = null;
   /** The page holds the pointer lock (the element has it for the page). */
   #locked = false;
   /** Where the pointer last was over the page, in the viewport, for its tooltip. */
@@ -517,6 +524,10 @@ export class DinPageElement extends HTMLElement {
     if (event.type === 'pointer-lock') {
       if (event.detail.lock === true) void this.#lockPointer(event.detail.unadjusted === true);
       else this.#unlockPointer();
+      return;
+    }
+    if (event.type === 'touch-selection') {
+      this.#showHandles(event.detail);
       return;
     }
     if (event.type === 'tooltip') {
@@ -803,6 +814,75 @@ export class DinPageElement extends HTMLElement {
       if (this.contains(e.relatedTarget as Node | null)) return;
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'blur', []).catch(() => {});
     });
+  }
+
+  // --- Touch selection handles. ---
+  //
+  // A word a long press selects (Chromium's own) has a handle at each end,
+  // as Chrome on a touchscreen draws them; dragging one moves that end to
+  // the text under it (main does: offscreen:selection-handle), and they
+  // follow the selection till it's gone. Drawn here, over the page, as
+  // Chromium draws them only in a window of the page's own.
+
+  #showHandles(detail: Record<string, unknown>): void {
+    type End = { x: number; y: number; height: number };
+    const isEnd = (v: unknown): v is End =>
+      !!v && typeof v === 'object' && ['x', 'y', 'height'].every((k) => Number.isFinite((v as Record<string, unknown>)[k]));
+    if (detail.shown !== true || !isEnd(detail.start) || !isEnd(detail.end)) {
+      this.#handles?.start.remove();
+      this.#handles?.end.remove();
+      this.#handles = null;
+      return;
+    }
+    const handles = (this.#handles ??= { start: this.#makeHandle('start'), end: this.#makeHandle('end') });
+    // A teardrop under the line, its point at the selection's end: the
+    // start's leaning left, the end's right.
+    const place = (el: HTMLElement, at: End) => {
+      el.style.transform = `translate(${at.x - (el === handles.start ? HANDLE_SIZE : 0)}px, ${at.y}px)`;
+    };
+    place(handles.start, detail.start);
+    place(handles.end, detail.end);
+  }
+
+  #makeHandle(which: 'start' | 'end'): HTMLElement {
+    const el = document.createElement('div');
+    el.setAttribute('aria-hidden', 'true');
+    Object.assign(el.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: `${HANDLE_SIZE}px`,
+      height: `${HANDLE_SIZE}px`,
+      background: 'var(--primary, #1a73e8)',
+      borderRadius: which === 'start' ? '50% 0 50% 50%' : '0 50% 50% 50%',
+      boxShadow: '0 1px 3px rgb(0 0 0 / 0.3)',
+      touchAction: 'none',
+      zIndex: '1',
+    });
+    // The finger's on the handle, not the page: its moves go to the handle,
+    // and the selection's end follows the tip, just above the finger.
+    const move = (e: PointerEvent) => {
+      if (this.#id === null) return;
+      const at = this.#at(e);
+      const tipX = at.x + (which === 'start' ? HANDLE_SIZE / 2 : -HANDLE_SIZE / 2);
+      window.dinos?.offscreenPages?.selectionHandle(this.#id, which, tipX, at.y - HANDLE_SIZE / 2 - 4);
+    };
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (el.hasPointerCapture(e.pointerId)) move(e);
+    });
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'mousedown', 'mouseup']) {
+      el.addEventListener(type, (e) => {
+        e.stopPropagation();
+        if (e.cancelable) e.preventDefault();
+      }, { passive: false });
+    }
+    this.shadowRoot?.appendChild(el);
+    return el;
   }
 
   // --- Pointer lock. ---
