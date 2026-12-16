@@ -1316,6 +1316,26 @@ expose('offscreenPages', {
       typeof effect === 'string' ? effect : undefined);
   },
   /**
+   * A drag from somewhere else (an app, the desktop) over the page, at a
+   * point in its element's CSS pixels: moving over it (its types, as data
+   * can't be read till the drop), leaving it, or dropped there (its data).
+   * @param {number} id
+   * @param {'over' | 'leave' | 'drop'} type
+   * @param {number} x
+   * @param {number} y
+   * @param {{ type: string, data: string }[]} items
+   * @param {number} operations the protocol's mask of what the drag allows
+   * @param {string[]} modifiers
+   */
+  dropInto: (id, type, x, y, items, operations, modifiers) => {
+    if (type !== 'over' && type !== 'leave' && type !== 'drop') return;
+    const list = Array.isArray(items)
+      ? items.filter((item) => typeof item?.type === 'string' && typeof item.data === 'string').map((item) => ({ type: item.type, data: item.data }))
+      : [];
+    ipcRenderer.send('offscreen:drop-into', id, type, Number(x), Number(y), list, Number(operations),
+      Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : []);
+  },
+  /**
    * A screen reader acting on the page's mirror (its ax-tree event): click
    * a node, or focus it, in the page.
    * @param {number} id

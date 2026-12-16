@@ -73,6 +73,8 @@ interface Page {
   mouseHeld: boolean;
   /** A drag out of the page, under way: see offscreen:drag. */
   drag: PageDrag | null;
+  /** A drag from somewhere else (an app, the desktop) is over the page: see offscreen:drop-into. */
+  dropping: boolean;
   /** Its accessibility tree being sent to its element, while a screen reader runs: see axStart. */
   ax: PageAx | null;
   /** The DevTools sessions of its frames in other processes (a cross-site iframe's), by session id. */
@@ -613,7 +615,7 @@ export function registerOffscreenPages(opts: {
     const id = contents.id;
     const page: Page = {
       win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
-      frameSessions: new Set(), tooltipFrame: null,
+      frameSessions: new Set(), tooltipFrame: null, dropping: false,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -1173,6 +1175,40 @@ export function registerOffscreenPages(opts: {
         source.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }),
       ]).catch(() => {});
     });
+  });
+
+  // A drag from somewhere else (an app's text or link, the desktop's) over
+  // the page, as the desktop has it from the element: played into the page
+  // as Chromium would a drag from another window, entering it, moving over
+  // it, leaving it (a move to -1, -1, its dragleave) or dropped there. Its
+  // data can't be read till it's dropped, so moves carry its types alone,
+  // and the drop all of it.
+  ipcMain.on('offscreen:drop-into', (event, id, rawType: unknown, rawX: unknown, rawY: unknown, rawItems: unknown, rawMask: unknown, rawModifiers: unknown) => {
+    const page = pageFor(event, id);
+    const type = rawType === 'over' || rawType === 'leave' || rawType === 'drop' ? rawType : null;
+    if (!page || !type || page.drag) return;
+    const contents = page.contents;
+    const toCss = shellZoom(opts.shell()) / (contents.getZoomFactor() || 1);
+    const x = finite(rawX, -1e5, 1e5, 0) * toCss;
+    const y = finite(rawY, -1e5, 1e5, 0) * toCss;
+    const items = (Array.isArray(rawItems) ? rawItems : []).slice(0, 32).flatMap((raw) => {
+      const item = raw as { type?: unknown; data?: unknown };
+      return typeof item?.type === 'string' && typeof item.data === 'string' ? [{ mimeType: item.type, data: item.data }] : [];
+    });
+    const data = { items, dragOperationsMask: finite(rawMask, 0, 255, 1) };
+    const modifiers = modifierBits(Array.isArray(rawModifiers) ? rawModifiers.filter((m): m is string => typeof m === 'string') : []);
+    const play = (kind: string, px: number, py: number) => {
+      if (!contents.debugger.isAttached() && !holdDebugger(contents, INPUT_HOLDER)) return;
+      contents.debugger.sendCommand('Input.dispatchDragEvent', { type: kind, x: px, y: py, data, modifiers }).catch(() => {});
+    };
+    if (type === 'leave') {
+      if (page.dropping) play('dragOver', -1, -1);
+      page.dropping = false;
+      return;
+    }
+    if (!page.dropping) play('dragEnter', x, y);
+    page.dropping = type === 'over';
+    play(type === 'drop' ? 'drop' : 'dragOver', x, y);
   });
 
   // The tooltip under the pointer changed (ime-preload.cjs, in each frame of

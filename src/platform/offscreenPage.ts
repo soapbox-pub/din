@@ -125,6 +125,16 @@ export interface OffscreenPagesBridge {
   resize(id: number, width: number, height: number, pixelRatio: number): void;
   setVisible(id: number, visible: boolean): void;
   input(id: number, input: PageInput): void;
+  /** A drag from somewhere else over the page: moving over it (its types), leaving it, or dropped there (its data). */
+  dropInto(
+    id: number,
+    type: 'over' | 'leave' | 'drop',
+    x: number,
+    y: number,
+    items: { type: string; data: string }[],
+    operations: number,
+    modifiers: string[],
+  ): void;
   /** A screen reader acting on the page's mirror: click a node, or focus it, in the page. */
   ax(id: number, dom: number, action: 'click' | 'focus'): void;
   /** Carry on a drag the page started: over a page or an app (target), or the desktop's own surfaces (null). */
@@ -239,6 +249,14 @@ function pointIn(el: HTMLElement, e: { clientX: number; clientY: number }): { x:
   const scaleX = rect.width > 0 ? el.clientWidth / rect.width : 1;
   const scaleY = rect.height > 0 ? el.clientHeight / rect.height : 1;
   return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
+}
+
+/** What a drag allows (DataTransfer.effectAllowed), as the protocol's mask: copy 1, link 2, move 16. */
+function operationsOf(data: DataTransfer | null): number {
+  const allowed = data?.effectAllowed ?? 'all';
+  if (allowed === 'none') return 0;
+  if (allowed === 'all' || allowed === 'uninitialized') return 1 | 2 | 16;
+  return (allowed.includes('opy') ? 1 : 0) | (allowed.includes('ink') ? 2 : 0) | (allowed.includes('ove') ? 16 : 0);
 }
 
 /** What a page's drag carries (its drag-started event): each type's data, and a link's title. */
@@ -661,6 +679,7 @@ export class DinPageElement extends HTMLElement {
       }
       this.#send({ type: 'mouseMove', ...this.#at(e), buttons: e.buttons, modifiers: modifiersOf(e) });
     });
+    this.#listenToDropsIn();
     // The pointer taken away mid-drag (the window went, another grab): the drag's off.
     this.addEventListener('lostpointercapture', () => {
       if (this.#drag) this.#endDrag(null);
@@ -761,6 +780,45 @@ export class DinPageElement extends HTMLElement {
     this.addEventListener('focusout', (e) => {
       if (this.contains(e.relatedTarget as Node | null)) return;
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'blur', []).catch(() => {});
+    });
+  }
+
+  // --- A drag from somewhere else into the page. ---
+  //
+  // A drag the system carries (an app's text or link, the desktop's) comes
+  // to this element, not the page, which is in no window: its events go on
+  // to the page (main plays them in), with its types while it moves and its
+  // data when it's dropped, which is when a drag's data can be read. Din's
+  // own drags of files have a cover of their own over the page
+  // (GuestSurface), and its private types aren't passed on.
+
+  #listenToDropsIn(): void {
+    const typesOf = (data: DataTransfer | null) =>
+      [...(data?.types ?? [])].filter((type) => type !== 'Files' && !type.startsWith('application/x-din'));
+    const send = (type: 'over' | 'leave' | 'drop', e: DragEvent, items: { type: string; data: string }[]) => {
+      if (this.#id === null) return;
+      const at = this.#at(e);
+      window.dinos?.offscreenPages?.dropInto(this.#id, type, at.x, at.y, items, operationsOf(e.dataTransfer), modifiersOf(e));
+    };
+    const over = (e: DragEvent) => {
+      if (!e.isTrusted || this.#drag) return;
+      const types = typesOf(e.dataTransfer);
+      if (types.length === 0) return;
+      e.preventDefault();
+      send('over', e, types.map((type) => ({ type, data: '' })));
+    };
+    this.addEventListener('dragenter', over);
+    this.addEventListener('dragover', over);
+    this.addEventListener('dragleave', (e) => {
+      if (!e.isTrusted || this.#drag || this.contains(e.relatedTarget as Node | null)) return;
+      send('leave', e, []);
+    });
+    this.addEventListener('drop', (e) => {
+      if (!e.isTrusted || this.#drag) return;
+      const types = typesOf(e.dataTransfer);
+      if (types.length === 0) return;
+      e.preventDefault();
+      send('drop', e, types.map((type) => ({ type, data: e.dataTransfer?.getData(type) ?? '' })));
     });
   }
 
