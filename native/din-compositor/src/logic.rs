@@ -38,7 +38,7 @@ use smithay::{
 
 use crate::{
     canvas::{Canvas, Patch},
-    clipboard::{Contents, URI_LIST},
+    clipboard::Contents,
     direct::{DirectChannel, Reply},
     gpu::physical_size,
     state::{KeyboardFocus, Popup, PopupShell, State, Toplevel, is_xwayland},
@@ -1192,20 +1192,19 @@ impl State {
         self.set_x11_clipboard(contents);
     }
 
-    /// Files dragged from the shell came over window `id`: the drag starts
-    /// here (a server-side one, as if the compositor itself were dragging),
-    /// or carries on into this window.
-    fn drag_enter(&mut self, id: u32, x: f64, y: f64, files: Vec<String>) {
+    /// Something dragged from the shell (files from Files, or a web page's
+    /// text and links) came over window `id`: the drag starts here (a
+    /// server-side one, as if the compositor itself were dragging), or
+    /// carries on into this window.
+    fn drag_enter(&mut self, id: u32, x: f64, y: f64, contents: Option<Contents>) {
         if !self.dragging {
-            if files.is_empty() {
-                return;
-            }
+            let Some(contents) = contents else { return };
             if self.seat.get_pointer().is_none() {
                 return;
             }
             let (location, _) = self.hit(id, x, y);
-            let drag = std::sync::Arc::new(Contents::files(files));
-            let metadata = SourceMetadata { mime_types: vec![URI_LIST.into()], dnd_action: DndAction::Copy };
+            let metadata = SourceMetadata { mime_types: contents.mime_types(false), dnd_action: DndAction::Copy };
+            let drag = std::sync::Arc::new(contents);
             self.drag = Some(drag);
             self.dragging = true;
             // The button the drag is held by went down in the shell, and
@@ -1303,12 +1302,7 @@ impl State {
                     self.set_clipboard(contents);
                 }
             }
-            "drag-enter" => {
-                let files = message["files"].as_array().map(|files| {
-                    files.iter().filter_map(Value::as_str).filter(|p| p.starts_with('/')).map(String::from).collect()
-                });
-                self.drag_enter(id, num("x"), num("y"), files.unwrap_or_default());
-            }
+            "drag-enter" => self.drag_enter(id, num("x"), num("y"), Contents::from_drag(message)),
             "drag-drop" => {
                 if self.dragging {
                     self.motion(id, num("x"), num("y"), None);

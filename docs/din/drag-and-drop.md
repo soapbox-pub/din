@@ -143,9 +143,9 @@ which the app's other windows read in their `drop`, and a `dragend` whose
 |---|---|
 | App → app | The token, as above |
 | App → web page or nsite | The desktop replays the drop into the page as real files through the DevTools protocol (`guestFileDrop` in `electron/main.mts`): while a drag of files is registered, `GuestSurface` covers pages that take file drops and forwards the drag there |
-| App → native window | The desktop hands the paths to the embedded display, which drags them on into the app: by Wayland's data device, or by XDND for an X app on Xwayland (`native/din-compositor/src/xdnd.rs`) |
+| App → native window | The desktop hands the paths to the embedded display, which drags them on into the app: by Wayland's data device, or by XDND for an X app on Xwayland (`native/din-compositor/src/xdnd.rs`). A web page's drag goes the same way with its text, links (a `text/uri-list` of them) and HTML |
 | App → Dock tile | The desktop takes the drop and opens the files in the tile's app, if it opens them (`src/lib/dockDrop.ts`) |
-| Web page → app | An ordinary web drag: read `e.dataTransfer`. A page's drag (a Web Browser tab is a page Din draws, `<din-page>`) is carried by the desktop and played into the app, or another page, through the DevTools protocol, and fired as drag events over the desktop's own surfaces (`docs/guest-surfaces.md`); the page's `dragend` says how a drop elsewhere went, as a drag the system carried would. Not yet into a native window |
+| Web page → app | An ordinary web drag: read `e.dataTransfer`. A page's drag (a Web Browser tab is a page Din draws, `<din-page>`) is carried by the desktop and played into the app, or another page, through the DevTools protocol, and fired as drag events over the desktop's own surfaces (`docs/guest-surfaces.md`); the page's `dragend` says how a drop elsewhere went, as a drag the system carried would. Over a native app's window it goes on into the app as its text, links and HTML (below) |
 | Desktop (Screenshot's thumbnail) → app | The desktop starts a Din drag itself; targets can't tell the difference |
 
 ## How the drag crosses processes

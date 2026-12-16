@@ -1,10 +1,11 @@
 //! What the clipboard (or a drag) carries between Din and apps: text, files,
-//! and images.
+//! images, and (dragged from a web page) links and HTML.
 //!
 //! Files travel the way file managers pass them: as a text/uri-list of
 //! file:// URIs, plus GNOME's x-special/gnome-copied-files, which also says
 //! whether they were cut, and their paths as text for apps that only paste
-//! text (terminals, editors). Images are PNG.
+//! text (terminals, editors). Images are PNG. Web links dragged from a page
+//! are a text/uri-list of their own (with no files), as a browser drags them.
 //!
 //! The shell speaks JSON: `{ text, files: [paths], cut, image: base64 PNG }`,
 //! any of them absent.
@@ -32,6 +33,7 @@ const X11_TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "ST
 pub const URI_LIST: &str = "text/uri-list";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const PNG: &str = "image/png";
+const HTML: &str = "text/html";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Contents {
@@ -41,12 +43,38 @@ pub struct Contents {
     /// The files were cut rather than copied.
     pub cut: bool,
     pub image: Option<Vec<u8>>,
+    /// Web links (a link dragged from a page), offered as a URI list when there are no files.
+    pub links: Vec<String>,
+    /// HTML (a selection dragged from a page).
+    pub html: Option<String>,
 }
 
 impl Contents {
-    /// Files to drag into an app.
-    pub fn files(paths: Vec<String>) -> Self {
-        Self { files: paths, ..Self::default() }
+    /// What the shell drags into an app: files (from Files), or a web
+    /// page's text, links and HTML. None if it carries nothing usable.
+    pub fn from_drag(message: &Value) -> Option<Self> {
+        let text = |key: &str| {
+            message
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty() && text.len() as u64 <= MAX_TEXT_BYTES)
+                .map(String::from)
+        };
+        let links = message
+            .get("links")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|link| is_link(link))
+                    .take(256)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let contents = Self { text: text("text"), files: paths(message.get("files")), links, html: text("html"), ..Self::default() };
+        (!contents.is_empty()).then_some(contents)
     }
 
     /// The clipboard the shell sent, or None if it carries nothing usable.
@@ -62,12 +90,12 @@ impl Contents {
             .and_then(Value::as_str)
             .and_then(|data| data_encoding::BASE64.decode(data.as_bytes()).ok())
             .filter(|png| !png.is_empty() && png.len() as u64 <= MAX_IMAGE_BYTES);
-        let contents = Self { text, files, cut: message["cut"] == true, image };
+        let contents = Self { text, files, cut: message["cut"] == true, image, ..Self::default() };
         (!contents.is_empty()).then_some(contents)
     }
 
     fn is_empty(&self) -> bool {
-        self.text.is_none() && self.files.is_empty() && self.image.is_none()
+        self.text.is_none() && self.files.is_empty() && self.image.is_none() && self.links.is_empty() && self.html.is_none()
     }
 
     /// The message telling the shell what an app copied.
@@ -91,9 +119,14 @@ impl Contents {
         let mut mimes = Vec::new();
         if !self.files.is_empty() {
             mimes.extend([URI_LIST, GNOME_FILES]);
+        } else if !self.links.is_empty() {
+            mimes.push(URI_LIST);
         }
         if self.image.is_some() {
             mimes.push(PNG);
+        }
+        if self.html.is_some() {
+            mimes.push(HTML);
         }
         if self.text.is_some() {
             mimes.extend(if x11 { &X11_TEXT_TYPES[..] } else { &TEXT_MIME_TYPES[..] });
@@ -105,8 +138,12 @@ impl Contents {
     pub fn bytes(&self, mime: &str) -> Option<Vec<u8>> {
         let uris = || self.files.iter().map(|path| file_uri(path)).collect::<Vec<_>>();
         match mime {
+            URI_LIST if self.files.is_empty() && !self.links.is_empty() => {
+                Some(self.links.iter().map(|link| format!("{link}\r\n")).collect::<String>().into_bytes())
+            }
             _ if self.files.is_empty() && (mime == URI_LIST || mime == GNOME_FILES) => None,
             URI_LIST => Some(uris().iter().map(|uri| format!("{uri}\r\n")).collect::<String>().into_bytes()),
+            HTML => self.html.as_ref().map(|html| html.as_bytes().to_vec()),
             GNOME_FILES => {
                 let op = if self.cut { "cut" } else { "copy" };
                 Some(std::iter::once(op.to_string()).chain(uris()).collect::<Vec<_>>().join("\n").into_bytes())
@@ -197,6 +234,13 @@ pub fn read_from_app(
     });
 }
 
+/// A web link fit for a URI list: one line, of a scheme with no surprises.
+fn is_link(link: &str) -> bool {
+    link.len() <= 8192
+        && !link.chars().any(char::is_control)
+        && ["http://", "https://", "mailto:", "nostr:", "magnet:", "ftp://"].iter().any(|scheme| link.starts_with(scheme))
+}
+
 /// Absolute paths from a JSON array.
 fn paths(value: Option<&Value>) -> Vec<String> {
     value
@@ -256,7 +300,7 @@ mod tests {
 
     #[test]
     fn files_round_trip() {
-        let contents = Contents::files(vec!["/home/din/a b/ü#.png".into()]);
+        let contents = Contents { files: vec!["/home/din/a b/ü#.png".into()], ..Contents::default() };
         let list = String::from_utf8(contents.bytes(URI_LIST).unwrap()).unwrap();
         assert_eq!(list, "file:///home/din/a%20b/%C3%BC%23.png\r\n");
         let copied = String::from_utf8(contents.bytes(GNOME_FILES).unwrap()).unwrap();
@@ -264,6 +308,21 @@ mod tests {
         assert_eq!(parsed.files, contents.files);
         assert!(parsed.cut);
         assert!(copied.starts_with("copy\n"));
+    }
+
+    #[test]
+    fn dragged_from_a_page() {
+        let message = json!({ "text": "Example", "links": ["https://example.com/a", "javascript:alert(1)", "https://x/\nevil"], "html": "<a href=\"https://example.com/a\">Example</a>" });
+        let contents = Contents::from_drag(&message).unwrap();
+        assert_eq!(contents.links, vec!["https://example.com/a".to_string()]);
+        assert_eq!(contents.mime_types(false)[0], URI_LIST);
+        assert_eq!(contents.bytes(URI_LIST).unwrap(), b"https://example.com/a\r\n".to_vec());
+        assert!(contents.bytes(GNOME_FILES).is_none());
+        assert!(contents.mime_types(false).iter().any(|m| m == HTML));
+        assert_eq!(contents.bytes("text/plain").unwrap(), b"Example".to_vec());
+        let files = Contents::from_drag(&json!({ "files": ["/home/din/a"] })).unwrap();
+        assert_eq!(files.bytes(URI_LIST).unwrap(), b"file:///home/din/a\r\n".to_vec());
+        assert!(Contents::from_drag(&json!({ "links": ["file:///etc/passwd"] })).is_none());
     }
 
     #[test]

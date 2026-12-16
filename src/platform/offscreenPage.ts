@@ -860,8 +860,17 @@ export class DinPageElement extends HTMLElement {
     this.#dragOverDesktop(null, 'cancel', e);
     if (this.#id !== null) window.dinos?.offscreenPages?.drag(this.#id, 'cancel', null, []);
     drag.ended = true;
+    this.#dragEnded(drag);
+  }
+
+  /**
+   * The drag's over: the desktop hears it as a drag's source would say so
+   * (dragend), so what it handed on (a native app's drag) ends too.
+   */
+  #dragEnded(drag: PageDrag): void {
     setTabDragLabel(null);
     setDragPoint(null);
+    this.dispatchEvent(new DragEvent('dragend', { bubbles: true, composed: true, dataTransfer: drag.data }));
   }
 
   /** The button's let go (e, where it's dropped), or the drag's off (null). */
@@ -869,12 +878,14 @@ export class DinPageElement extends HTMLElement {
     const drag = this.#drag;
     if (!drag) return;
     if (!drag.ended) {
-      if (e) this.#dragTo(e, 'drop');
-      else this.#callOffDrag(new MouseEvent('mouseup'));
+      if (e) {
+        this.#dragTo(e, 'drop');
+        this.#dragEnded(drag);
+      } else {
+        this.#callOffDrag(new MouseEvent('mouseup'));
+      }
     }
     this.#drag = null;
-    setTabDragLabel(null);
-    setDragPoint(null);
   }
 
   // --- A <webview>'s methods, as guest.ts uses them. ---

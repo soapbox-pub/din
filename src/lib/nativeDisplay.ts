@@ -1019,17 +1019,45 @@ async function receiveClipboard(message: Extract<WorkerMessage, { type: 'clipboa
 }
 
 // ---------------------------------------------------------------------------
-// Drag and drop (Files into apps)
+// Drag and drop (Files, and web pages' text and links, into apps)
 // ---------------------------------------------------------------------------
 
-/** Whether files dragged from the shell are in the compositor's hands. */
+/** Whether a drag from the shell is in the compositor's hands. */
 let dragging = false;
 
+/** What a drag into an app carries: files (from Files), or a web page's text, links and HTML. */
+export interface NativeDrag {
+  files?: string[];
+  text?: string;
+  links?: string[];
+  html?: string;
+}
+
 /**
- * Files dragged from Files are over window `id` at (x, y): the drag goes
- * on into the app (starting there, the first time).
+ * What a drag carries that an app can take, from its DataTransfer, if it
+ * can be read while it's dragged: a web page's drag, which Din carries
+ * itself (a <din-page>'s: src/platform/offscreenPage.ts). A drag the
+ * system carries can't be read till it's dropped.
  */
-export function sendNativeDragOver(id: number, x: number, y: number, files: string[]): void {
+export function nativeDragOf(data: DataTransfer | null): NativeDrag | null {
+  if (!data) return null;
+  const links = data
+    .getData('text/uri-list')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+  const text = data.getData('text/plain');
+  const html = data.getData('text/html');
+  if (links.length === 0 && !text && !html) return null;
+  return { ...(links.length > 0 ? { links } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}) };
+}
+
+/**
+ * Something dragged in Din (files from Files, a web page's text or link)
+ * is over window `id` at (x, y): the drag goes on into the app (starting
+ * there, the first time).
+ */
+export function sendNativeDragOver(id: number, x: number, y: number, drag: NativeDrag): void {
   if (!dragging) {
     dragging = true;
     // However the drag ends - dropped on a Din window, or let go nowhere -
@@ -1047,7 +1075,7 @@ export function sendNativeDragOver(id: number, x: number, y: number, files: stri
     window.addEventListener('drop', end, true);
     document.addEventListener('dragend', end, true);
   }
-  send({ type: 'drag-enter', id, x, y, files });
+  send({ type: 'drag-enter', id, x, y, ...drag });
 }
 
 /** The drag left the app's window (for another, or for Din). */
@@ -1055,7 +1083,7 @@ export function sendNativeDragLeave(): void {
   if (dragging) send({ type: 'leave' });
 }
 
-/** The files were dropped on window `id`, at (x, y). */
+/** It was dropped on window `id`, at (x, y). */
 export function sendNativeDrop(id: number, x: number, y: number): void {
   if (!dragging) return;
   dragging = false;

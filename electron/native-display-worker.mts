@@ -1092,8 +1092,12 @@ type ShellMessage =
    * Wayland compositor (and its Xwayland) takes files and a PNG too.
    */
   | { type: 'clipboard'; text?: string; files?: string[]; cut?: boolean; image?: Uint8Array }
-  /** Files dragged from the shell over a window, dropped there, or let go elsewhere (Wayland only). */
-  | { type: 'drag-enter'; id: number; x: number; y: number; files: string[] }
+  /**
+   * Something dragged in Din (files from Files, a web page's text, links
+   * and HTML) over a window, dropped there, or let go elsewhere (the
+   * Wayland compositor's, and its Xwayland's, only).
+   */
+  | { type: 'drag-enter'; id: number; x: number; y: number; files?: string[]; text?: string; links?: string[]; html?: string }
   | { type: 'drag-drop'; id: number; x: number; y: number }
   | { type: 'drag-end' }
   /**

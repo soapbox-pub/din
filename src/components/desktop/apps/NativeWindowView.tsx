@@ -13,6 +13,7 @@ import {
   raiseNativeWindow,
   releaseNativeKeys,
   sendNativeButton,
+  nativeDragOf,
   sendNativeDragLeave,
   sendNativeDragOver,
   sendNativeDrop,
@@ -518,20 +519,21 @@ export function NativeWindowView({ windowId, params }: AppComponentProps) {
       }}
       onContextMenu={(event) => event.preventDefault()}
       // Files dragged from Files go on into the app, as they would from a
-      // native file manager.
+      // native file manager, and a web page's text and links as from a browser.
       onDragOver={(event) => {
-        const drag = activeFileDrag(event);
+        const files = activeFileDrag(event);
+        const drag = files ? { files: files.paths } : nativeDragOf(event.dataTransfer);
         if (!drag) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
         const [x, y] = localPoint(event.currentTarget, event);
-        sendNativeDragOver(xid, x, y, drag.paths);
+        sendNativeDragOver(xid, x, y, drag);
       }}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) sendNativeDragLeave();
       }}
       onDrop={(event) => {
-        if (!activeFileDrag(event)) return;
+        if (!activeFileDrag(event) && !nativeDragOf(event.dataTransfer)) return;
         event.preventDefault();
         const [x, y] = localPoint(event.currentTarget, event);
         sendNativeDrop(xid, x, y);
