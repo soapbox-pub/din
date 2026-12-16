@@ -11,6 +11,7 @@ import {
   simulatedMonitors,
   toMonitors,
   type HostMonitor,
+  type Rect,
   type Size,
 } from '@/lib/monitors';
 
@@ -135,7 +136,44 @@ export function MonitorsProvider({ children }: { children: React.ReactNode }) {
       {children}
       {/* What menus, popovers and tooltips keep within (src/lib/screenBoundary.ts). */}
       <ScreenLayer aria-hidden ref={setScreenBoundary} className="pointer-events-none invisible" />
+      <AssistantAreaCover area={assistantArea} primary={layout.primary} />
     </MonitorsContext.Provider>
+  );
+}
+
+/**
+ * While Din's whole window is captured as the screen (a page sharing the
+ * entire screen, an app recording it), an opaque cover over the Assistant's
+ * area, beside the displays, so what the Assistant has open there never
+ * goes into the video. Its windows keep running under it.
+ */
+function AssistantAreaCover({ area, primary }: { area: Rect | null; primary: Rect }) {
+  const [captured, setCaptured] = useState(false);
+  useEffect(() => {
+    const bridge = getMonitorsBridge();
+    if (!bridge?.onCaptured) return;
+    let live = true;
+    bridge.captured?.().then(
+      (now) => {
+        if (live) setCaptured(now);
+      },
+      () => {},
+    );
+    const unsubscribe = bridge.onCaptured(setCaptured);
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, []);
+  if (!captured || !area) return null;
+  return (
+    <div
+      aria-hidden
+      data-assistant-cover=""
+      className="pointer-events-none fixed z-[2147483647] bg-black"
+      // From inside <body>, which is the primary monitor's rectangle.
+      style={{ left: area.x - primary.x, top: area.y - primary.y, width: area.width, height: area.height }}
+    />
   );
 }
 

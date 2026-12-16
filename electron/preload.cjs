@@ -929,6 +929,24 @@ expose('monitors', {
 
   /** CSS pixels per DIP: the shell's page zoom. */
   zoomFactor: () => webFrame.getZoomFactor(),
+
+  /** Whether the whole window is captured as the screen now (electron/shell-capture.mts). */
+  captured: () => ipcRenderer.invoke('monitors:captured'),
+
+  /**
+   * Called with whether the whole window is captured as the screen, as that
+   * changes. Returns an unsubscribe function.
+   * @param {(captured: boolean) => void} callback
+   */
+  onCaptured: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {unknown} captured
+     */
+    const handler = (_event, captured) => callback(captured === true);
+    ipcRenderer.on('monitors:captured', handler);
+    return () => ipcRenderer.removeListener('monitors:captured', handler);
+  },
 });
 
 // Linux apps from Nostr (window.dinos.flatpaks), backed by the flatpaks:*

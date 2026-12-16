@@ -23,6 +23,7 @@
 // syntax only, like the rest of electron/.
 
 import { ipcMain, webContents, type Session, type WebContents, type WebFrameMain } from 'electron';
+import { shellCaptureStarting } from './shell-capture.mts';
 
 const PICK_TIMEOUT_MS = 2 * 60_000;
 /** How long a grant waits for the page to report its stream. */
@@ -268,6 +269,8 @@ async function handleRequest(
     }
     addGrant(frame, { origin, kind: 'screen', title: 'Entire screen', audio: false, expires: Date.now() + GRANT_TTL_MS });
     watch(requester);
+    // The window, which runs past the screen into the Assistant's area: covered while it's captured.
+    shellCaptureStarting(shell);
     callback({ video: shell.mainFrame });
     return;
   }

@@ -63,6 +63,14 @@ export interface MonitorsBridge {
   assistantArea?(): Promise<Size | null>;
   /** Chromium's page zoom: CSS pixels per device-independent pixel. */
   zoomFactor(): number;
+  /**
+   * Whether Din's whole window is captured as the screen now (a page
+   * sharing the entire screen, an app recording it), which takes in the
+   * Assistant's area too (electron/shell-capture.mts). Absent from an older host.
+   */
+  captured?(): Promise<boolean>;
+  /** Called as that changes. Returns an unsubscribe. */
+  onCaptured?(callback: (captured: boolean) => void): () => void;
 }
 
 declare global {

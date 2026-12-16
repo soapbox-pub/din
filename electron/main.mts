@@ -200,6 +200,7 @@ import { emojiMenuItem, registerEmojiPickerHandlers } from './emoji-picker.mts';
 import { registerLocalModelsHandlers } from './local-models.mts';
 import { registerSpeechHandlers } from './speech.mts';
 import { allowScreenSharing, registerScreenShareHandlers } from './screen-share.mts';
+import { onShellCapture, shellCaptured } from './shell-capture.mts';
 import { registerEyeDropperHandlers } from './eyedropper.mts';
 import { registerScreenRecorderHandlers, stopScreenRecording } from './screen-recorder.mts';
 import { attachSelectionColor, setSelectionColor } from './selection-color.mts';
@@ -2154,6 +2155,13 @@ function registerMonitorsHandlers(): void {
     assertShellSender(event);
     return ASSISTANT_AREA;
   });
+  // While the whole window is captured as the screen, the desktop covers
+  // the Assistant's area (shell-capture.mts).
+  ipcMain.handle('monitors:captured', (event) => {
+    assertShellSender(event);
+    return shellCaptured();
+  });
+  onShellCapture((captured) => sendToShell('monitors:captured', captured));
 }
 
 // ---------------------------------------------------------------------------
