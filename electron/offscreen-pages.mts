@@ -63,8 +63,8 @@ interface Page {
     last: { x: number; y: number };
     at: number;
     moved: boolean;
-    /** Two fingers down: how far apart they started, and the zoom steps taken since. */
-    pinch: { spread: number; steps: number } | null;
+    /** Two fingers down: see PagePinch. */
+    pinch: PagePinch | null;
     /** The frame it came down in (a session; undefined is the page's own), and where that frame is in the page. */
     frame: { session?: string; dx: number; dy: number };
   } | null;
@@ -425,8 +425,8 @@ function tellVisibility(page: Page): void {
 
 /** How far a finger can wander, in the page's CSS pixels, and still tap (Chromium's touch slop). */
 const TOUCH_SLOP = 15;
-/** How much two fingers spread (or close) for each step of the tab's zoom. */
-const PINCH_STEP = 1.2;
+/** How far two fingers can zoom a page in, as Chrome on a touchscreen. */
+const MAX_PINCH_SCALE = 5;
 /** A finger lifted sooner than this without moving is a tap. */
 const TAP_MS = 350;
 
@@ -489,6 +489,44 @@ const INPUT_TYPES = new Set([
   'mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText',
   'touchStart', 'touchMove', 'touchEnd', 'touchCancel',
 ]);
+
+/**
+ * Two fingers on a page. Where the page leaves pinching to the browser
+ * (its touch-action allows pinch-zoom), they zoom it as Chrome does, the
+ * page scaled smoothly about them (its visual viewport): through the touch
+ * emulator's pinch, a Shift-drag from the point they're about whose rise
+ * sets the scale (e^(0.002 x dy): touch_emulator_impl.cc), as the protocol's
+ * own pinch takes the whole of Din down with an offscreen page (checked on
+ * Electron 45). Where the page handles them itself (touch-action none, or
+ * panning only: a map, a drawing), it gets both fingers as its touches.
+ */
+interface PagePinch {
+  /** Deciding (asking the page what it handles), pinching (the emulator), or the page's own touches. */
+  mode: 'deciding' | 'pinch' | 'touches';
+  /** The fingers' spread the scale is measured from. */
+  spread: number;
+  /** The emulator's drag: where its pinch is anchored (the point it's about), and where the drag is now. */
+  anchor: { x: number; y: number };
+  at: { x: number; y: number };
+}
+
+/** How far the emulator's drag goes before it's a pinch: past its touch slop. */
+const PINCH_SLOP = 24;
+/** The emulator's pinch: its scale is e^(this x how far its drag has risen). */
+const PINCH_RATE = 0.002;
+
+/**
+ * Run in a frame: whether what's at the point handles two fingers itself
+ * (X and Y are replaced): its touch-action, or an ancestor's, rules out the
+ * browser's pinch-zoom.
+ */
+const HANDLES_PINCH = `(() => {
+  for (let el = document.elementFromPoint(X, Y); el; el = el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null)) {
+    const action = getComputedStyle(el).touchAction;
+    if (action && action !== 'auto' && action !== 'manipulation' && !action.includes('pinch-zoom')) return true;
+  }
+  return false;
+})()`;
 
 /** The DevTools protocol's modifier bits. */
 function modifierBits(modifiers: string[] | undefined): number {
@@ -845,6 +883,8 @@ export function registerOffscreenPages(opts: {
     });
     pages.set(id, page);
     contents.setFrameRate(60);
+    // Pinch-zoom, as a phone's or Chrome's on a touchscreen (two fingers: offscreen:input).
+    void contents.setVisualZoomLevelLimits(1, MAX_PINCH_SCALE).catch(() => {});
 
     // A pop-up of the page's own (a <select>'s list, a date or color
     // picker) comes as frames of its own, with no word of where it is. It
@@ -1130,11 +1170,9 @@ export function registerOffscreenPages(opts: {
     // page gets its touches, and scrolls and flings. Its taps came to
     // nothing, so a touch that hardly moved is a click when it's lifted soon
     // (one held still is the page's menu, the emulator's own). Two fingers
-    // zoom the tab as a touchpad's pinch does, a step for each fifth they
-    // spread or close: pages have no pinch-zoom of their own in Electron
-    // (visual zoom is off), and the protocol's pinch takes the whole of Din
-    // down with an offscreen page (checked on Electron 45). The emulator
-    // never answers the pointer events it takes, so nothing waits on them.
+    // pinch-zoom the page, or are the page's own touches where it handles
+    // them itself (PagePinch). The emulator never answers the pointer events
+    // it takes, so nothing waits on them.
     if (raw.type === 'touchStart' || raw.type === 'touchMove' || raw.type === 'touchEnd' || raw.type === 'touchCancel') {
       const fingers = (raw.points ?? []).slice(0, 10);
       const state = page.touch;
@@ -1168,31 +1206,92 @@ export function registerOffscreenPages(opts: {
         spread = Math.hypot(b.x - a.x, b.y - a.y);
       }
       if (state.pinch || spread > 0) {
+        const frame = state.frame;
+        const shift = 8;
+        const drag = (type: string, point: { x: number; y: number }, buttons: number) =>
+          toFrame(page, frame.session, 'Input.dispatchMouseEvent', {
+            type, x: point.x - frame.dx, y: point.y - frame.dy, button: 'left', buttons, clickCount: 1, modifiers: shift, pointerType: 'mouse',
+          });
+        const touches = (type: string) =>
+          toFrame(page, frame.session, 'Input.dispatchTouchEvent', {
+            type,
+            touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : fingers.slice(0, 2).map((p, i) => {
+              const point = at(p);
+              return { x: point.x - frame.dx, y: point.y - frame.dy, id: finite(p.id, 0, 1e9, i), radiusX: finite(p.radiusX, 0, 500, 1), radiusY: finite(p.radiusY, 0, 500, 1), force: finite(p.force, 0, 1, 1) };
+            }),
+            modifiers,
+          });
+        // The emulator's drag starts at the fingers' midpoint and rises past
+        // its slop to begin, which is where its pinch is anchored.
+        const startPinch = (pinch: PagePinch, mid: { x: number; y: number }) => {
+          pinch.anchor = { x: mid.x, y: mid.y - PINCH_SLOP };
+          pinch.at = pinch.anchor;
+          drag('mousePressed', mid, 1);
+          drag('mouseMoved', pinch.anchor, 1);
+        };
         if (raw.type === 'touchEnd' || raw.type === 'touchCancel') {
-          if (!state.pinch) {
-            pointer('mouseReleased', state.last, 'left', 0);
-            emulate(false);
-          }
+          const pinch = state.pinch;
           page.touch = null;
+          pointerInput(page, () => {
+            if (!pinch) {
+              toFrame(page, frame.session, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: state.last.x - frame.dx, y: state.last.y - frame.dy, button: 'left', buttons: 0, clickCount: 1, modifiers, pointerType: 'mouse' });
+            } else if (pinch.mode === 'pinch') {
+              drag('mouseReleased', pinch.at, 0);
+            } else if (pinch.mode === 'touches') {
+              touches(raw.type === 'touchCancel' ? 'touchCancel' : 'touchEnd');
+            }
+            toFrame(page, frame.session, 'Emulation.setEmitTouchEventsForMouse', { enabled: false, configuration: 'mobile' });
+          });
           return;
         }
+        if (fingers.length < 2) return;
+        const [a, b] = [at(fingers[0]), at(fingers[1])];
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
         if (!state.pinch) {
-          // The first finger's drag ends where it is, with no tap.
+          // The first finger's drag ends where it is, with no tap; then the
+          // page says whether it handles two fingers itself.
+          const pinch: PagePinch = { mode: 'deciding', spread, anchor: mid, at: mid };
+          state.pinch = pinch;
           pointer('mouseReleased', state.last, 'left', 0);
-          emulate(false);
-          state.pinch = { spread, steps: 0 };
+          pointerInput(page, async () => {
+            const asked = (await contents.debugger
+              .sendCommand('Runtime.evaluate', {
+                expression: HANDLES_PINCH.replace('X', String(mid.x - frame.dx)).replace('Y', String(mid.y - frame.dy)),
+                returnByValue: true,
+              }, frame.session)
+              .catch(() => null)) as { result?: { value?: unknown } } | null;
+            if (asked?.result?.value === true) {
+              pinch.mode = 'touches';
+              toFrame(page, frame.session, 'Emulation.setEmitTouchEventsForMouse', { enabled: false, configuration: 'mobile' });
+              touches('touchStart');
+            } else {
+              pinch.mode = 'pinch';
+              startPinch(pinch, mid);
+            }
+          });
           return;
         }
-        if (spread <= 0) return;
-        const level = Math.log(spread / state.pinch.spread) / Math.log(PINCH_STEP);
-        while (level >= state.pinch.steps + 1) {
-          state.pinch.steps++;
-          contents.emit('zoom-changed', { preventDefault() {} }, 'in');
-        }
-        while (level <= state.pinch.steps - 1) {
-          state.pinch.steps--;
-          contents.emit('zoom-changed', { preventDefault() {} }, 'out');
-        }
+        const pinch = state.pinch;
+        pointerInput(page, () => {
+          if (pinch.mode === 'touches') {
+            touches('touchMove');
+            return;
+          }
+          if (pinch.mode !== 'pinch' || spread <= 0) return;
+          // The scale since the pinch began, as the emulator's drag's rise.
+          let y = pinch.anchor.y - Math.log(spread / pinch.spread) / PINCH_RATE;
+          const height = page.size.height * toCss;
+          if (y < 1 || y > height - 1) {
+            // Out of room on the page: the pinch so far stays, and a new
+            // one goes on from here.
+            drag('mouseReleased', pinch.at, 0);
+            pinch.spread = spread;
+            startPinch(pinch, mid);
+            y = pinch.anchor.y;
+          }
+          pinch.at = { x: pinch.anchor.x, y };
+          drag('mouseMoved', pinch.at, 1);
+        });
         return;
       }
       const finger = fingers.find((p) => finite(p.id, 0, 1e9, -1) === state.id);
