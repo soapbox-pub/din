@@ -4233,7 +4233,13 @@ function registerScreenshotHandlers(): void {
     if (!shellWindow || shellWindow.webContents.isDestroyed()) {
       throw new Error('Shell window unavailable');
     }
-    const image = undimCapture(await shellWindow.webContents.capturePage());
+    // What the displays show: din-shell's window runs on past them, where
+    // the Assistant's windows are drawn out of the user's sight (see the
+    // monitors bridge), and that's no part of the user's screen.
+    const displays = screenBounds();
+    const image = undimCapture(await shellWindow.webContents.capturePage(
+      ASSISTANT_AREA ? { x: 0, y: 0, width: displays.width, height: displays.height } : undefined,
+    ));
     const { width, height } = image.getSize();
     if (width === 0 || height === 0) {
       throw new Error('Captured an empty image');
