@@ -140,6 +140,25 @@ export class PageFrames {
     return best ? { session: best.session, x: best.x, y: best.y } : { x, y };
   }
 
+  /**
+   * Where the cross-site frame with the focus is in the page (the innermost
+   * one whose document has it), or null where none of them has it.
+   */
+  async focusedPlace(): Promise<{ x: number; y: number } | null> {
+    if (!this.any) return null;
+    await this.measure();
+    let best: { x: number; y: number; depth: number } | null = null;
+    for (const session of this.#frames.keys()) {
+      const focus = (await this.#debugger
+        .sendCommand('Runtime.evaluate', { expression: 'document.hasFocus()', returnByValue: true }, session)
+        .catch(() => null)) as { result?: { value?: unknown } } | null;
+      if (focus?.result?.value !== true) continue;
+      const place = this.#placed(session);
+      if (place && (!best || place.depth > best.depth)) best = place;
+    }
+    return best ? { x: best.x, y: best.y } : null;
+  }
+
   /** A point in the page, in a frame's coordinates (for a pointer held in it as it leaves). */
   into(session: string | undefined, x: number, y: number): FrameRoute {
     if (session === undefined) return { x, y };

@@ -57,7 +57,32 @@ function caretOf(el) {
   rect ??= el.getBoundingClientRect();
   const width = innerWidth || 1;
   const height = innerHeight || 1;
-  return { x: rect.left / width, y: rect.top / height, height: Math.min(rect.height, 64) / height };
+  // In a frame, where it is in the frames above too, as far up as they let
+  // this one see (each a same-origin parent): its place in the page itself,
+  // or in the cross-site frame it's in (top false), which main knows the
+  // place of.
+  let x = rect.left;
+  let y = rect.top;
+  /** @type {Window} */
+  let w = window;
+  try {
+    while (w !== w.top && w.frameElement) {
+      const owner = w.frameElement;
+      const box = owner.getBoundingClientRect();
+      const style = w.parent.getComputedStyle(owner);
+      x += box.left + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
+      y += box.top + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+      w = w.parent;
+    }
+  } catch {
+    // A parent of another origin: as far as it goes.
+  }
+  return {
+    x: rect.left / width,
+    y: rect.top / height,
+    height: Math.min(rect.height, 64) / height,
+    inPage: { x, y, height: Math.min(rect.height, 64), top: w === w.top },
+  };
 }
 
 let last = '';

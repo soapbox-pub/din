@@ -68,6 +68,8 @@ interface Page {
     /** The frame it came down in (a session; undefined is the page's own), and where that frame is in the page. */
     frame: { session?: string; dx: number; dy: number };
   } | null;
+  /** The latest of the typing frame's reports, so a frame's (placed on its way) doesn't outlast a newer one. */
+  typingReport: number;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
   typingFrame: string | null;
   /** The frame whose tooltip is showing (ime-preload.cjs), as processId:routingId, or null. */
@@ -828,7 +830,7 @@ export function registerOffscreenPages(opts: {
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
       lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
       frames: new PageFrames(contents.debugger), pointerQueue: Promise.resolve(), hover: null, capture: null, dropFrame: null,
-      touchSelection: null,
+      touchSelection: null, typingReport: 0,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -1853,18 +1855,46 @@ export function registerOffscreenPages(opts: {
     if (state.editable !== true) {
       if (page.typingFrame !== null && page.typingFrame !== key) return;
       page.typingFrame = null;
+      page.typingReport++;
       send(page.contents.id, 'editable', { editable: false, password: false, caret: null });
       return;
     }
     page.typingFrame = key;
-    // The caret is placed only for the page's own document: a frame's is in
-    // that frame's viewport, whose place in the page isn't known here.
-    let caret: { x: number; y: number; height: number } | null = null;
-    const c = state.caret as { x?: unknown; y?: unknown; height?: unknown } | null;
-    if (frame === page.contents.mainFrame && c && typeof c === 'object') {
-      caret = { x: finite(c.x, -1, 2, 0), y: finite(c.y, -1, 2, 0), height: finite(c.height, 0, 1, 0) };
+    const report = ++page.typingReport;
+    const password = state.password === true;
+    const c = state.caret as { x?: unknown; y?: unknown; height?: unknown; inPage?: { x?: unknown; y?: unknown; height?: unknown; top?: unknown } } | null;
+    if (frame === page.contents.mainFrame || !c || typeof c !== 'object') {
+      const caret = c && typeof c === 'object' ? { x: finite(c.x, -1, 2, 0), y: finite(c.y, -1, 2, 0), height: finite(c.height, 0, 1, 0) } : null;
+      send(page.contents.id, 'editable', { editable: true, password, caret });
+      return;
     }
-    send(page.contents.id, 'editable', { editable: true, password: state.password === true, caret });
+    // A frame's caret: where it is in the page, through the frames it's in
+    // (ime-preload.cjs adds up those it can see; a cross-site frame's place
+    // is known here), as fractions of the page.
+    const inPage = c.inPage;
+    void (async () => {
+      let x = finite(inPage?.x, -1e5, 1e5, 0);
+      let y = finite(inPage?.y, -1e5, 1e5, 0);
+      if (inPage?.top !== true) {
+        const place = await page.frames.focusedPlace();
+        if (!place) {
+          if (report === page.typingReport) send(page.contents.id, 'editable', { editable: true, password, caret: null });
+          return;
+        }
+        x += place.x;
+        y += place.y;
+      }
+      // A newer report came meanwhile: it says where the caret is.
+      if (report !== page.typingReport) return;
+      const toCss = shellZoom(opts.shell()) / (page.contents.getZoomFactor() || 1);
+      const width = page.size.width * toCss || 1;
+      const height = page.size.height * toCss || 1;
+      send(page.contents.id, 'editable', {
+        editable: true,
+        password,
+        caret: { x: finite(x / width, -1, 2, 0), y: finite(y / height, -1, 2, 0), height: finite(finite(inPage?.height, 0, 64, 0) / height, 0, 1, 0) },
+      });
+    })();
   });
 
   ipcMain.handle('offscreen:call', async (event, id, method: unknown, args: unknown[]) => {
