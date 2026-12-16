@@ -1305,13 +1305,15 @@ expose('offscreenPages', {
    * @param {'over' | 'drop' | 'cancel'} type
    * @param {{ kind: 'page' | 'guest', id: number, x: number, y: number } | null} target
    * @param {string[]} modifiers
+   * @param {string} [effect] how a drop on the desktop's own surface went (copy, move, link), if it was taken
    */
-  drag: (id, type, target, modifiers) => {
+  drag: (id, type, target, modifiers, effect) => {
     if (type !== 'over' && type !== 'drop' && type !== 'cancel') return;
     const to = target && (target.kind === 'page' || target.kind === 'guest') && [target.id, target.x, target.y].every(Number.isFinite)
       ? { kind: target.kind, id: Number(target.id), x: Number(target.x), y: Number(target.y) }
       : null;
-    ipcRenderer.send('offscreen:drag', id, type, to, Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : []);
+    ipcRenderer.send('offscreen:drag', id, type, to, Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : [],
+      typeof effect === 'string' ? effect : undefined);
   },
   /**
    * A screen reader acting on the page's mirror (its ax-tree event): click

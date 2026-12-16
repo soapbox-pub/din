@@ -127,7 +127,7 @@ export interface OffscreenPagesBridge {
   /** A screen reader acting on the page's mirror: click a node, or focus it, in the page. */
   ax(id: number, dom: number, action: 'click' | 'focus'): void;
   /** Carry on a drag the page started: over a page or an app (target), or the desktop's own surfaces (null). */
-  drag(id: number, type: 'over' | 'drop' | 'cancel', target: DragTarget | null, modifiers: string[]): void;
+  drag(id: number, type: 'over' | 'drop' | 'cancel', target: DragTarget | null, modifiers: string[], effect?: string): void;
   call(id: number, method: string, args: unknown[]): Promise<unknown>;
   onEvent(callback: (event: PageEvent) => void): () => void;
 }
@@ -798,8 +798,8 @@ export class DinPageElement extends HTMLElement {
         // Not attached yet: nothing there to take it.
       }
     }
-    this.#dragOverDesktop(target ? null : hit, type, e);
-    bridge.drag(this.#id, type, target, modifiersOf(e));
+    const effect = this.#dragOverDesktop(target ? null : hit, type, e);
+    bridge.drag(this.#id, type, target, modifiersOf(e), effect ?? undefined);
     setDragPoint(type === 'over' ? { x: e.clientX, y: e.clientY } : null);
   }
 
@@ -807,11 +807,11 @@ export class DinPageElement extends HTMLElement {
    * Play the drag over the desktop's element under the pointer (null: none
    * of the desktop's, so it leaves any it was over), as Chromium would: it
    * enters and leaves elements, and is dropped where a dragover said it
-   * would be taken.
+   * would be taken. A drop taken says how (copy, move, link).
    */
-  #dragOverDesktop(el: Element | null, type: 'over' | 'drop' | 'cancel', e: MouseEvent | KeyboardEvent): void {
+  #dragOverDesktop(el: Element | null, type: 'over' | 'drop' | 'cancel', e: MouseEvent | KeyboardEvent): string | null {
     const drag = this.#drag;
-    if (!drag) return;
+    if (!drag) return null;
     const mouse = e instanceof MouseEvent ? e : null;
     const fire = (target: Element, kind: string, related: Element | null = null): boolean => {
       const event = new DragEvent(kind, {
@@ -838,14 +838,19 @@ export class DinPageElement extends HTMLElement {
       if (was) fire(was, 'dragleave', el);
       if (el) fire(el, 'dragenter', was);
     }
-    if (!el) return;
+    if (!el) return null;
     if (type === 'over') {
       fire(el, 'dragover');
-      return;
+      return null;
     }
-    if (type === 'drop' && fire(el, 'dragover')) fire(el, 'drop');
-    else fire(el, 'dragleave');
+    let effect: string | null = null;
+    if (type === 'drop' && fire(el, 'dragover')) {
+      if (fire(el, 'drop')) effect = drag.data.dropEffect === 'none' ? 'copy' : drag.data.dropEffect;
+    } else {
+      fire(el, 'dragleave');
+    }
     drag.over = null;
+    return effect;
   }
 
   /** Call the drag off where it is; the mouse does nothing more till its button's let go. */

@@ -108,6 +108,50 @@ const AX_PROPS = new Set([
 ]);
 /** More than this many nodes and the rest of a page isn't mirrored. */
 const AX_MAX_NODES = 30_000;
+/** Din's own world in a page, for seeing how a drop went and telling the page it came from. */
+const DRAG_WORLD_ID = 1_341;
+const DROP_EFFECTS = new Set(['copy', 'move', 'link']);
+
+/**
+ * Before a drop on a page or an app: see whether it's taken (its drop
+ * event cancelled, or it lands where text goes, whose own default takes
+ * it), and with what effect. Read once the event is over (READ_PAGE_DROP).
+ */
+const WATCH_PAGE_DROP = `(() => {
+  const state = { effect: 'none' };
+  const onDrop = (e) => setTimeout(() => {
+    const t = e.target;
+    const field = t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !t.disabled && !t.readOnly) ||
+      (t instanceof HTMLElement && t.isContentEditable);
+    if (!e.defaultPrevented && !field) return;
+    const effect = e.dataTransfer && e.dataTransfer.dropEffect;
+    state.effect = effect === 'copy' || effect === 'move' || effect === 'link' ? effect : 'copy';
+  }, 0);
+  state.stop = () => window.removeEventListener('drop', onDrop, { capture: true });
+  window.addEventListener('drop', onDrop, { capture: true, once: true });
+  window.dinPageDrop = state;
+})(); void 0`;
+
+const READ_PAGE_DROP = `new Promise((resolve) => setTimeout(() => {
+  const state = window.dinPageDrop;
+  window.dinPageDrop = undefined;
+  state?.stop();
+  resolve(state ? state.effect : 'none');
+}, 50))`;
+
+/**
+ * Before the page a drag came from hears it ended somewhere else: its
+ * dragend says how it went there (EFFECT), as it would after a drop the
+ * system carried. The protocol can only end it with none.
+ */
+const TELL_DRAG_END = `(() => {
+  const onEnd = (e) => {
+    try { if (e.dataTransfer) e.dataTransfer.dropEffect = EFFECT; } catch {}
+  };
+  window.addEventListener('dragend', onEnd, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener('dragend', onEnd, { capture: true }), 2000);
+})(); void 0`;
+
 /** How soon a page's tree is sent again while it changes, at most. */
 const AX_INTERVAL = 300;
 /** How long after the user's input its tree is sent, for the page to have handled it. */
@@ -895,9 +939,10 @@ export function registerOffscreenPages(opts: {
   // moving over it, and dropped there; over the desktop's own surfaces it's
   // the desktop's to play, and this leaves any page it was over. Dropped
   // anywhere but the page it came from, or called off, that page hears it
-  // ended (dragCancel: its dragend), and its button is let go. What's played
-  // is the page's own data, never anything the desktop says.
-  ipcMain.on('offscreen:drag', (event, id, rawType: unknown, rawTarget: unknown, rawModifiers: unknown) => {
+  // ended (dragCancel: its dragend, saying how it went there), and its
+  // button is let go. What's played is the page's own data, never anything
+  // the desktop says.
+  ipcMain.on('offscreen:drag', (event, id, rawType: unknown, rawTarget: unknown, rawModifiers: unknown, rawEffect: unknown) => {
     const page = pageFor(event, id);
     const drag = page?.drag;
     if (!page || !drag) return;
@@ -949,9 +994,35 @@ export function registerOffscreenPages(opts: {
     }
     // Dropped, or called off: over.
     const source = page.contents;
-    if (type === 'drop' && target) play(target.contents, 'drop', target.x, target.y);
-    // Dropped on its own page, the page heard how it ended from the drop.
-    if (type !== 'drop' || target?.contents !== source) play(source, 'dragCancel', 0, 0);
+    // How it went: what the desktop's own surface said of a drop there, or
+    // what the page or app it was dropped on did with it.
+    let effect = type === 'drop' && typeof rawEffect === 'string' && DROP_EFFECTS.has(rawEffect) ? rawEffect : 'none';
+    if (type === 'drop' && target && target.contents !== source) {
+      const dropped = target.contents;
+      drag.queue = drag.queue
+        .then(() => (dropped.isDestroyed() ? undefined : dropped.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: WATCH_PAGE_DROP }])))
+        .catch(() => {});
+      play(dropped, 'drop', target.x, target.y);
+      drag.queue = drag.queue
+        .then(async () => {
+          if (dropped.isDestroyed()) return;
+          const taken: unknown = await dropped.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: READ_PAGE_DROP }]);
+          effect = typeof taken === 'string' && DROP_EFFECTS.has(taken) ? taken : 'none';
+        })
+        .catch(() => {});
+    } else if (type === 'drop' && target) {
+      // Dropped on its own page, the page heard how it ended from the drop.
+      play(source, 'drop', target.x, target.y);
+    }
+    if (type !== 'drop' || target?.contents !== source) {
+      drag.queue = drag.queue
+        .then(() => {
+          if (effect === 'none' || source.isDestroyed()) return;
+          return source.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: TELL_DRAG_END.replace('EFFECT', JSON.stringify(effect)) }]);
+        })
+        .catch(() => {});
+      play(source, 'dragCancel', 0, 0);
+    }
     page.drag = null;
     drag.queue = drag.queue.then(() => {
       for (const contents of drag.held) if (!contents.isDestroyed()) releaseDebugger(contents, DRAG_HOLDER);
