@@ -73,6 +73,8 @@ interface Page {
   drag: PageDrag | null;
   /** Its accessibility tree being sent to its element, while a screen reader runs: see axStart. */
   ax: PageAx | null;
+  /** The DevTools sessions of its frames in other processes (a cross-site iframe's), by session id. */
+  frameSessions: Set<string>;
 }
 
 /** A page's accessibility tree on its way to its element. */
@@ -81,8 +83,17 @@ interface PageAx {
   timer: NodeJS.Timeout | null;
   /** The tree changed meanwhile: it goes again when the interval's up. */
   pending: boolean;
-  /** The DOM nodes in the tree last sent: what the desktop may act on. */
-  nodes: Set<number>;
+  /** Being gathered from the page's frames. */
+  fetching: boolean;
+  /**
+   * Each node's number for the element, by frame and node (a frame's node
+   * ids are its own, and repeat in the next), kept from one tree to the next.
+   */
+  ids: Map<string, number>;
+  /** The DOM nodes in the tree last sent, by their number: what the desktop may act on, and in which frame's session. */
+  doms: Map<number, { session?: string; backend: number }>;
+  /** The next number to give. */
+  next: number;
 }
 
 /** A node of a page's accessibility tree, as the element mirrors it (offscreenPage.ts). */
@@ -162,7 +173,20 @@ const AX_SOON = 120;
  * the element mirrors it: what's ignored gives way to its children, and a
  * text's own runs (InlineTextBox) go, as its text is the text node's.
  */
-function axTree(raw: unknown[]): { root: number | null; nodes: AxNode[] } {
+/** Page.getFrameTree's tree. */
+interface FrameTree {
+  frame?: { id?: string };
+  childFrames?: FrameTree[];
+}
+
+function axTree(
+  raw: unknown[],
+  budget: number,
+  /** A node's number for the element, from its id in this frame. */
+  idOf: (nodeId: string) => number,
+  /** A DOM node's number for the element, from its backend id. */
+  domOf: (backend: number) => number,
+): { root: number | null; nodes: AxNode[] } {
   type Raw = {
     nodeId?: string;
     ignored?: boolean;
@@ -181,7 +205,7 @@ function axTree(raw: unknown[]): { root: number | null; nodes: AxNode[] } {
   const kept = (ids: string[] | undefined, depth: number): number[] =>
     (ids ?? []).flatMap((id) => {
       const node = byId.get(id);
-      if (!node || nodes.length >= AX_MAX_NODES || depth > 200) return [];
+      if (!node || nodes.length >= budget || depth > 200) return [];
       if (node.role?.value === 'InlineTextBox') return [];
       if (node.ignored) return kept(node.childIds, depth + 1);
       const out = add(node, depth);
@@ -189,8 +213,8 @@ function axTree(raw: unknown[]): { root: number | null; nodes: AxNode[] } {
     });
   const text = (value: unknown) => (typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '');
   const add = (node: Raw, depth: number): number | null => {
-    const id = Number(node.nodeId);
-    if (!Number.isFinite(id)) return null;
+    if (typeof node.nodeId !== 'string') return null;
+    const id = idOf(node.nodeId);
     const props: AxNode['props'] = {};
     for (const p of node.properties ?? []) {
       const v = p.value?.value;
@@ -201,7 +225,7 @@ function axTree(raw: unknown[]): { root: number | null; nodes: AxNode[] } {
     if (value) out.value = value;
     const description = text(node.description?.value);
     if (description) out.description = description;
-    if (typeof node.backendDOMNodeId === 'number') out.dom = node.backendDOMNodeId;
+    if (typeof node.backendDOMNodeId === 'number') out.dom = domOf(node.backendDOMNodeId);
     nodes.push(out);
     out.children = kept(node.childIds, depth + 1);
     return id;
@@ -400,11 +424,27 @@ export function registerOffscreenPages(opts: {
   // link, move the focus) is done to the page (offscreen:ax).
   const axStart = (page: Page) => {
     if (page.ax || page.contents.isDestroyed()) return;
-    page.ax = { timer: null, pending: false, nodes: new Set() };
-    page.contents.debugger.sendCommand('Accessibility.enable').catch(() => {});
-    // Changes the page makes by itself, which Chromium says nothing of (ime-preload.cjs).
-    page.contents.send('offscreen:ax-watch', true);
+    page.ax = { timer: null, pending: false, fetching: false, ids: new Map(), doms: new Map(), next: 1 };
+    axConnect(page);
+    axWatch(page, true);
     axChanged(page);
+  };
+  /** Hear of the tree changing, and reach the page's frames in other processes (cross-site iframes), each a session of its own. */
+  const axConnect = (page: Page) => {
+    const dbg = page.contents.debugger;
+    dbg.sendCommand('Accessibility.enable').catch(() => {});
+    dbg.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+  };
+  /** Changes the page's documents make by themselves, which Chromium says nothing of (ime-preload.cjs), in every frame. */
+  const axWatch = (page: Page, on: boolean) => {
+    if (page.contents.isDestroyed()) return;
+    for (const frame of page.contents.mainFrame.framesInSubtree) {
+      try {
+        frame.send('offscreen:ax-watch', on);
+      } catch {
+        // Gone meanwhile.
+      }
+    }
   };
   const axStop = (page: Page) => {
     const ax = page.ax;
@@ -413,7 +453,7 @@ export function registerOffscreenPages(opts: {
     page.ax = null;
     if (!page.contents.isDestroyed()) {
       page.contents.debugger.sendCommand('Accessibility.disable').catch(() => {});
-      page.contents.send('offscreen:ax-watch', false);
+      axWatch(page, false);
     }
     send(page.contents.id, 'ax-tree', { root: null, nodes: [] });
   };
@@ -435,17 +475,93 @@ export function registerOffscreenPages(opts: {
       return;
     }
     later(AX_INTERVAL);
-    const contents = page.contents;
-    if (contents.isDestroyed()) return;
-    contents.debugger
-      .sendCommand('Accessibility.getFullAXTree')
-      .then((result: { nodes?: unknown[] }) => {
-        if (page.ax !== ax || contents.isDestroyed()) return;
-        const tree = axTree(Array.isArray(result?.nodes) ? result.nodes : []);
-        ax.nodes = new Set(tree.nodes.flatMap((node) => (node.dom === undefined ? [] : [node.dom])));
-        send(contents.id, 'ax-tree', tree);
+    if (ax.fetching) {
+      ax.pending = true;
+      return;
+    }
+    ax.fetching = true;
+    void axGather(page, ax)
+      .then((tree) => {
+        if (page.ax === ax && tree && !page.contents.isDestroyed()) send(page.contents.id, 'ax-tree', tree);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        ax.fetching = false;
+      });
+  };
+  /**
+   * The page's whole tree: each frame's (Accessibility.getFullAXTree by
+   * frame, in its process's session), each under its iframe element's node.
+   */
+  const axGather = async (page: Page, ax: PageAx): Promise<{ root: number | null; nodes: AxNode[] } | null> => {
+    const dbg = page.contents.debugger;
+    const ids = new Map<string, number>();
+    const doms = new Map<number, { session?: string; backend: number }>();
+    const domIds = new Map<string, number>();
+    for (const [number, ref] of ax.doms) domIds.set(`${ref.session ?? ''}|${ref.backend}`, number);
+    const number = (key: string, known: Map<string, number>) => known.get(key) ?? ax.next++;
+    const frames: { session?: string; id: string; tree: { root: number | null; nodes: AxNode[] } }[] = [];
+    let budget = AX_MAX_NODES;
+    for (const session of [undefined, ...page.frameSessions]) {
+      const frameTree = (await dbg.sendCommand('Page.getFrameTree', {}, session).catch(() => null)) as
+        | { frameTree?: FrameTree }
+        | null;
+      const list: string[] = [];
+      const walk = (tree: FrameTree | undefined) => {
+        if (!tree?.frame?.id) return;
+        list.push(tree.frame.id);
+        for (const child of tree.childFrames ?? []) walk(child);
+      };
+      walk(frameTree?.frameTree);
+      for (const frameId of list) {
+        if (budget <= 0) break;
+        const result = (await dbg.sendCommand('Accessibility.getFullAXTree', { frameId }, session).catch(() => null)) as
+          | { nodes?: unknown[] }
+          | null;
+        if (!result || !Array.isArray(result.nodes)) continue;
+        const tree = axTree(
+          result.nodes,
+          budget,
+          (nodeId) => {
+            const key = `${session ?? ''}|${frameId}|${nodeId}`;
+            const n = number(key, ax.ids);
+            ids.set(key, n);
+            return n;
+          },
+          (backend) => {
+            const key = `${session ?? ''}|${backend}`;
+            const n = domIds.get(key) ?? ax.next++;
+            domIds.set(key, n);
+            doms.set(n, { session, backend });
+            return n;
+          },
+        );
+        budget -= tree.nodes.length;
+        frames.push({ session, id: frameId, tree });
+      }
+    }
+    if (page.ax !== ax || frames.length === 0) return null;
+    // Each frame's tree under its iframe element's node, found in whichever
+    // session its owner is (a cross-site frame's is in its parent's).
+    const byDom = new Map<number, AxNode>();
+    for (const frame of frames) for (const node of frame.tree.nodes) if (node.dom !== undefined) byDom.set(node.dom, node);
+    const sessions = [undefined, ...page.frameSessions];
+    for (const frame of frames.slice(1)) {
+      if (frame.tree.root === null) continue;
+      for (const session of [frame.session, ...sessions.filter((s) => s !== frame.session)]) {
+        const owner = (await dbg.sendCommand('DOM.getFrameOwner', { frameId: frame.id }, session).catch(() => null)) as
+          | { backendNodeId?: number }
+          | null;
+        if (typeof owner?.backendNodeId !== 'number') continue;
+        const n = domIds.get(`${session ?? ''}|${owner.backendNodeId}`);
+        const node = n === undefined ? undefined : byDom.get(n);
+        if (node && !node.children.includes(frame.tree.root)) node.children.push(frame.tree.root);
+        break;
+      }
+    }
+    ax.ids = ids;
+    ax.doms = doms;
+    return { root: frames[0].tree.root, nodes: frames.flatMap((frame) => frame.tree.nodes) };
   };
   app.on('accessibility-support-changed', (_event, enabled) => {
     for (const page of pages.values()) {
@@ -492,19 +608,32 @@ export function registerOffscreenPages(opts: {
     const id = contents.id;
     const page: Page = {
       win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
+      frameSessions: new Set(),
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
     holdDebugger(contents, INPUT_HOLDER, () => {
-      if (page.ax) contents.debugger.sendCommand('Accessibility.enable').catch(() => {});
+      page.frameSessions.clear();
+      if (page.ax) axConnect(page);
     });
     // A screen reader that's running reads the page in its element.
     if (app.isAccessibilitySupportEnabled()) axStart(page);
     // A drag the page starts while the user's button is down is handed to
     // the desktop, which carries it (offscreen:drag); one started any other
     // way has no one to carry it, and is called off.
-    contents.debugger.on('message', (_event, method, params: { data?: PageDrag['data'] }) => {
+    contents.debugger.on('message', (_event, method, params: { data?: PageDrag['data']; sessionId?: string; targetInfo?: { type?: string } }) => {
       if (method === 'Accessibility.nodesUpdated' || method === 'Accessibility.loadComplete') {
+        axChanged(page);
+        return;
+      }
+      // A frame in another process (a cross-site iframe) coming or going.
+      if (method === 'Target.attachedToTarget' && params?.targetInfo?.type === 'iframe' && typeof params.sessionId === 'string') {
+        page.frameSessions.add(params.sessionId);
+        axChanged(page);
+        return;
+      }
+      if (method === 'Target.detachedFromTarget' && typeof params?.sessionId === 'string') {
+        page.frameSessions.delete(params.sessionId);
         axChanged(page);
         return;
       }
@@ -606,9 +735,9 @@ export function registerOffscreenPages(opts: {
       });
     }
     contents.on('did-stop-loading', () => axChanged(page));
-    // Each new document is watched for changes too.
-    contents.on('dom-ready', () => {
-      if (page.ax) contents.send('offscreen:ax-watch', true);
+    // Each new document, in any frame, is watched for changes too.
+    contents.on('did-frame-finish-load', () => {
+      if (page.ax) axWatch(page, true);
     });
     // A page's own cursor image comes as a PNG, which the element shows,
     // at its scale and with its hotspot (in the image's pixels).
@@ -1041,17 +1170,19 @@ export function registerOffscreenPages(opts: {
   // The page's document changed (ime-preload.cjs, while a screen reader runs).
   ipcMain.on('offscreen:ax-dirty', (event) => {
     const page = pages.get(event.sender.id);
-    if (page?.ax && event.senderFrame === page.contents.mainFrame) axChanged(page);
+    if (page?.ax && event.senderFrame?.top === page.contents.mainFrame) axChanged(page);
   });
 
   // A screen reader acting on the page's mirror: activating a node (a
   // link, a button) clicks it, and moving its focus focuses it, in the page.
   ipcMain.on('offscreen:ax', (event, id, dom: unknown, action: unknown) => {
     const page = pageFor(event, id);
-    if (!page?.ax || typeof dom !== 'number' || !page.ax.nodes.has(dom) || (action !== 'click' && action !== 'focus')) return;
+    const ref = typeof dom === 'number' ? page?.ax?.doms.get(dom) : undefined;
+    if (!page || !ref || (action !== 'click' && action !== 'focus')) return;
     const dbg = page.contents.debugger;
+    const session = ref.session;
     dbg
-      .sendCommand('DOM.resolveNode', { backendNodeId: dom })
+      .sendCommand('DOM.resolveNode', { backendNodeId: ref.backend }, session)
       .then((result: { object?: { objectId?: string } }) => {
         const objectId = result?.object?.objectId;
         if (!objectId) return;
@@ -1062,8 +1193,8 @@ export function registerOffscreenPages(opts: {
               ? 'function () { this.scrollIntoView?.({ block: "nearest" }); this.click?.(); }'
               : 'function () { this.scrollIntoView?.({ block: "nearest" }); this.focus?.(); }',
             userGesture: true,
-          })
-          .finally(() => dbg.sendCommand('Runtime.releaseObject', { objectId }).catch(() => {}));
+          }, session)
+          .finally(() => dbg.sendCommand('Runtime.releaseObject', { objectId }, session).catch(() => {}));
       })
       .catch(() => {});
     axChanged(page, true);

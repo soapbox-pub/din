@@ -101,8 +101,8 @@ window.addEventListener('blur', () => {
   report();
 });
 
-// While a screen reader runs, the page's main frame says when its document
-// changes, for the mirror of its accessibility tree in the desktop
+// While a screen reader runs, each of the page's frames says when its
+// document changes, for the mirror of its accessibility tree in the desktop
 // (offscreen-pages.mts, axStart): Chromium says nothing of changes the page
 // makes by itself (a message appearing, a list filling in). At most once
 // every AX_DIRTY_MS, and not at all otherwise.
@@ -123,7 +123,7 @@ function axDirty() {
 ipcRenderer.on('offscreen:ax-watch', (_event, on) => {
   axWatch?.disconnect();
   axWatch = null;
-  if (on !== true || window !== window.top) return;
+  if (on !== true) return;
   axWatch = new MutationObserver(axDirty);
   axWatch.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
 });
