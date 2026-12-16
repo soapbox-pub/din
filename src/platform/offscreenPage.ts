@@ -622,9 +622,14 @@ export class DinPageElement extends HTMLElement {
     if (field) {
       ime.removeAttribute('aria-hidden');
       ime.setAttribute('aria-label', field.name);
+      // What's in the page's field, which this one (empty, for the input
+      // method's composing) can't show.
+      if (field.value && !this.#typing.password) ime.setAttribute('aria-description', field.value);
+      else ime.removeAttribute('aria-description');
     } else {
       ime.setAttribute('aria-hidden', 'true');
       ime.removeAttribute('aria-label');
+      ime.removeAttribute('aria-description');
     }
     // At the caret, for the input method's window to open by it.
     const caret = this.#typing.caret;

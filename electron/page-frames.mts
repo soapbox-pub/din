@@ -159,6 +159,13 @@ export class PageFrames {
     return best ? { x: best.x, y: best.y } : null;
   }
 
+  /** Where a frame's viewport is in the page (undefined: the page's own), as last measured. */
+  placeOf(session: string | undefined): { x: number; y: number } | null {
+    if (session === undefined) return { x: 0, y: 0 };
+    const place = this.#placed(session);
+    return place ? { x: place.x, y: place.y } : null;
+  }
+
   /** A point in the page, in a frame's coordinates (for a pointer held in it as it leaves). */
   into(session: string | undefined, x: number, y: number): FrameRoute {
     if (session === undefined) return { x, y };

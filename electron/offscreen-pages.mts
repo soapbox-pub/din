@@ -136,6 +136,8 @@ interface AxNode {
   children: number[];
   /** Its DOM node, to act on. */
   dom?: number;
+  /** Where it is, in the element's CSS pixels (the focused node's alone). */
+  box?: { x: number; y: number; width: number; height: number };
 }
 
 /** The protocol's node properties the element mirrors. */
@@ -780,7 +782,31 @@ export function registerOffscreenPages(opts: {
     }
     ax.ids = ids;
     ax.doms = doms;
-    return { root: frames[0].tree.root, nodes: frames.flatMap((frame) => frame.tree.nodes) };
+    const nodes = frames.flatMap((frame) => frame.tree.nodes);
+    // The focused node where it is, for a magnifier or the screen reader's
+    // highlight: its box in its frame, through the frame's place in the page.
+    // The innermost: the page's document counts as focused too, and comes first.
+    const focused = nodes.findLast((node) => node.props.focused === true && node.dom !== undefined);
+    const ref = focused?.dom === undefined ? undefined : doms.get(focused.dom);
+    if (focused && ref) {
+      const box = (await dbg.sendCommand('DOM.getBoxModel', { backendNodeId: ref.backend }, ref.session).catch(() => null)) as
+        | { model?: { border?: number[] } }
+        | null;
+      const quad = box?.model?.border;
+      const place = page.frames.placeOf(ref.session);
+      if (Array.isArray(quad) && quad.length >= 8 && place) {
+        const xs = [quad[0], quad[2], quad[4], quad[6]];
+        const ys = [quad[1], quad[3], quad[5], quad[7]];
+        const toElement = (page.contents.getZoomFactor() || 1) / shellZoom(opts.shell());
+        focused.box = {
+          x: (Math.min(...xs) + place.x) * toElement,
+          y: (Math.min(...ys) + place.y) * toElement,
+          width: (Math.max(...xs) - Math.min(...xs)) * toElement,
+          height: (Math.max(...ys) - Math.min(...ys)) * toElement,
+        };
+      }
+    }
+    return { root: frames[0].tree.root, nodes };
   };
   app.on('accessibility-support-changed', (_event, enabled) => {
     for (const page of pages.values()) {

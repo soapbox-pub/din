@@ -5,7 +5,8 @@
  * whatever a screen reader would find in it is copied into the element's
  * shadow root: an element for each node of Chromium's tree, with its role,
  * name and states, out of sight (and out of the pointer's way) but not out
- * of the accessibility tree. Main sends the tree while a screen reader runs,
+ * of the accessibility tree (the focused one where it is in the page, for
+ * a magnifier or the screen reader's highlight). Main sends the tree while a screen reader runs,
  * and again as it changes (electron/offscreen-pages.mts, axStart); the page's
  * focus is followed here, so the screen reader says where the keyboard is,
  * and what the screen reader does here (activating a link, moving the
@@ -24,6 +25,8 @@ export interface AxNode {
   children: number[];
   /** Its DOM node in the page, to act on. */
   dom?: number;
+  /** Where it is, in the element's CSS pixels: given for the focused node, for a magnifier or the screen reader's highlight to follow. */
+  box?: { x: number; y: number; width: number; height: number };
 }
 
 export interface AxTree {
@@ -158,6 +161,13 @@ export class PageMirror {
       });
       if (!sameChildren(el, children)) el.replaceChildren(...children);
       dress(el, node);
+      // The focused one where it is; the rest lie where they fall, unseen.
+      const box = node.box;
+      if (box && [box.x, box.y, box.width, box.height].every(Number.isFinite)) {
+        Object.assign(el.style, { position: 'absolute', left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px` });
+      } else if (el.style.position) {
+        el.removeAttribute('style');
+      }
       return el;
     };
     const top = build(root);
@@ -183,17 +193,14 @@ export class PageMirror {
 
   #makeContainer(): HTMLElement {
     const container = document.createElement('div');
-    // Out of sight and out of the pointer's way, as a "visually hidden"
-    // element: in the accessibility tree, unlike display: none.
+    // Over the page, unseen and out of the pointer's way: in the
+    // accessibility tree (unlike display: none or visibility: hidden), with
+    // the focused node where it is in the page.
     Object.assign(container.style, {
       position: 'absolute',
-      left: '0px',
-      top: '0px',
-      width: '1px',
-      height: '1px',
+      inset: '0px',
       overflow: 'hidden',
-      clipPath: 'inset(50%)',
-      whiteSpace: 'nowrap',
+      opacity: '0',
       pointerEvents: 'none',
     });
     // The screen reader activating a node (a click on it), or moving the
