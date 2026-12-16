@@ -75,6 +75,12 @@ interface Page {
   drag: PageDrag | null;
   /** A drag from somewhere else (an app, the desktop) is over the page: see offscreen:drop-into. */
   dropping: boolean;
+  /** The frame that asked for (or holds) the pointer lock: its session and context, to answer it. */
+  lockFrame: { session?: string; contextId: number } | null;
+  /** When the user last pressed a button in the page: a pointer lock asked for long after isn't theirs. */
+  pressedAt: number;
+  /** The locked pointer's movement not yet handed to the page, and whether a hand-over is on its way. */
+  lockMoves: { x: number; y: number; buttons: number; sending: boolean };
   /** Its accessibility tree being sent to its element, while a screen reader runs: see axStart. */
   ax: PageAx | null;
   /** The DevTools sessions of its frames in other processes (a cross-site iframe's), by session id. */
@@ -166,6 +172,109 @@ const TELL_DRAG_END = `(() => {
   window.addEventListener('dragend', onEnd, { capture: true, once: true });
   setTimeout(() => window.removeEventListener('dragend', onEnd, { capture: true }), 2000);
 })(); void 0`;
+
+/** The binding a page's pointer-lock shim asks Din through (Runtime.addBinding), hidden once the shim has it. */
+const POINTER_LOCK_BINDING = 'dinPointerLock';
+
+/**
+ * Pointer lock, for a page Din draws itself: Electron's offscreen pages
+ * refuse it (their view never has focus, and won't lock: checked on
+ * Electron 45), so the page's API is stood in for, in every frame, before
+ * its own scripts run. A request (with the user's gesture) goes to Din,
+ * whose element locks the real pointer and answers (window[Symbol.for(
+ * 'din.pointerLock')]); while it's locked, the mouse's movement is
+ * handed to it (its .move), which moves the locked element, as Chrome does,
+ * where the pointer was: Chromium works movement out from the pointer's
+ * place unless it holds the lock itself, and drops moves outside the page.
+ */
+const POINTER_LOCK_SHIM = `(() => {
+  const key = Symbol.for('din.pointerLock');
+  if (window[key]) return;
+  const binding = window.${POINTER_LOCK_BINDING};
+  if (typeof binding !== 'function') return;
+  try { delete window.${POINTER_LOCK_BINDING}; } catch {}
+  let locked = null;
+  let pending = null;
+  // Where the pointer was, which stays put while it's locked.
+  let at = { clientX: 0, clientY: 0, screenX: 0, screenY: 0 };
+  window.addEventListener('mousemove', (e) => {
+    if (!locked && e.isTrusted) at = { clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY };
+  }, { capture: true, passive: true });
+  const fire = (doc, type) => doc.dispatchEvent(new Event(type, { bubbles: true }));
+  const fail = (doc, reject, name, message) => {
+    setTimeout(() => fire(doc, 'pointerlockerror'));
+    reject(new DOMException(message, name));
+  };
+  const answer = (ok) => {
+    if (pending) {
+      const request = pending;
+      pending = null;
+      const doc = request.el.ownerDocument;
+      if (ok && request.el.isConnected) {
+        locked = request.el;
+        fire(doc, 'pointerlockchange');
+        request.resolve();
+      } else {
+        if (ok) binding(JSON.stringify({ lock: false }));
+        fail(doc, request.reject, 'NotSupportedError', 'The pointer could not be locked.');
+      }
+      return;
+    }
+    if (!ok && locked) {
+      const doc = locked.ownerDocument;
+      locked = null;
+      fire(doc, 'pointerlockchange');
+    }
+  };
+  // The locked pointer moved: the locked element hears it, as in Chrome.
+  answer.move = (movementX, movementY, buttons) => {
+    if (!locked || !locked.isConnected) return;
+    const init = { bubbles: true, cancelable: true, composed: true, view: window, ...at, movementX, movementY, buttons, button: -1 };
+    locked.dispatchEvent(new PointerEvent('pointermove', { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    locked.dispatchEvent(new MouseEvent('mousemove', { ...init, button: 0 }));
+  };
+  Object.defineProperty(window, key, { value: answer });
+  Element.prototype.requestPointerLock = function (options) {
+    const el = this;
+    const doc = el.ownerDocument;
+    return new Promise((resolve, reject) => {
+      if (!el.isConnected) return fail(doc, reject, 'WrongDocumentError', 'The element is not in a document.');
+      if (locked === el) return resolve();
+      if (!locked && !(navigator.userActivation && navigator.userActivation.isActive)) {
+        return fail(doc, reject, 'NotAllowedError', 'Pointer lock needs a user gesture.');
+      }
+      if (locked) {
+        locked = el;
+        fire(doc, 'pointerlockchange');
+        return resolve();
+      }
+      if (pending) fail(pending.el.ownerDocument, pending.reject, 'AbortError', 'Another request came first.');
+      pending = { el, resolve, reject };
+      binding(JSON.stringify({ lock: true, unadjusted: !!(options && options.unadjustedMovement) }));
+    });
+  };
+  Document.prototype.exitPointerLock = function () {
+    if (!locked) return;
+    const doc = locked.ownerDocument;
+    locked = null;
+    binding(JSON.stringify({ lock: false }));
+    fire(doc, 'pointerlockchange');
+  };
+  const get = function () {
+    if (!locked || !locked.isConnected) return null;
+    for (let node = locked; ; ) {
+      const root = node.getRootNode();
+      if (root === this) return node;
+      if (!(root instanceof ShadowRoot)) return null;
+      node = root.host;
+    }
+  };
+  Object.defineProperty(Document.prototype, 'pointerLockElement', { configurable: true, enumerable: true, get });
+  Object.defineProperty(ShadowRoot.prototype, 'pointerLockElement', { configurable: true, enumerable: true, get });
+})(); void 0`;
+
+/** How long after the user's press a page may ask to lock the pointer. */
+const POINTER_LOCK_GESTURE_MS = 5_000;
 
 /** How soon a page's tree is sent again while it changes, at most. */
 const AX_INTERVAL = 300;
@@ -350,6 +459,10 @@ interface PageInput {
   location?: number;
   repeat?: boolean;
   modifiers?: string[];
+  /** While the pointer's locked (mouseMove): how far it moved, in the element's CSS pixels. */
+  locked?: boolean;
+  movementX?: number;
+  movementY?: number;
   /** An input method's composition so far (imeComposition): the selection in it. */
   selectionStart?: number;
   selectionEnd?: number;
@@ -616,19 +729,46 @@ export function registerOffscreenPages(opts: {
     const page: Page = {
       win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
+      lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
+    // Each frame gets the pointer-lock shim, before its own scripts run: the
+    // page's own, and those in other processes (cross-site iframes), whose
+    // sessions come attached (Target.setAutoAttach).
+    const prepare = (session?: string) => {
+      const dbg = contents.debugger;
+      dbg.sendCommand('Runtime.addBinding', { name: POINTER_LOCK_BINDING }, session).catch(() => {});
+      dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: POINTER_LOCK_SHIM, runImmediately: true }, session).catch(() => {});
+    };
+    const connect = () => {
+      prepare();
+      contents.debugger.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+    };
     holdDebugger(contents, INPUT_HOLDER, () => {
       page.frameSessions.clear();
+      connect();
       if (page.ax) axConnect(page);
     });
+    connect();
     // A screen reader that's running reads the page in its element.
     if (app.isAccessibilitySupportEnabled()) axStart(page);
     // A drag the page starts while the user's button is down is handed to
     // the desktop, which carries it (offscreen:drag); one started any other
     // way has no one to carry it, and is called off.
-    contents.debugger.on('message', (_event, method, params: { data?: PageDrag['data']; sessionId?: string; targetInfo?: { type?: string } }) => {
+    contents.debugger.on('message', (_event, method, params: {
+      data?: PageDrag['data'];
+      sessionId?: string;
+      targetInfo?: { type?: string };
+      name?: string;
+      payload?: string;
+      executionContextId?: number;
+    }, session?: string) => {
+      if (method === 'Runtime.bindingCalled' && params?.name === POINTER_LOCK_BINDING) {
+        // The page's own connection's session is '' here, which commands won't take.
+        pointerLockAsked(page, params.payload, params.executionContextId, session || undefined);
+        return;
+      }
       if (method === 'Accessibility.nodesUpdated' || method === 'Accessibility.loadComplete') {
         axChanged(page);
         return;
@@ -636,6 +776,7 @@ export function registerOffscreenPages(opts: {
       // A frame in another process (a cross-site iframe) coming or going.
       if (method === 'Target.attachedToTarget' && params?.targetInfo?.type === 'iframe' && typeof params.sessionId === 'string') {
         page.frameSessions.add(params.sessionId);
+        prepare(params.sessionId);
         axChanged(page);
         return;
       }
@@ -697,6 +838,11 @@ export function registerOffscreenPages(opts: {
     };
     contents.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument && popupWatch) popupClosed();
+      // A new document holds no lock.
+      if (details.isMainFrame && !details.isSameDocument && page.lockFrame) {
+        page.lockFrame = null;
+        send(id, 'pointer-lock', { lock: false });
+      }
     });
     // A new document starts out visible: a hidden page's is told otherwise.
     contents.on('dom-ready', () => {
@@ -1055,6 +1201,17 @@ export function registerOffscreenPages(opts: {
     }
     // The mouse is the drag's while there is one: offscreen:drag ends it.
     if (page.drag) return;
+    if (raw.type === 'mouseDown') page.pressedAt = Date.now();
+    // While the pointer's locked, a move is only its movement, handed to
+    // the frame that holds the lock (POINTER_LOCK_SHIM's .move).
+    if (raw.type === 'mouseMove' && raw.locked === true) {
+      const moves = page.lockMoves;
+      moves.x += finite(raw.movementX, -1e4, 1e4, 0) * toCss;
+      moves.y += finite(raw.movementY, -1e4, 1e4, 0) * toCss;
+      moves.buttons = typeof raw.buttons === 'number' ? raw.buttons : 0;
+      handLockMoves(page);
+      return;
+    }
     command('Input.dispatchMouseEvent', {
       type,
       x: away ? -1 : x * toCss,
@@ -1175,6 +1332,66 @@ export function registerOffscreenPages(opts: {
         source.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }),
       ]).catch(() => {});
     });
+  });
+
+  // Pointer lock (POINTER_LOCK_SHIM): a frame's request goes to the
+  // element, which locks the real pointer and says whether it did
+  // (offscreen:pointer-lock); letting go, either side, is passed to the other.
+  const pointerLockAsked = (page: Page, payload: unknown, contextId: unknown, session?: string) => {
+    let request: { lock?: unknown; unadjusted?: unknown } = {};
+    try {
+      request = JSON.parse(String(payload)) as typeof request;
+    } catch {
+      return;
+    }
+    if (request.lock === true) {
+      if (typeof contextId !== 'number') return;
+      page.lockFrame = { session, contextId };
+      // Asked for well after the user's press: not theirs.
+      if (Date.now() - page.pressedAt > POINTER_LOCK_GESTURE_MS) {
+        answerPointerLock(page, false);
+        return;
+      }
+      send(page.contents.id, 'pointer-lock', { lock: true, unadjusted: request.unadjusted === true });
+    } else if (request.lock === false) {
+      send(page.contents.id, 'pointer-lock', { lock: false });
+      page.lockFrame = null;
+    }
+  };
+  /** Hand the locked pointer's movement to the frame holding the lock: one at a time, what came meanwhile together. */
+  const handLockMoves = (page: Page) => {
+    const moves = page.lockMoves;
+    const frame = page.lockFrame;
+    if (moves.sending || !frame || page.contents.isDestroyed() || (moves.x === 0 && moves.y === 0)) return;
+    const [x, y, buttons] = [moves.x, moves.y, moves.buttons];
+    moves.x = moves.y = 0;
+    moves.sending = true;
+    page.contents.debugger
+      .sendCommand('Runtime.evaluate', {
+        expression: `window[Symbol.for('din.pointerLock')]?.move?.(${x}, ${y}, ${buttons}); void 0`,
+        contextId: frame.contextId,
+      }, frame.session)
+      .catch(() => {})
+      .finally(() => {
+        moves.sending = false;
+        handLockMoves(page);
+      });
+  };
+  /** Tell the frame that asked (or holds the lock) whether it has it. */
+  const answerPointerLock = (page: Page, locked: boolean) => {
+    const frame = page.lockFrame;
+    if (!frame || page.contents.isDestroyed()) return;
+    if (!locked) page.lockFrame = null;
+    page.contents.debugger
+      .sendCommand('Runtime.evaluate', {
+        expression: `window[Symbol.for('din.pointerLock')]?.(${locked}); void 0`,
+        contextId: frame.contextId,
+      }, frame.session)
+      .catch(() => {});
+  };
+  ipcMain.on('offscreen:pointer-lock', (event, id, locked: unknown) => {
+    const page = pageFor(event, id);
+    if (page && typeof locked === 'boolean') answerPointerLock(page, locked);
   });
 
   // A drag from somewhere else (an app's text or link, the desktop's) over

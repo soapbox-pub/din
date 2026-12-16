@@ -60,6 +60,10 @@ export interface PageInput {
   /** Which buttons are down, as MouseEvent.buttons has them. */
   buttons?: number;
   clickCount?: number;
+  /** While the pointer's locked (mouseMove): how far it moved, in CSS pixels. */
+  locked?: boolean;
+  movementX?: number;
+  movementY?: number;
   /** Scrolled by, in CSS pixels, as WheelEvent's deltas (down and right are positive). */
   deltaX?: number;
   deltaY?: number;
@@ -125,6 +129,8 @@ export interface OffscreenPagesBridge {
   resize(id: number, width: number, height: number, pixelRatio: number): void;
   setVisible(id: number, visible: boolean): void;
   input(id: number, input: PageInput): void;
+  /** Whether the element holds the pointer lock the page asked for, or has let it go. */
+  pointerLock(id: number, locked: boolean): void;
   /** A drag from somewhere else over the page: moving over it (its types), leaving it, or dropped there (its data). */
   dropInto(
     id: number,
@@ -283,6 +289,9 @@ function dragLabel(items: DragItem[]): string {
   return text.length > 60 ? text.slice(0, 59) + '…' : text;
 }
 
+/** The elements that hear the desktop's pointerlockchange: each once. */
+const lockWatched = new WeakSet<Element>();
+
 export class DinPageElement extends HTMLElement {
   #id: number | null = null;
   #creating = false;
@@ -309,6 +318,8 @@ export class DinPageElement extends HTMLElement {
   #fit: { width: number; height: number } | null = null;
   /** The mouse buttons down, as of the last mouse event here. */
   #buttons = 0;
+  /** The page holds the pointer lock (the element has it for the page). */
+  #locked = false;
   /** Where the pointer last was over the page, in the viewport, for its tooltip. */
   #pointer = { x: 0, y: 0 };
   /** A drag out of the page, under way. */
@@ -323,6 +334,7 @@ export class DinPageElement extends HTMLElement {
 
   disconnectedCallback(): void {
     hidePageTooltip(this);
+    this.#unlockPointer();
     // Moved within the document (taken out and put back in one task), the
     // page stays; taken out, it goes, as a <webview>'s does.
     queueMicrotask(() => {
@@ -502,6 +514,11 @@ export class DinPageElement extends HTMLElement {
       this.#syncIme();
       return;
     }
+    if (event.type === 'pointer-lock') {
+      if (event.detail.lock === true) void this.#lockPointer(event.detail.unadjusted === true);
+      else this.#unlockPointer();
+      return;
+    }
     if (event.type === 'tooltip') {
       setPageTooltip(this, String(event.detail.text ?? ''), this.#pointer);
       return;
@@ -672,6 +689,11 @@ export class DinPageElement extends HTMLElement {
     });
     this.addEventListener('mousemove', (e) => {
       this.#buttons = e.buttons;
+      // Locked, the pointer stays put and only its movement goes on.
+      if (this.#locked) {
+        this.#send({ type: 'mouseMove', locked: true, movementX: e.movementX, movementY: e.movementY, buttons: e.buttons, modifiers: modifiersOf(e) });
+        return;
+      }
       this.#pointer = { x: e.clientX, y: e.clientY };
       if (this.#drag) {
         if (!this.#drag.ended) this.#dragTo(e, 'over');
@@ -781,6 +803,45 @@ export class DinPageElement extends HTMLElement {
       if (this.contains(e.relatedTarget as Node | null)) return;
       if (this.#id !== null) void window.dinos?.offscreenPages?.call(this.#id, 'blur', []).catch(() => {});
     });
+  }
+
+  // --- Pointer lock. ---
+  //
+  // The page asked for it (main's stand-in for the API, which offscreen
+  // pages refuse): the element locks the real pointer, in the moment of the
+  // user's click that asked, and says whether it could. The system taking it
+  // away (Escape, another window) lets the page's go too.
+
+  async #lockPointer(unadjusted: boolean): Promise<void> {
+    const bridge = window.dinos?.offscreenPages;
+    if (!bridge || this.#id === null) return;
+    const id = this.#id;
+    const lock = (options?: { unadjustedMovement: boolean }) =>
+      Promise.resolve(this.requestPointerLock(options)).then(() => true, () => false);
+    let ok = document.pointerLockElement === this || (unadjusted && (await lock({ unadjustedMovement: true }))) || (await lock());
+    if (ok && document.pointerLockElement !== this) ok = false;
+    this.#locked = ok;
+    if (ok) {
+      hidePageTooltip(this);
+      if (!lockWatched.has(this)) {
+        lockWatched.add(this);
+        document.addEventListener('pointerlockchange', () => this.#lockChanged());
+      }
+    }
+    bridge.pointerLock(id, ok);
+  }
+
+  #lockChanged(): void {
+    if (!this.#locked || document.pointerLockElement === this) return;
+    this.#locked = false;
+    if (this.#id !== null) window.dinos?.offscreenPages?.pointerLock(this.#id, false);
+  }
+
+  #unlockPointer(): void {
+    if (document.pointerLockElement === this) document.exitPointerLock();
+    if (!this.#locked) return;
+    this.#locked = false;
+    if (this.#id !== null) window.dinos?.offscreenPages?.pointerLock(this.#id, false);
   }
 
   // --- A drag from somewhere else into the page. ---
@@ -1033,7 +1094,10 @@ export class DinPageElement extends HTMLElement {
   /** Whether the page is showing (not a background tab, not in a minimized window). */
   setVisible(visible: boolean): void {
     this.#visible = visible;
-    if (!visible) hidePageTooltip(this);
+    if (!visible) {
+      hidePageTooltip(this);
+      this.#unlockPointer();
+    }
     if (this.#id !== null) window.dinos?.offscreenPages?.setVisible(this.#id, visible);
   }
 }

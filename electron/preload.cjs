@@ -1283,6 +1283,10 @@ expose('offscreenPages', {
     }
     if (input.repeat === true) event.repeat = true;
     if (input.precise === true) event.precise = true;
+    if (input.locked === true) event.locked = true;
+    for (const key of ['movementX', 'movementY']) {
+      if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];
+    }
     if (Array.isArray(input.modifiers)) event.modifiers = input.modifiers.filter((m) => typeof m === 'string');
     if (Array.isArray(input.points)) {
       // Each finger's numbers, and no more than hands have.
@@ -1315,6 +1319,13 @@ expose('offscreenPages', {
     ipcRenderer.send('offscreen:drag', id, type, to, Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : [],
       typeof effect === 'string' ? effect : undefined);
   },
+  /**
+   * Whether the element holds the pointer lock the page asked for (its
+   * pointer-lock event), or has let it go.
+   * @param {number} id
+   * @param {boolean} locked
+   */
+  pointerLock: (id, locked) => ipcRenderer.send('offscreen:pointer-lock', id, locked === true),
   /**
    * A drag from somewhere else (an app, the desktop) over the page, at a
    * point in its element's CSS pixels: moving over it (its types, as data
