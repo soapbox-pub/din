@@ -44,6 +44,19 @@ interface FittedPage {
 
 const BUTTONS = ['left', 'middle', 'right'] as const;
 
+/**
+ * Whether one monitor shows the whole of Din's window, so a fullscreen page
+ * can fill the window as it is. Not with several, nor where the window runs
+ * on past the monitor (din-shell's area for the Assistant's windows, beside
+ * the displays): the page would spread over what no screen shows.
+ */
+function fillsWindow(monitors: Monitor[]): boolean {
+  if (monitors.length !== 1) return monitors.length === 0;
+  const [m] = monitors;
+  // A pixel lost to rounding is no matter.
+  return m.x <= 1 && m.y <= 1 && m.x + m.width >= window.innerWidth - 1 && m.y + m.height >= window.innerHeight - 1;
+}
+
 /** The modifiers (and held buttons) of a mouse event, as Electron names them. */
 function modifiersOf(event: MouseEvent): string[] {
   const modifiers: string[] = [];
@@ -59,6 +72,10 @@ function modifiersOf(event: MouseEvent): string[] {
 
 /**
  * Keeps a fullscreen web page on its own monitor.
+ *
+ * (Or on the one monitor, where Din's window runs on past it: din-shell's
+ * area for the Assistant's windows, which no screen shows. A page filling
+ * the window would spread over that too.)
  *
  * A page in a <webview> that goes fullscreen (a video's fullscreen button)
  * makes the webview's frame fullscreen in the shell's page (a frame inside
@@ -199,10 +216,10 @@ export function PageFullscreenHost() {
       const releaseOffscreen = () => {
         for (const el of wasFittedOffscreen) if (!fittedOffscreen.has(el)) fitOffscreenGuest(el, null);
       };
-      if (monitorsRef.current.length < 2) {
+      if (fillsWindow(monitorsRef.current)) {
         releaseOffscreen();
-        // Down to one monitor under pages fitted to another: they fill the
-        // whole window again.
+        // Down to one monitor, the whole window, under pages fitted to
+        // another: they fill the window again.
         for (const id of emulated) fit(id, window.innerWidth, window.innerHeight);
         return;
       }
@@ -284,10 +301,17 @@ export function PageFullscreenHost() {
     };
 
     document.addEventListener('fullscreenchange', onChange);
+    // The window can grow past the monitors (din-shell's area for the
+    // Assistant) without their changing.
+    const onResize = () => {
+      if (document.fullscreenElement) onChange();
+    };
+    window.addEventListener('resize', onResize);
     refitRef.current = onChange;
     return () => {
       refitRef.current = null;
       document.removeEventListener('fullscreenchange', onChange);
+      window.removeEventListener('resize', onResize);
       layer?.removeEventListener('cancel', onCancel);
       for (const type of pointerTypes) window.removeEventListener(type, onPointer, true);
       for (const type of mouseTypes) window.removeEventListener(type, onMouse as EventListener, true);
