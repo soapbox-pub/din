@@ -20,7 +20,7 @@
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
-import { BrowserWindow, ipcMain, session, sharedTexture } from 'electron';
+import { app, BrowserWindow, ipcMain, session, sharedTexture } from 'electron';
 import { makingOffscreenGuest } from './guest-kind.mts';
 import { holdDebugger, releaseDebugger } from './guest-debugger.mts';
 
@@ -71,6 +71,100 @@ interface Page {
   mouseHeld: boolean;
   /** A drag out of the page, under way: see offscreen:drag. */
   drag: PageDrag | null;
+  /** Its accessibility tree being sent to its element, while a screen reader runs: see axStart. */
+  ax: PageAx | null;
+}
+
+/** A page's accessibility tree on its way to its element. */
+interface PageAx {
+  /** Waiting out the interval since the tree was last sent. */
+  timer: NodeJS.Timeout | null;
+  /** The tree changed meanwhile: it goes again when the interval's up. */
+  pending: boolean;
+  /** The DOM nodes in the tree last sent: what the desktop may act on. */
+  nodes: Set<number>;
+}
+
+/** A node of a page's accessibility tree, as the element mirrors it (offscreenPage.ts). */
+interface AxNode {
+  id: number;
+  /** Chromium's role: an ARIA one (`link`), or its own (`StaticText`, `RootWebArea`). */
+  role: string;
+  name: string;
+  value?: string;
+  description?: string;
+  /** Its states and the like (focused, checked, level, url), as the protocol names them. */
+  props: Record<string, string | number | boolean>;
+  children: number[];
+  /** Its DOM node, to act on. */
+  dom?: number;
+}
+
+/** The protocol's node properties the element mirrors. */
+const AX_PROPS = new Set([
+  'focusable', 'focused', 'disabled', 'checked', 'expanded', 'selected', 'pressed', 'level', 'required', 'invalid',
+  'readonly', 'multiline', 'url', 'valuemin', 'valuemax', 'valuetext', 'hasPopup', 'modal', 'autocomplete', 'orientation',
+  'busy', 'live', 'atomic', 'relevant', 'multiselectable', 'setsize', 'posinset',
+]);
+/** More than this many nodes and the rest of a page isn't mirrored. */
+const AX_MAX_NODES = 30_000;
+/** How soon a page's tree is sent again while it changes, at most. */
+const AX_INTERVAL = 300;
+/** How long after the user's input its tree is sent, for the page to have handled it. */
+const AX_SOON = 120;
+
+/**
+ * A page's accessibility tree (Accessibility.getFullAXTree's nodes) as
+ * the element mirrors it: what's ignored gives way to its children, and a
+ * text's own runs (InlineTextBox) go, as its text is the text node's.
+ */
+function axTree(raw: unknown[]): { root: number | null; nodes: AxNode[] } {
+  type Raw = {
+    nodeId?: string;
+    ignored?: boolean;
+    role?: { value?: unknown };
+    name?: { value?: unknown };
+    value?: { value?: unknown };
+    description?: { value?: unknown };
+    properties?: { name?: unknown; value?: { value?: unknown } }[];
+    childIds?: string[];
+    backendDOMNodeId?: number;
+  };
+  const byId = new Map<string, Raw>();
+  for (const node of raw as Raw[]) if (typeof node?.nodeId === 'string') byId.set(node.nodeId, node);
+  const nodes: AxNode[] = [];
+  // A node's children as they're mirrored, with what's ignored flattened away.
+  const kept = (ids: string[] | undefined, depth: number): number[] =>
+    (ids ?? []).flatMap((id) => {
+      const node = byId.get(id);
+      if (!node || nodes.length >= AX_MAX_NODES || depth > 200) return [];
+      if (node.role?.value === 'InlineTextBox') return [];
+      if (node.ignored) return kept(node.childIds, depth + 1);
+      const out = add(node, depth);
+      return out === null ? [] : [out];
+    });
+  const text = (value: unknown) => (typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '');
+  const add = (node: Raw, depth: number): number | null => {
+    const id = Number(node.nodeId);
+    if (!Number.isFinite(id)) return null;
+    const props: AxNode['props'] = {};
+    for (const p of node.properties ?? []) {
+      const v = p.value?.value;
+      if (typeof p.name === 'string' && AX_PROPS.has(p.name) && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) props[p.name] = v;
+    }
+    const out: AxNode = { id, role: text(node.role?.value) || 'generic', name: text(node.name?.value), props, children: [] };
+    const value = text(node.value?.value);
+    if (value) out.value = value;
+    const description = text(node.description?.value);
+    if (description) out.description = description;
+    if (typeof node.backendDOMNodeId === 'number') out.dom = node.backendDOMNodeId;
+    nodes.push(out);
+    out.children = kept(node.childIds, depth + 1);
+    return id;
+  };
+  const first = (raw as Raw[]).find((node) => node && !node.ignored && node.role?.value === 'RootWebArea');
+  const root = first ? add(first, 0) : null;
+  return { root, nodes };
 }
 
 /**
@@ -254,6 +348,68 @@ export function registerOffscreenPages(opts: {
     if (!page.win.isDestroyed()) page.win.setContentSize(width, height);
   };
 
+  // A page's accessibility tree, for a screen reader: the page is in no
+  // window anyone reads, so its element mirrors its tree
+  // (offscreenPage.ts), sent while a screen reader runs (Chromium turns
+  // its accessibility on when one does), again as it changes, at most
+  // every AX_INTERVAL. What a screen reader does to the mirror (activate a
+  // link, move the focus) is done to the page (offscreen:ax).
+  const axStart = (page: Page) => {
+    if (page.ax || page.contents.isDestroyed()) return;
+    page.ax = { timer: null, pending: false, nodes: new Set() };
+    page.contents.debugger.sendCommand('Accessibility.enable').catch(() => {});
+    // Changes the page makes by itself, which Chromium says nothing of (ime-preload.cjs).
+    page.contents.send('offscreen:ax-watch', true);
+    axChanged(page);
+  };
+  const axStop = (page: Page) => {
+    const ax = page.ax;
+    if (!ax) return;
+    if (ax.timer) clearTimeout(ax.timer);
+    page.ax = null;
+    if (!page.contents.isDestroyed()) {
+      page.contents.debugger.sendCommand('Accessibility.disable').catch(() => {});
+      page.contents.send('offscreen:ax-watch', false);
+    }
+    send(page.contents.id, 'ax-tree', { root: null, nodes: [] });
+  };
+  /** The tree changed (or will have, `soon`: after input the page is still handling): it goes now, or once the interval's up. */
+  const axChanged = (page: Page, soon = false) => {
+    const ax = page.ax;
+    if (!ax) return;
+    const later = (ms: number) => {
+      ax.timer = setTimeout(() => {
+        ax.timer = null;
+        if (!ax.pending) return;
+        ax.pending = false;
+        axChanged(page);
+      }, ms);
+    };
+    if (ax.timer || soon) {
+      ax.pending = true;
+      if (!ax.timer) later(AX_SOON);
+      return;
+    }
+    later(AX_INTERVAL);
+    const contents = page.contents;
+    if (contents.isDestroyed()) return;
+    contents.debugger
+      .sendCommand('Accessibility.getFullAXTree')
+      .then((result: { nodes?: unknown[] }) => {
+        if (page.ax !== ax || contents.isDestroyed()) return;
+        const tree = axTree(Array.isArray(result?.nodes) ? result.nodes : []);
+        ax.nodes = new Set(tree.nodes.flatMap((node) => (node.dom === undefined ? [] : [node.dom])));
+        send(contents.id, 'ax-tree', tree);
+      })
+      .catch(() => {});
+  };
+  app.on('accessibility-support-changed', (_event, enabled) => {
+    for (const page of pages.values()) {
+      if (enabled) axStart(page);
+      else axStop(page);
+    }
+  });
+
   const create = (request: PageRequest): number | null => {
     const webPreferences: Electron.WebPreferences = {};
     const params: GuestAttachParams = {
@@ -291,14 +447,23 @@ export function registerOffscreenPages(opts: {
     const contents = win.webContents;
     const id = contents.id;
     const page: Page = {
-      win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null,
+      win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
-    holdDebugger(contents, INPUT_HOLDER);
+    // A connection made afresh (DevTools took it) hears of its tree changing again.
+    holdDebugger(contents, INPUT_HOLDER, () => {
+      if (page.ax) contents.debugger.sendCommand('Accessibility.enable').catch(() => {});
+    });
+    // A screen reader that's running reads the page in its element.
+    if (app.isAccessibilitySupportEnabled()) axStart(page);
     // A drag the page starts while the user's button is down is handed to
     // the desktop, which carries it (offscreen:drag); one started any other
     // way has no one to carry it, and is called off.
     contents.debugger.on('message', (_event, method, params: { data?: PageDrag['data'] }) => {
+      if (method === 'Accessibility.nodesUpdated' || method === 'Accessibility.loadComplete') {
+        axChanged(page);
+        return;
+      }
       if (method !== 'Input.dragIntercepted' || !params?.data) return;
       const data = {
         items: Array.isArray(params.data.items) ? params.data.items : [],
@@ -396,6 +561,11 @@ export function registerOffscreenPages(opts: {
         send(id, type, detailOf(type, args));
       });
     }
+    contents.on('did-stop-loading', () => axChanged(page));
+    // Each new document is watched for changes too.
+    contents.on('dom-ready', () => {
+      if (page.ax) contents.send('offscreen:ax-watch', true);
+    });
     // A page's own cursor image comes as a PNG, which the element shows,
     // at its scale and with its hotspot (in the image's pixels).
     contents.on('cursor-changed', (_event, type, image, scale, _size, hotspot) => {
@@ -501,6 +671,8 @@ export function registerOffscreenPages(opts: {
   ipcMain.on('offscreen:input', (event, id, raw: PageInput | null) => {
     const page = pageFor(event, id);
     if (!page || !raw || typeof raw.type !== 'string' || !INPUT_TYPES.has(raw.type)) return;
+    // Keys and presses move the page's focus, which its mirror follows.
+    if (page.ax && (raw.type === 'keyUp' || raw.type === 'mouseUp' || raw.type === 'touchEnd')) axChanged(page, true);
     const contents = page.contents;
     const dbg = contents.debugger;
     // Desktop CSS pixels to DIPs, and DIPs to the page's CSS pixels.
@@ -793,6 +965,37 @@ export function registerOffscreenPages(opts: {
         source.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }),
       ]).catch(() => {});
     });
+  });
+
+  // The page's document changed (ime-preload.cjs, while a screen reader runs).
+  ipcMain.on('offscreen:ax-dirty', (event) => {
+    const page = pages.get(event.sender.id);
+    if (page?.ax && event.senderFrame === page.contents.mainFrame) axChanged(page);
+  });
+
+  // A screen reader acting on the page's mirror: activating a node (a
+  // link, a button) clicks it, and moving its focus focuses it, in the page.
+  ipcMain.on('offscreen:ax', (event, id, dom: unknown, action: unknown) => {
+    const page = pageFor(event, id);
+    if (!page?.ax || typeof dom !== 'number' || !page.ax.nodes.has(dom) || (action !== 'click' && action !== 'focus')) return;
+    const dbg = page.contents.debugger;
+    dbg
+      .sendCommand('DOM.resolveNode', { backendNodeId: dom })
+      .then((result: { object?: { objectId?: string } }) => {
+        const objectId = result?.object?.objectId;
+        if (!objectId) return;
+        return dbg
+          .sendCommand('Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: action === 'click'
+              ? 'function () { this.scrollIntoView?.({ block: "nearest" }); this.click?.(); }'
+              : 'function () { this.scrollIntoView?.({ block: "nearest" }); this.focus?.(); }',
+            userGesture: true,
+          })
+          .finally(() => dbg.sendCommand('Runtime.releaseObject', { objectId }).catch(() => {}));
+      })
+      .catch(() => {});
+    axChanged(page, true);
   });
 
   // Where a page's frames are typing (ime-preload.cjs, in every page's

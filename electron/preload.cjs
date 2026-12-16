@@ -1314,6 +1314,17 @@ expose('offscreenPages', {
     ipcRenderer.send('offscreen:drag', id, type, to, Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : []);
   },
   /**
+   * A screen reader acting on the page's mirror (its ax-tree event): click
+   * a node, or focus it, in the page.
+   * @param {number} id
+   * @param {number} dom the node's DOM node id, as the tree has it
+   * @param {'click' | 'focus'} action
+   */
+  ax: (id, dom, action) => {
+    if (!Number.isInteger(dom) || (action !== 'click' && action !== 'focus')) return;
+    ipcRenderer.send('offscreen:ax', id, dom, action);
+  },
+  /**
    * A page's navigation and page controls, as a <webview>'s methods.
    * @param {number} id
    * @param {string} method

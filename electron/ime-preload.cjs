@@ -1,5 +1,5 @@
 // @ts-check
-/* global document, window, innerWidth, innerHeight, requestAnimationFrame, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLIFrameElement, HTMLFrameElement */
+/* global document, window, innerWidth, innerHeight, requestAnimationFrame, MutationObserver, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLIFrameElement, HTMLFrameElement */
 // Session preload for web pages that tells main whether what has the
 // keyboard in a frame is somewhere to type (a text field, a password field,
 // an editable element), and where its caret is.
@@ -11,6 +11,9 @@
 // hidden field of its own at the caret, and the input method's text goes to
 // the page from there (src/platform/offscreenPage.ts). Main passes this on
 // only for those pages; for any other, it's dropped.
+//
+// While a screen reader runs, it also says when the page's document changes,
+// for the mirror of its accessibility tree (src/platform/pageMirror.ts).
 //
 // Registered with session.registerPreloadScript in main.mts, so it runs in
 // every frame: a field in an iframe is focused in that frame's document,
@@ -96,4 +99,31 @@ window.addEventListener('blur', () => {
   // A hidden page's frames don't draw, so this can't wait for one.
   queued = false;
   report();
+});
+
+// While a screen reader runs, the page's main frame says when its document
+// changes, for the mirror of its accessibility tree in the desktop
+// (offscreen-pages.mts, axStart): Chromium says nothing of changes the page
+// makes by itself (a message appearing, a list filling in). At most once
+// every AX_DIRTY_MS, and not at all otherwise.
+const AX_DIRTY_MS = 250;
+/** @type {MutationObserver | null} */
+let axWatch = null;
+let axQueued = false;
+
+function axDirty() {
+  if (axQueued) return;
+  axQueued = true;
+  setTimeout(() => {
+    axQueued = false;
+    if (axWatch) ipcRenderer.send('offscreen:ax-dirty');
+  }, AX_DIRTY_MS);
+}
+
+ipcRenderer.on('offscreen:ax-watch', (_event, on) => {
+  axWatch?.disconnect();
+  axWatch = null;
+  if (on !== true || window !== window.top) return;
+  axWatch = new MutationObserver(axDirty);
+  axWatch.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
 });

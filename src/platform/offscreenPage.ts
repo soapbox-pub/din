@@ -18,6 +18,7 @@
  * in another window) to put it back in.
  */
 import { setDragPoint, setTabDragLabel } from '@/lib/dinDrag';
+import { type AxTree, PageMirror } from './pageMirror';
 
 /** The navigation state main sends with every event. */
 interface PageState {
@@ -123,6 +124,8 @@ export interface OffscreenPagesBridge {
   resize(id: number, width: number, height: number, pixelRatio: number): void;
   setVisible(id: number, visible: boolean): void;
   input(id: number, input: PageInput): void;
+  /** A screen reader acting on the page's mirror: click a node, or focus it, in the page. */
+  ax(id: number, dom: number, action: 'click' | 'focus'): void;
   /** Carry on a drag the page started: over a page or an app (target), or the desktop's own surfaces (null). */
   drag(id: number, type: 'over' | 'drop' | 'cancel', target: DragTarget | null, modifiers: string[]): void;
   call(id: number, method: string, args: unknown[]): Promise<unknown>;
@@ -288,6 +291,8 @@ export class DinPageElement extends HTMLElement {
   #buttons = 0;
   /** A drag out of the page, under way. */
   #drag: PageDrag | null = null;
+  /** The page's accessibility tree, for a screen reader (pageMirror.ts). */
+  #mirror: PageMirror | null = null;
 
   connectedCallback(): void {
     if (!this.#canvas) this.#build();
@@ -369,6 +374,13 @@ export class DinPageElement extends HTMLElement {
     });
     root.appendChild(ime);
     this.#ime = ime;
+    this.#mirror = new PageMirror(this, root, {
+      act: (dom, action) => {
+        if (this.#id !== null) window.dinos?.offscreenPages?.ax(this.#id, dom, action);
+      },
+      // While the page's typing, the input method's field has the keyboard.
+      mayFocus: () => !this.#typing.editable,
+    });
     this.#listenToIme(ime);
     if (getComputedStyle(this).position === 'static') this.style.position = 'relative';
     if (!this.hasAttribute('tabindex')) this.tabIndex = -1;
@@ -462,6 +474,11 @@ export class DinPageElement extends HTMLElement {
       return;
     }
     if (event.type === 'did-attach') return;
+    if (event.type === 'ax-tree') {
+      this.#mirror?.update(event.detail as unknown as AxTree);
+      this.#syncIme();
+      return;
+    }
     if (event.type === 'drag-started') {
       this.#dragStarted(event.detail);
       return;
@@ -545,6 +562,15 @@ export class DinPageElement extends HTMLElement {
     }
     const type = this.#typing.password ? 'password' : 'text';
     if (ime.type !== type) ime.type = type;
+    // For a screen reader, it's the page's field it stands for.
+    const field = this.#mirror?.active ? this.#mirror.focused : null;
+    if (field) {
+      ime.removeAttribute('aria-hidden');
+      ime.setAttribute('aria-label', field.name);
+    } else {
+      ime.setAttribute('aria-hidden', 'true');
+      ime.removeAttribute('aria-label');
+    }
     // At the caret, for the input method's window to open by it.
     const caret = this.#typing.caret;
     const left = caret ? caret.x * this.clientWidth : 0;
