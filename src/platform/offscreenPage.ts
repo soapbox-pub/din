@@ -293,6 +293,22 @@ function dragLabel(items: DragItem[]): string {
   return text.length > 60 ? text.slice(0, 59) + '…' : text;
 }
 
+/**
+ * Whether a Ctrl key is down, as the desktop has heard it: a touchpad's
+ * pinch comes as a wheel with ctrlKey set and no key down.
+ */
+let controlDown = false;
+if (typeof window !== 'undefined') {
+  const track = (e: KeyboardEvent) => {
+    controlDown = e.getModifierState('Control') || (e.type === 'keydown' && e.key === 'Control');
+  };
+  window.addEventListener('keydown', track, { capture: true, passive: true });
+  window.addEventListener('keyup', track, { capture: true, passive: true });
+  window.addEventListener('blur', () => {
+    controlDown = false;
+  });
+}
+
 /** The picture of what's dragged is at most this big, in CSS pixels. */
 const GHOST_MAX = 300;
 
@@ -772,10 +788,13 @@ export class DinPageElement extends HTMLElement {
       // the same for every event (a made-up one's is the deltas').
       const ticksX = -Math.sign(e.deltaX) * Math.abs(legacy.wheelDeltaX ?? 0) / 120;
       const ticksY = -Math.sign(e.deltaY) * Math.abs(legacy.wheelDeltaY ?? 0) / 120;
-      // Ctrl+wheel zooms (a touchpad's pinch comes as one too), which
-      // Chromium does only for a notch.
-      const notched = e.ctrlKey || e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
-        (Number.isInteger(ticksX) && Number.isInteger(ticksY) && (ticksX !== 0 || ticksY !== 0));
+      const whole = Number.isInteger(ticksX) && Number.isInteger(ticksY) && (ticksX !== 0 || ticksY !== 0);
+      // A touchpad's pinch comes as a Ctrl+wheel with no Ctrl key down
+      // (a mouse's wheel, even a fine one, has the key): the page's, or a
+      // smooth zoom (main).
+      const pinch = e.ctrlKey && !controlDown && e.deltaMode === WheelEvent.DOM_DELTA_PIXEL;
+      // Ctrl+wheel zooms the tab a step, which Chromium does only for a notch.
+      const notched = !pinch && (e.ctrlKey || e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || whole);
       this.#send({
         type: 'mouseWheel',
         ...this.#at(e),
@@ -784,6 +803,7 @@ export class DinPageElement extends HTMLElement {
         wheelTicksX: ticksX,
         wheelTicksY: ticksY,
         precise: !notched,
+        ...(pinch ? { pinch: true } : {}),
         modifiers: modifiersOf(e),
       });
     }, { passive: false });

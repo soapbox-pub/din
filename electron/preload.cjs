@@ -1301,6 +1301,7 @@ expose('offscreenPages', {
     }
     if (input.repeat === true) event.repeat = true;
     if (input.precise === true) event.precise = true;
+    if (input.pinch === true) event.pinch = true;
     if (input.locked === true) event.locked = true;
     for (const key of ['movementX', 'movementY']) {
       if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];

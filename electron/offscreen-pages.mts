@@ -68,6 +68,8 @@ interface Page {
     /** The frame it came down in (a session; undefined is the page's own), and where that frame is in the page. */
     frame: { session?: string; dx: number; dy: number };
   } | null;
+  /** A touchpad's pinch under way: see PadPinch. */
+  padPinch: PadPinch | null;
   /** The latest of the typing frame's reports, so a frame's (placed on its way) doesn't outlast a newer one. */
   typingReport: number;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
@@ -477,6 +479,8 @@ interface PageInput {
   wheelTicksY?: number;
   /** A touchpad's fine deltas, which the page follows rather than animating a step. */
   precise?: boolean;
+  /** A touchpad's pinch (mouseWheel): a Ctrl+wheel of fractions of a notch. */
+  pinch?: boolean;
   key?: string;
   code?: string;
   keyCode?: number;
@@ -501,21 +505,56 @@ const INPUT_TYPES = new Set([
 /**
  * Two fingers on a page. Where the page leaves pinching to the browser
  * (its touch-action allows pinch-zoom), they zoom it as Chrome does, the
- * page scaled smoothly about them (its visual viewport): through the touch
- * emulator's pinch, a Shift-drag from the point they're about whose rise
- * sets the scale (e^(0.002 x dy): touch_emulator_impl.cc), as the protocol's
- * own pinch takes the whole of Din down with an offscreen page (checked on
- * Electron 45). Where the page handles them itself (touch-action none, or
- * panning only: a map, a drawing), it gets both fingers as its touches.
+ * page's visual viewport scaled about the fingers and carried with them
+ * (zoomViewport); where it handles two fingers itself (a map), they're the
+ * page's own touches. Nothing of Chromium's own turns them into a pinch in
+ * a page drawn offscreen, and the protocol's own pinch takes the whole of
+ * Din down with an offscreen page (checked on Electron 45).
  */
 interface PagePinch {
-  /** Deciding (asking the page what it handles), pinching (the emulator), or the page's own touches. */
+  /** Deciding (asking the page what it handles), pinching, or the page's own touches. */
   mode: 'deciding' | 'pinch' | 'touches';
-  /** The fingers' spread the scale is measured from. */
+  /** The fingers' spread and midpoint as the pinch began, and the visual viewport then. */
   spread: number;
-  /** The emulator's drag: where its pinch is anchored (the point it's about), and where the drag is now. */
-  anchor: { x: number; y: number };
-  at: { x: number; y: number };
+  mid: { x: number; y: number };
+  base: VisualViewport | null;
+}
+
+/** A page's visual viewport: its pinch-zoom's scale, and where it is in the document, in CSS pixels. */
+interface VisualViewport {
+  scale: number;
+  left: number;
+  top: number;
+}
+
+/** Run in a page: its visual viewport. */
+const READ_VIEWPORT = '[visualViewport.scale, visualViewport.pageLeft, visualViewport.pageTop]';
+
+/**
+ * Run in a page: its visual viewport's corner put at a place in the
+ * document (LEFT, TOP replaced), as a pinch moves it. No script can move
+ * the visual viewport itself, but scrolling something into view does: a
+ * marker there, a pixel's size, scrolled to the corner and taken away.
+ */
+const PLACE_VIEWPORT = `((left, top) => {
+  const mark = document.createElement('div');
+  mark.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;margin:0;pointer-events:none;visibility:hidden';
+  document.documentElement.append(mark);
+  const at = mark.getBoundingClientRect();
+  mark.style.left = (left - (at.left + scrollX)) + 'px';
+  mark.style.top = (top - (at.top + scrollY)) + 'px';
+  mark.scrollIntoView({ block: 'start', inline: 'start', behavior: 'instant' });
+  mark.remove();
+})(LEFT, TOP)`;
+
+/**
+ * Where a pinch puts the visual viewport: at `scale`, the document's point
+ * that was under `from` (in the viewport, at `base`) under `to`.
+ */
+function pinched(base: VisualViewport, from: { x: number; y: number }, to: { x: number; y: number }, scale: number): VisualViewport {
+  const x = base.left + from.x / base.scale;
+  const y = base.top + from.y / base.scale;
+  return { scale, left: x - to.x / scale, top: y - to.y / scale };
 }
 
 /**
@@ -632,10 +671,50 @@ const DRAG_SOURCE = `(() => {
 /** How often a touch selection's handles follow it (its page scrolling, its words changing). */
 const SELECTION_FOLLOW_MS = 120;
 
-/** How far the emulator's drag goes before it's a pinch: past its touch slop. */
-const PINCH_SLOP = 24;
-/** The emulator's pinch: its scale is e^(this x how far its drag has risen). */
-const PINCH_RATE = 0.002;
+/**
+ * A touchpad's pinch, which comes as Ctrl+wheels of fractions of a notch
+ * (Chromium's: deltaY is -100 ln of the scale it's pinched by). As in
+ * Chrome, the page has it first: the gesture's first wheel goes to what's
+ * under the pointer (PAGE_TAKES_PINCH), and a page that takes it (a map
+ * zooming itself) gets the rest as they come. Otherwise it zooms the page's
+ * visual viewport smoothly about the pointer, as the touchscreen's pinch
+ * does; a pause of PAD_PINCH_END_MS ends it. A wheel of the protocol's, or
+ * sendInputEvent's, that the page doesn't take scrolls it (with no notches
+ * to zoom by, checked on Electron 45), so the page is asked with an event
+ * of its own.
+ */
+interface PadPinch {
+  /** Asking the page, the page's own, or zooming. */
+  mode: 'deciding' | 'page' | 'zoom';
+  /** The frame under the pointer as it began, and where that is in the page. */
+  frame: { session?: string; dx: number; dy: number };
+  /** The point it's about, in the page's viewport. */
+  anchor: { x: number; y: number };
+  /** The visual viewport as it began, and ln of the scale since. */
+  base: VisualViewport | null;
+  log: number;
+  /** Ends it after a pause. */
+  timer: NodeJS.Timeout | null;
+}
+
+/** How long a touchpad's pinch may pause before it's over. */
+const PAD_PINCH_END_MS = 150;
+
+/**
+ * Run in a frame: a Ctrl+wheel to what's at the point, as Chrome gives a
+ * page a touchpad's pinch (X, Y, DX and DY replaced), and whether the page
+ * took it (cancelled it): then the pinch is the page's.
+ */
+const PAGE_TAKES_PINCH = `(() => {
+  const target = document.elementFromPoint(X, Y) || document.documentElement;
+  const wheel = new WheelEvent('wheel', {
+    deltaX: DX, deltaY: DY, deltaMode: 0, ctrlKey: true,
+    clientX: X, clientY: Y, screenX: X, screenY: Y,
+    bubbles: true, cancelable: true, composed: true, view: window,
+  });
+  target.dispatchEvent(wheel);
+  return wheel.defaultPrevented;
+})()`;
 
 /**
  * Run in a frame: whether what's at the point handles two fingers itself
@@ -932,7 +1011,7 @@ export function registerOffscreenPages(opts: {
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
       lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
       frames: new PageFrames(contents.debugger), pointerQueue: Promise.resolve(), hover: null, capture: null, dropFrame: null,
-      touchSelection: null, typingReport: 0, pressedPoint: null,
+      touchSelection: null, typingReport: 0, pressedPoint: null, padPinch: null,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -1256,6 +1335,101 @@ export function registerOffscreenPages(opts: {
     dbg.sendCommand(method, params, session).catch(() => {});
   };
   /** One of the pointer's events, in order with the rest. */
+  /** The page's visual viewport, or null where it can't be read. */
+  const readViewport = async (page: Page): Promise<VisualViewport | null> => {
+    const read = (await page.contents.debugger
+      .sendCommand('Runtime.evaluate', { expression: READ_VIEWPORT, returnByValue: true })
+      .catch(() => null)) as { result?: { value?: unknown } } | null;
+    const value = read?.result?.value;
+    if (!Array.isArray(value) || !value.every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
+    return { scale: value[0], left: value[1], top: value[2] };
+  };
+
+  /** Pinch-zoom the page: its visual viewport at `to`'s scale and place, in one go. */
+  const zoomViewport = (page: Page, to: VisualViewport) => {
+    const dbg = page.contents.debugger;
+    return Promise.all([
+      dbg.sendCommand('Emulation.setPageScaleFactor', { pageScaleFactor: to.scale }),
+      dbg.sendCommand('Runtime.evaluate', {
+        expression: PLACE_VIEWPORT.replace('LEFT', String(to.left)).replace('TOP', String(to.top)),
+      }),
+    ]).then(() => {}, () => {});
+  };
+
+  /** A scale kept within what a pinch may zoom to. */
+  const pinchScale = (scale: number) => Math.min(MAX_PINCH_SCALE, Math.max(1, scale));
+
+  /**
+   * One Ctrl+wheel of a touchpad's pinch (PadPinch). The point and deltas
+   * are in the page's CSS pixels; `log` is ln of the scale it pinches by
+   * (from the wheel as the desktop had it).
+   */
+  const padPinch = (page: Page, x: number, y: number, deltaX: number, deltaY: number, log: number, modifiers: number) => {
+    const contents = page.contents;
+    const end = () => {
+      const p = page.padPinch;
+      if (!p) return;
+      page.padPinch = null;
+      if (p.timer) clearTimeout(p.timer);
+    };
+    const zoom = (p: PadPinch) => {
+      const base = p.base;
+      if (!base) return;
+      // The scale so far, held within its limits, so pinching back answers at once.
+      p.log = Math.min(Math.log(MAX_PINCH_SCALE / base.scale), Math.max(Math.log(1 / base.scale), p.log + log));
+      return zoomViewport(page, pinched(base, p.anchor, p.anchor, pinchScale(base.scale * Math.exp(p.log))));
+    };
+    let pinch = page.padPinch;
+    if (!pinch) {
+      const route = page.frames.route(x, y);
+      const p: PadPinch = { mode: 'deciding', frame: { session: route.session, dx: x - route.x, dy: y - route.y }, anchor: { x, y }, base: null, log: 0, timer: null };
+      page.padPinch = p;
+      pinch = p;
+      pointerInput(page, async () => {
+        const asked = (await contents.debugger
+          .sendCommand('Runtime.evaluate', {
+            expression: PAGE_TAKES_PINCH.replace('DX', String(deltaX)).replace('DY', String(deltaY)).replaceAll('X', String(route.x)).replaceAll('Y', String(route.y)),
+            returnByValue: true,
+          }, route.session)
+          .catch(() => null)) as { result?: { value?: unknown } } | null;
+        if (page.padPinch !== p) return;
+        if (asked?.result?.value === true) {
+          p.mode = 'page';
+          return;
+        }
+        p.base = await readViewport(page);
+        p.mode = 'zoom';
+        await zoom(p);
+      });
+    } else {
+      const p = pinch;
+      pointerInput(page, () => {
+        if (page.padPinch !== p) return;
+        if (p.mode === 'zoom') return zoom(p);
+        if (p.mode !== 'page') return;
+        // The page's: as the wheel it is, Ctrl and all, to its frame. It
+        // takes them, so they don't scroll it.
+        if (p.frame.session !== undefined) {
+          return toFrame(page, p.frame.session, 'Input.dispatchMouseEvent', {
+            type: 'mouseWheel', x: x - p.frame.dx, y: y - p.frame.dy, deltaX, deltaY, modifiers: modifiers | 2, pointerType: 'mouse',
+          });
+        }
+        const zoomFactor = contents.getZoomFactor() || 1;
+        try {
+          contents.sendInputEvent({
+            type: 'mouseWheel', x: Math.round(x * zoomFactor), y: Math.round(y * zoomFactor),
+            deltaX: -deltaX * zoomFactor, deltaY: -deltaY * zoomFactor,
+            wheelTicksX: 0, wheelTicksY: 0, hasPreciseScrollingDeltas: true, canScroll: true, modifiers: ['control'],
+          });
+        } catch {
+          // Nothing to send it to.
+        }
+      });
+    }
+    if (pinch.timer) clearTimeout(pinch.timer);
+    pinch.timer = setTimeout(end, PAD_PINCH_END_MS);
+  };
+
   const pointerInput = (page: Page, step: () => Promise<void> | void) => {
     page.pointerQueue = page.pointerQueue.then(step).catch(() => {});
   };
@@ -1381,11 +1555,6 @@ export function registerOffscreenPages(opts: {
       }
       if (state.pinch || spread > 0) {
         const frame = state.frame;
-        const shift = 8;
-        const drag = (type: string, point: { x: number; y: number }, buttons: number) =>
-          toFrame(page, frame.session, 'Input.dispatchMouseEvent', {
-            type, x: point.x - frame.dx, y: point.y - frame.dy, button: 'left', buttons, clickCount: 1, modifiers: shift, pointerType: 'mouse',
-          });
         const touches = (type: string) =>
           toFrame(page, frame.session, 'Input.dispatchTouchEvent', {
             type,
@@ -1395,22 +1564,12 @@ export function registerOffscreenPages(opts: {
             }),
             modifiers,
           });
-        // The emulator's drag starts at the fingers' midpoint and rises past
-        // its slop to begin, which is where its pinch is anchored.
-        const startPinch = (pinch: PagePinch, mid: { x: number; y: number }) => {
-          pinch.anchor = { x: mid.x, y: mid.y - PINCH_SLOP };
-          pinch.at = pinch.anchor;
-          drag('mousePressed', mid, 1);
-          drag('mouseMoved', pinch.anchor, 1);
-        };
         if (raw.type === 'touchEnd' || raw.type === 'touchCancel') {
           const pinch = state.pinch;
           page.touch = null;
           pointerInput(page, () => {
             if (!pinch) {
               toFrame(page, frame.session, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: state.last.x - frame.dx, y: state.last.y - frame.dy, button: 'left', buttons: 0, clickCount: 1, modifiers, pointerType: 'mouse' });
-            } else if (pinch.mode === 'pinch') {
-              drag('mouseReleased', pinch.at, 0);
             } else if (pinch.mode === 'touches') {
               touches(raw.type === 'touchCancel' ? 'touchCancel' : 'touchEnd');
             }
@@ -1424,7 +1583,7 @@ export function registerOffscreenPages(opts: {
         if (!state.pinch) {
           // The first finger's drag ends where it is, with no tap; then the
           // page says whether it handles two fingers itself.
-          const pinch: PagePinch = { mode: 'deciding', spread, anchor: mid, at: mid };
+          const pinch: PagePinch = { mode: 'deciding', spread, mid, base: null };
           state.pinch = pinch;
           pointer('mouseReleased', state.last, 'left', 0);
           pointerInput(page, async () => {
@@ -1439,8 +1598,11 @@ export function registerOffscreenPages(opts: {
               toFrame(page, frame.session, 'Emulation.setEmitTouchEventsForMouse', { enabled: false, configuration: 'mobile' });
               touches('touchStart');
             } else {
+              // The first finger's emulated touch is over: the page's
+              // viewport is zoomed and carried from here.
+              toFrame(page, frame.session, 'Emulation.setEmitTouchEventsForMouse', { enabled: false, configuration: 'mobile' });
+              pinch.base = await readViewport(page);
               pinch.mode = 'pinch';
-              startPinch(pinch, mid);
             }
           });
           return;
@@ -1451,20 +1613,9 @@ export function registerOffscreenPages(opts: {
             touches('touchMove');
             return;
           }
-          if (pinch.mode !== 'pinch' || spread <= 0) return;
-          // The scale since the pinch began, as the emulator's drag's rise.
-          let y = pinch.anchor.y - Math.log(spread / pinch.spread) / PINCH_RATE;
-          const height = page.size.height * toCss;
-          if (y < 1 || y > height - 1) {
-            // Out of room on the page: the pinch so far stays, and a new
-            // one goes on from here.
-            drag('mouseReleased', pinch.at, 0);
-            pinch.spread = spread;
-            startPinch(pinch, mid);
-            y = pinch.anchor.y;
-          }
-          pinch.at = { x: pinch.anchor.x, y };
-          drag('mouseMoved', pinch.at, 1);
+          if (pinch.mode !== 'pinch' || spread <= 0 || !pinch.base) return;
+          // Scaled by how far the fingers have spread, and carried with them.
+          return zoomViewport(page, pinched(pinch.base, pinch.mid, mid, pinchScale(pinch.base.scale * spread / pinch.spread)));
         });
         return;
       }
@@ -1543,6 +1694,11 @@ export function registerOffscreenPages(opts: {
     // protocol wheel that isn't taken scrolls the page instead; the
     // protocol's plain wheels also left Chromium mid-scroll, so a native
     // Ctrl+wheel after them went past the page (checked on Electron 45).
+    if (raw.type === 'mouseWheel' && raw.pinch === true && !page.touch) {
+      const deltaY = finite(raw.deltaY, -1e4, 1e4, 0);
+      padPinch(page, x * toCss, y * toCss, finite(raw.deltaX, -1e4, 1e4, 0) * toCss, deltaY * toCss, -deltaY / 100, modifiers);
+      return;
+    }
     if (raw.type === 'mouseWheel') {
       const deltaX = typeof raw.deltaX === 'number' ? raw.deltaX : 0;
       const deltaY = typeof raw.deltaY === 'number' ? raw.deltaY : 0;
@@ -1570,8 +1726,8 @@ export function registerOffscreenPages(opts: {
           // The device's own: a mouse's whole notches, a touchpad's
           // fractions of one, which it scrolls by straight away, as it
           // would anywhere, where a notch is eased.
-          wheelTicksX: typeof raw.wheelTicksX === 'number' && raw.wheelTicksX !== 0 ? raw.wheelTicksX : -Math.sign(deltaX),
-          wheelTicksY: typeof raw.wheelTicksY === 'number' && raw.wheelTicksY !== 0 ? raw.wheelTicksY : -Math.sign(deltaY),
+          wheelTicksX: raw.pinch ? 0 : typeof raw.wheelTicksX === 'number' && raw.wheelTicksX !== 0 ? raw.wheelTicksX : -Math.sign(deltaX),
+          wheelTicksY: raw.pinch ? 0 : typeof raw.wheelTicksY === 'number' && raw.wheelTicksY !== 0 ? raw.wheelTicksY : -Math.sign(deltaY),
           hasPreciseScrollingDeltas: raw.precise === true,
           canScroll: true,
           modifiers: (raw.modifiers ?? []) as Electron.MouseWheelInputEvent['modifiers'],
