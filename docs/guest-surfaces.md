@@ -84,10 +84,10 @@ built-in apps and widgets stay `<webview>`s.
 | Part | Where | What |
 |---|---|---|
 | The page | `electron/offscreen-pages.mts` | A `BrowserWindow` that never shows, `offscreen: { useSharedTexture: true }`, hardened by `hardenGuest` as `will-attach-webview` hardens a guest |
-| Its frames | the preload (`window.dinos.offscreenPages`) | GPU textures (dmabufs), drawn into the element's canvas with no copy, the newest once a screen refresh; its own pop-ups (a `<select>`'s list, a picker) into a second canvas, placed under the element they're for (`select:open, input:open`), as Chromium places them |
+| Its frames | the preload (`window.dinos.offscreenPages`) | GPU textures (dmabufs), drawn into the element's canvas with no copy as they come, or the newest at the next refresh when one was drawn since the last; its own pop-ups (a `<select>`'s list, a picker) into a second canvas, placed under the element they're for (`select:open, input:open`), as Chromium places them |
 | Keys and clicks | the element's DOM events | Sent over the DevTools protocol, as a person's: `sendInputEvent` can't open a `<select>` there. Clicks in an open pop-up go by `sendInputEvent`, which routes them into it |
-| The wheel | the element's DOM events | By `sendInputEvent`, as the system's: Ctrl+wheel the page doesn't take (a map's zoom does) zooms the tab, which a protocol wheel never does (it has no ticks) |
-| Touch | the element's touch events, `offscreen-pages.mts` | The first finger goes in as DevTools' touch emulator's pointer (the protocol's own touches never become scrolling or taps in an offscreen page): the page gets its touches and scrolls and flings, a long press opens its menu, and a quick touch that hardly moved is a click. No pinching yet |
+| The wheel | the element's DOM events | By `sendInputEvent`, as the system's, with the device's ticks (a mouse's whole notches, a touchpad's fractions, marked precise so the page follows them straight away): Ctrl+wheel the page doesn't take (a map's zoom does) zooms the tab, which a protocol wheel never does (it has no ticks) |
+| Touch | the element's touch events, `offscreen-pages.mts` | The first finger goes in as DevTools' touch emulator's pointer (the protocol's own touches never become scrolling or taps in an offscreen page): the page gets its touches and scrolls and flings, a long press opens its menu, and a quick touch that hardly moved is a click. Two fingers zoom the tab, as a touchpad's pinch does (Electron gives pages no pinch-zoom of their own, and the protocol's synthetic pinch crashes Din with an offscreen page) |
 | An input method's text | `electron/ime-preload.cjs`, the element's hidden field | Each frame says whether its focus is somewhere to type, and where the caret is; while it is, the element's hidden field (in its shadow root) has the keyboard, at the caret, and what an input method composes there goes to the page as `Input.imeSetComposition` and `Input.insertText` |
 | Its visibility | `setGuestHidden` | It stops painting, and its document says it's hidden (it always thinks it's visible otherwise) |
 | Full screen | `enter-html-full-screen`, `PageFullscreenHost` | The element goes full screen in the desktop (main asks, as a user gesture) and the page is laid out at its size; on one of several monitors the element is moved and clipped onto it and lays the page out at its size (`fitTo`). Either one leaving takes the other out |
@@ -107,11 +107,8 @@ pixels, where a `<webview>`'s are the desktop window's (`guestPointOnDesktop`).
 Pages can't be drawn without a GPU (under Xvfb no frame ever comes), though
 their input, IME and everything else work there.
 
-Not yet: the page's accessibility tree for screen readers, dragging out
-of a page (text, links, images) to the desktop, pinching with two fingers,
-and scrolling's feel: momentum after a touchpad's fingers lift, a
-touchpad's fine deltas (it goes as a mouse wheel's notches), and a frame
-more between input and the picture than a `<webview>` has.
+Not yet: the page's accessibility tree for screen readers, and dragging out
+of a page (text, links, images) to the desktop.
 
 ## Swapping the engine
 

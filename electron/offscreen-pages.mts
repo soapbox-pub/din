@@ -54,7 +54,15 @@ interface Page {
   /** A pop-up of the page's own is open (a <select>'s list, a picker). */
   popupOpen: boolean;
   /** The finger being followed, in the page's CSS pixels, while one is down. */
-  touch: { id: number; start: { x: number; y: number }; last: { x: number; y: number }; at: number; moved: boolean } | null;
+  touch: {
+    id: number;
+    start: { x: number; y: number };
+    last: { x: number; y: number };
+    at: number;
+    moved: boolean;
+    /** Two fingers down: how far apart they started, and the zoom steps taken since. */
+    pinch: { spread: number; steps: number } | null;
+  } | null;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
   typingFrame: string | null;
 }
@@ -103,6 +111,8 @@ function tellVisibility(page: Page): void {
 
 /** How far a finger can wander, in the page's CSS pixels, and still tap (Chromium's touch slop). */
 const TOUCH_SLOP = 15;
+/** How much two fingers spread (or close) for each step of the tab's zoom. */
+const PINCH_STEP = 1.2;
 /** A finger lifted sooner than this without moving is a tap. */
 const TAP_MS = 350;
 
@@ -465,9 +475,12 @@ export function registerOffscreenPages(opts: {
     // finger goes in as DevTools' touch emulator's pointer, which does: the
     // page gets its touches, and scrolls and flings. Its taps came to
     // nothing, so a touch that hardly moved is a click when it's lifted soon
-    // (one held still is the page's menu, the emulator's own). A second finger
-    // waits for the first (no pinching yet). The emulator never answers the
-    // pointer events it takes, so nothing waits on them.
+    // (one held still is the page's menu, the emulator's own). Two fingers
+    // zoom the tab as a touchpad's pinch does, a step for each fifth they
+    // spread or close: pages have no pinch-zoom of their own in Electron
+    // (visual zoom is off), and the protocol's pinch takes the whole of Din
+    // down with an offscreen page (checked on Electron 45). The emulator
+    // never answers the pointer events it takes, so nothing waits on them.
     if (raw.type === 'touchStart' || raw.type === 'touchMove' || raw.type === 'touchEnd' || raw.type === 'touchCancel') {
       const fingers = (raw.points ?? []).slice(0, 10);
       const state = page.touch;
@@ -482,12 +495,46 @@ export function registerOffscreenPages(opts: {
       if (!state && raw.type === 'touchStart' && fingers.length > 0) {
         const first = fingers[0];
         const point = at(first);
-        page.touch = { id: finite(first.id, 0, 1e9, 0), start: point, last: point, at: Date.now(), moved: false };
+        page.touch = { id: finite(first.id, 0, 1e9, 0), start: point, last: point, at: Date.now(), moved: false, pinch: null };
         emulate(true);
         pointer('mousePressed', point, 'left', 1);
         return;
       }
       if (!state) return;
+      // How far apart the first two fingers are, with two down.
+      let spread = 0;
+      if (fingers.length >= 2) {
+        const [a, b] = [at(fingers[0]), at(fingers[1])];
+        spread = Math.hypot(b.x - a.x, b.y - a.y);
+      }
+      if (state.pinch || spread > 0) {
+        if (raw.type === 'touchEnd' || raw.type === 'touchCancel') {
+          if (!state.pinch) {
+            pointer('mouseReleased', state.last, 'left', 0);
+            emulate(false);
+          }
+          page.touch = null;
+          return;
+        }
+        if (!state.pinch) {
+          // The first finger's drag ends where it is, with no tap.
+          pointer('mouseReleased', state.last, 'left', 0);
+          emulate(false);
+          state.pinch = { spread, steps: 0 };
+          return;
+        }
+        if (spread <= 0) return;
+        const level = Math.log(spread / state.pinch.spread) / Math.log(PINCH_STEP);
+        while (level >= state.pinch.steps + 1) {
+          state.pinch.steps++;
+          contents.emit('zoom-changed', { preventDefault() {} }, 'in');
+        }
+        while (level <= state.pinch.steps - 1) {
+          state.pinch.steps--;
+          contents.emit('zoom-changed', { preventDefault() {} }, 'out');
+        }
+        return;
+      }
       const finger = fingers.find((p) => finite(p.id, 0, 1e9, -1) === state.id);
       if (raw.type === 'touchMove' || raw.type === 'touchStart') {
         if (!finger) return;
