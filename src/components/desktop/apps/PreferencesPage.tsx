@@ -23,6 +23,8 @@ import {
   type SearchEngineId,
 } from '@/lib/searchEngine';
 import { setAskWhereToSave, useAskWhereToSave } from '@/lib/downloadSettings';
+import { getDrawPages, setDrawPages, subscribeDrawPages } from '@/lib/browserPages';
+import { offscreenPagesAvailable } from '@/platform/offscreenPage';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useBookmarksBarShown } from '@/hooks/useBrowserBookmarks';
@@ -126,6 +128,7 @@ export function PreferencesPage(props: PreferencesProps) {
               onCheckedChange={onTreeTabsChange}
             />
           </SettingRow>
+          <DrawPagesRow />
         </PreferencesSection>
 
         <PreferencesSection
@@ -177,6 +180,24 @@ export function PreferencesPage(props: PreferencesProps) {
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Whether Din draws the user's own tabs itself (src/lib/browserPages.ts).
+ * Only inside the Electron shell, where pages can be drawn that way.
+ */
+function DrawPagesRow() {
+  const on = useSyncExternalStore(subscribeDrawPages, getDrawPages);
+  if (!offscreenPagesAvailable()) return null;
+  return (
+    <SettingRow
+      htmlFor="prefs-draw-pages"
+      label="Draw pages in Din"
+      description="Nothing the Assistant does in its own tabs can take your keyboard, and a tab keeps its page when it moves to another window. Off, your tabs are embedded as before. Applies to tabs opened from now on."
+    >
+      <Switch id="prefs-draw-pages" checked={on} onCheckedChange={setDrawPages} />
+    </SettingRow>
   );
 }
 
