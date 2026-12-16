@@ -1,5 +1,5 @@
 // @ts-check
-/* global document, window, innerWidth, innerHeight, requestAnimationFrame, MutationObserver, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLIFrameElement, HTMLFrameElement */
+/* global document, window, innerWidth, innerHeight, requestAnimationFrame, MutationObserver, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLIFrameElement, HTMLFrameElement, Element, SVGElement, SVGTitleElement, ShadowRoot */
 // Session preload for web pages that tells main whether what has the
 // keyboard in a frame is somewhere to type (a text field, a password field,
 // an editable element), and where its caret is.
@@ -127,3 +127,43 @@ ipcRenderer.on('offscreen:ax-watch', (_event, on) => {
   axWatch = new MutationObserver(axDirty);
   axWatch.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
 });
+
+// A page Din draws itself has no tooltips of its own (Chromium leaves them
+// to a window it doesn't have), so each frame says what the pointer's
+// tooltip is when it changes: the nearest `title` (an SVG element's
+// <title>), or none. The desktop shows it by the pointer
+// (src/platform/pageTooltip.ts); main passes it on for those pages only.
+const TOOLTIP_MAX = 1024;
+let tooltip = '';
+
+/**
+ * The tooltip of what's under the pointer, as Chrome finds it.
+ * @param {EventTarget | null} target
+ */
+function tooltipOf(target) {
+  for (let el = target instanceof Element ? target : null; el; el = el.parentElement ?? (el.getRootNode() instanceof ShadowRoot ? /** @type {ShadowRoot} */ (el.getRootNode()).host : null)) {
+    if (el instanceof SVGElement) {
+      const title = [...el.children].find((child) => child instanceof SVGTitleElement);
+      if (title) return title.textContent ?? '';
+    } else if (el.hasAttribute('title')) {
+      return el.getAttribute('title') ?? '';
+    }
+  }
+  return '';
+}
+
+/** @param {string} text */
+function reportTooltip(text) {
+  const next = text.slice(0, TOOLTIP_MAX);
+  if (next === tooltip) return;
+  tooltip = next;
+  ipcRenderer.send('offscreen:tooltip', next);
+}
+
+document.addEventListener('mouseover', (e) => reportTooltip(tooltipOf(e.composedPath()[0] ?? e.target)), { capture: true, passive: true });
+document.addEventListener('mouseout', (e) => {
+  if (!e.relatedTarget) reportTooltip('');
+}, { capture: true, passive: true });
+for (const type of ['mousedown', 'keydown', 'wheel']) {
+  document.addEventListener(type, () => reportTooltip(''), { capture: true, passive: true });
+}

@@ -67,6 +67,8 @@ interface Page {
   } | null;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
   typingFrame: string | null;
+  /** The frame whose tooltip is showing (ime-preload.cjs), as processId:routingId, or null. */
+  tooltipFrame: string | null;
   /** The user's mouse button is down in the page (a drag that starts now is theirs). */
   mouseHeld: boolean;
   /** A drag out of the page, under way: see offscreen:drag. */
@@ -611,7 +613,7 @@ export function registerOffscreenPages(opts: {
     const id = contents.id;
     const page: Page = {
       win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
-      frameSessions: new Set(),
+      frameSessions: new Set(), tooltipFrame: null,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -1171,6 +1173,20 @@ export function registerOffscreenPages(opts: {
         source.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }),
       ]).catch(() => {});
     });
+  });
+
+  // The tooltip under the pointer changed (ime-preload.cjs, in each frame of
+  // every page): passed on for pages Din draws, which the desktop shows.
+  ipcMain.on('offscreen:tooltip', (event, text: unknown) => {
+    const page = pages.get(event.sender.id);
+    const frame = event.senderFrame;
+    if (!page || !frame || frame.top !== page.contents.mainFrame || typeof text !== 'string') return;
+    // The frame the pointer's in says so last; another one letting go of
+    // its tooltip, after, changes nothing.
+    const key = `${frame.processId}:${frame.routingId}`;
+    if (!text && page.tooltipFrame !== null && page.tooltipFrame !== key) return;
+    page.tooltipFrame = text ? key : null;
+    send(page.contents.id, 'tooltip', { text: text.slice(0, 1024) });
   });
 
   // The page's document changed (ime-preload.cjs, while a screen reader runs).

@@ -19,6 +19,7 @@
  */
 import { setDragPoint, setTabDragLabel } from '@/lib/dinDrag';
 import { type AxTree, PageMirror } from './pageMirror';
+import { hidePageTooltip, setPageTooltip } from './pageTooltip';
 
 /** The navigation state main sends with every event. */
 interface PageState {
@@ -290,6 +291,8 @@ export class DinPageElement extends HTMLElement {
   #fit: { width: number; height: number } | null = null;
   /** The mouse buttons down, as of the last mouse event here. */
   #buttons = 0;
+  /** Where the pointer last was over the page, in the viewport, for its tooltip. */
+  #pointer = { x: 0, y: 0 };
   /** A drag out of the page, under way. */
   #drag: PageDrag | null = null;
   /** The page's accessibility tree, for a screen reader (pageMirror.ts). */
@@ -301,6 +304,7 @@ export class DinPageElement extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    hidePageTooltip(this);
     // Moved within the document (taken out and put back in one task), the
     // page stays; taken out, it goes, as a <webview>'s does.
     queueMicrotask(() => {
@@ -480,6 +484,10 @@ export class DinPageElement extends HTMLElement {
       this.#syncIme();
       return;
     }
+    if (event.type === 'tooltip') {
+      setPageTooltip(this, String(event.detail.text ?? ''), this.#pointer);
+      return;
+    }
     if (event.type === 'drag-started') {
       this.#dragStarted(event.detail);
       return;
@@ -646,6 +654,7 @@ export class DinPageElement extends HTMLElement {
     });
     this.addEventListener('mousemove', (e) => {
       this.#buttons = e.buttons;
+      this.#pointer = { x: e.clientX, y: e.clientY };
       if (this.#drag) {
         if (!this.#drag.ended) this.#dragTo(e, 'over');
         return;
@@ -681,7 +690,14 @@ export class DinPageElement extends HTMLElement {
     for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
       this.addEventListener(type, touch as EventListener, { passive: false });
     }
-    this.addEventListener('mouseleave', () => this.#send({ type: 'mouseLeave' }));
+    this.addEventListener('mouseleave', () => {
+      hidePageTooltip(this);
+      this.#send({ type: 'mouseLeave' });
+    });
+    // A press, a key or the wheel puts a tooltip away, as in Chrome.
+    for (const type of ['mousedown', 'keydown', 'wheel', 'touchstart']) {
+      this.addEventListener(type, () => hidePageTooltip(this), { capture: true, passive: true });
+    }
     // The page's own right-click menu comes from its right press (main draws it).
     this.addEventListener('contextmenu', (e) => e.preventDefault());
     this.addEventListener('wheel', (e) => {
@@ -959,6 +975,7 @@ export class DinPageElement extends HTMLElement {
   /** Whether the page is showing (not a background tab, not in a minimized window). */
   setVisible(visible: boolean): void {
     this.#visible = visible;
+    if (!visible) hidePageTooltip(this);
     if (this.#id !== null) window.dinos?.offscreenPages?.setVisible(this.#id, visible);
   }
 }
