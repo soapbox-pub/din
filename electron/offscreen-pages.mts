@@ -88,6 +88,8 @@ interface Page {
   hover: { session?: string } | null;
   /** The frame a button went down in, which has the pointer till it's let go, or null. */
   capture: { session?: string } | null;
+  /** Where the button last went down, in that frame's CSS pixels: where a drag begins. */
+  pressedPoint: { session?: string; x: number; y: number } | null;
   /** The frame a drag from elsewhere is over (offscreen:drop-into), or null. */
   dropFrame: { session?: string } | null;
   /** The frame that asked for (or holds) the pointer lock: its session and context, to answer it. */
@@ -553,6 +555,28 @@ const MOVE_SELECTION_END = `(() => {
   }
 })(); void 0`;
 
+/**
+ * Run in a frame as a drag begins: where what's dragged is (X, Y the
+ * press), in the frame's CSS pixels, for the picture that follows the
+ * pointer: the selection, or the image or draggable element under the
+ * press. A link is a label, not a picture (kind), as Chrome draws one.
+ */
+const DRAG_SOURCE = `(() => {
+  const x = X;
+  const y = Y;
+  const box = (r, kind) => ({ x: r.left, y: r.top, width: r.width, height: r.height, kind });
+  const s = getSelection();
+  if (s && !s.isCollapsed && s.rangeCount > 0) {
+    const r = s.getRangeAt(0).getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return box(r, 'picture');
+  }
+  const el = document.elementFromPoint(x, y);
+  const source = el && el.closest('[draggable="true"], img, a[href]');
+  if (!source) return null;
+  if (source.matches('a[href]') && !source.querySelector('img')) return { kind: 'link' };
+  return box(source.getBoundingClientRect(), 'picture');
+})()`;
+
 /** How often a touch selection's handles follow it (its page scrolling, its words changing). */
 const SELECTION_FOLLOW_MS = 120;
 
@@ -856,7 +880,7 @@ export function registerOffscreenPages(opts: {
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
       lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
       frames: new PageFrames(contents.debugger), pointerQueue: Promise.resolve(), hover: null, capture: null, dropFrame: null,
-      touchSelection: null, typingReport: 0,
+      touchSelection: null, typingReport: 0, pressedPoint: null,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -950,7 +974,33 @@ export function registerOffscreenPages(opts: {
         if (typeof item?.mimeType !== 'string' || typeof item.data !== 'string') return [];
         return [{ type: item.mimeType, data: item.data, ...(typeof item.title === 'string' ? { title: item.title } : {}) }];
       });
-      send(id, 'drag-started', { items, operations: data.dragOperationsMask });
+      // Where what's dragged is, for the picture that follows the pointer.
+      const pressed = page.pressedPoint;
+      void (async () => {
+        let picture: { x: number; y: number; width: number; height: number } | null = null;
+        let link = false;
+        if (pressed) {
+          const found = (await contents.debugger
+            .sendCommand('Runtime.evaluate', {
+              expression: DRAG_SOURCE.replace('X', String(pressed.x)).replace('Y', String(pressed.y)),
+              returnByValue: true,
+            }, pressed.session)
+            .catch(() => null)) as { result?: { value?: { x?: number; y?: number; width?: number; height?: number; kind?: string } | null } } | null;
+          const source = found?.result?.value;
+          const place = page.frames.placeOf(pressed.session);
+          link = source?.kind === 'link';
+          if (source?.kind === 'picture' && place && [source.x, source.y, source.width, source.height].every(Number.isFinite)) {
+            const toElement = (contents.getZoomFactor() || 1) / shellZoom(opts.shell());
+            picture = {
+              x: (source.x! + place.x) * toElement,
+              y: (source.y! + place.y) * toElement,
+              width: source.width! * toElement,
+              height: source.height! * toElement,
+            };
+          }
+        }
+        send(id, 'drag-started', { items, operations: data.dragOperationsMask, ...(picture ? { picture } : {}), link });
+      })();
     });
     pages.set(id, page);
     contents.setFrameRate(60);
@@ -1184,6 +1234,7 @@ export function registerOffscreenPages(opts: {
       page.hover = { session: route.session };
       if (press) {
         page.capture = { session: route.session };
+        page.pressedPoint = { session: route.session, x: route.x, y: route.y };
         // A drag the page starts is handed to the desktop (offscreen:drag):
         // one begun in a frame of another process is told of where Chromium
         // tells, the page's own session or the frame's.

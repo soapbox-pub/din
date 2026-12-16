@@ -112,6 +112,8 @@ interface PageDrag {
   over: Element | null;
   /** Called off (Escape) while the button is still down: the mouse does nothing till it's let go. */
   ended: boolean;
+  /** The picture of what's dragged that follows the pointer, and where the pointer holds it. */
+  ghost: { el: HTMLCanvasElement; dx: number; dy: number } | null;
 }
 
 export interface OffscreenPagesBridge {
@@ -290,6 +292,9 @@ function dragLabel(items: DragItem[]): string {
   if (!text) return 'Dragged item';
   return text.length > 60 ? text.slice(0, 59) + '…' : text;
 }
+
+/** The picture of what's dragged is at most this big, in CSS pixels. */
+const GHOST_MAX = 300;
 
 /** A touch selection handle's size, in CSS pixels: a fingertip's. */
 const HANDLE_SIZE = 22;
@@ -1002,8 +1007,57 @@ export class DinPageElement extends HTMLElement {
     data.effectAllowed = copy && link && move ? 'all'
       : copy && move ? 'copyMove' : copy && link ? 'copyLink' : link && move ? 'linkMove'
       : copy ? 'copy' : link ? 'link' : move ? 'move' : 'none';
-    this.#drag = { data, over: null, ended: false };
-    setTabDragLabel(dragLabel(items));
+    const ghost = detail.link === true ? null : this.#ghostOf(detail.picture);
+    this.#drag = { data, over: null, ended: false, ghost };
+    // A picture of what's dragged follows the pointer, as in Chrome; a link
+    // (or what has no picture) is a label.
+    if (!ghost) setTabDragLabel(dragLabel(items));
+  }
+
+  /**
+   * The page's picture of what's dragged, from its frame in the canvas, faded,
+   * held where the pointer grabbed it: in the top layer, over everything.
+   */
+  #ghostOf(raw: unknown): { el: HTMLCanvasElement; dx: number; dy: number } | null {
+    const rect = raw as { x?: number; y?: number; width?: number; height?: number } | null;
+    const canvas = this.#canvas;
+    if (!canvas || !rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || !rect.width || !rect.height) return null;
+    const { x, y, width, height } = rect as { x: number; y: number; width: number; height: number };
+    const ratio = canvas.width / ((this.#fit?.width ?? this.clientWidth) || 1);
+    // At most a palm's size, as Chrome keeps it.
+    const scale = Math.min(1, GHOST_MAX / width, GHOST_MAX / height);
+    const el = document.createElement('canvas');
+    el.width = Math.max(1, Math.round(width * scale * devicePixelRatio));
+    el.height = Math.max(1, Math.round(height * scale * devicePixelRatio));
+    const context = el.getContext('2d');
+    if (!context) return null;
+    context.drawImage(canvas, x * ratio, y * ratio, width * ratio, height * ratio, 0, 0, el.width, el.height);
+    el.setAttribute('popover', 'manual');
+    el.setAttribute('aria-hidden', 'true');
+    Object.assign(el.style, {
+      position: 'fixed',
+      inset: 'auto',
+      left: '0px',
+      top: '0px',
+      margin: '0',
+      padding: '0',
+      border: '0',
+      background: 'transparent',
+      width: `${width * scale}px`,
+      height: `${height * scale}px`,
+      opacity: '0.6',
+      pointerEvents: 'none',
+    });
+    document.body.append(el);
+    el.showPopover();
+    const at = this.#at({ clientX: this.#pointer.x, clientY: this.#pointer.y });
+    const ghost = { el, dx: (at.x - x) * scale, dy: (at.y - y) * scale };
+    this.#moveGhost(ghost, this.#pointer.x, this.#pointer.y);
+    return ghost;
+  }
+
+  #moveGhost(ghost: { el: HTMLElement; dx: number; dy: number }, x: number, y: number): void {
+    ghost.el.style.transform = `translate(${x - ghost.dx}px, ${y - ghost.dy}px)`;
   }
 
   /** The drag's at the pointer: carried on there, or dropped. */
@@ -1026,6 +1080,7 @@ export class DinPageElement extends HTMLElement {
     const effect = this.#dragOverDesktop(target ? null : hit, type, e);
     bridge.drag(this.#id, type, target, modifiersOf(e), effect ?? undefined);
     setDragPoint(type === 'over' ? { x: e.clientX, y: e.clientY } : null);
+    if (this.#drag?.ghost) this.#moveGhost(this.#drag.ghost, e.clientX, e.clientY);
   }
 
   /**
@@ -1095,6 +1150,8 @@ export class DinPageElement extends HTMLElement {
   #dragEnded(drag: PageDrag): void {
     setTabDragLabel(null);
     setDragPoint(null);
+    drag.ghost?.el.remove();
+    drag.ghost = null;
     this.dispatchEvent(new DragEvent('dragend', { bubbles: true, composed: true, dataTransfer: drag.data }));
   }
 
