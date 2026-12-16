@@ -6,6 +6,7 @@ import { SITE_CAPABILITIES } from '@/lib/siteCapabilities';
 import { listTabAudio, setTabMuted } from '@/lib/tabAudio';
 import { DAILY_MINUTES, describeLimit, formatSpent, getSiteLimitsBridge, type SiteLimitMode } from '@/lib/siteLimits';
 import { getSearchEngine, SEARCH_ENGINES, setSearchEngine, type SearchEngineId } from '@/lib/searchEngine';
+import { getDrawPages, setDrawPages } from '@/lib/browserPages';
 import { getAskWhereToSave, setAskWhereToSave } from '@/lib/downloadSettings';
 import { SNAP_ZONES, type SnapZone } from '@/lib/monitors';
 import type { Direction } from '@/lib/wmBindings';
@@ -812,6 +813,14 @@ export const browserArea: Area = {
       if (id) setSearchEngine(id);
       const engine = getSearchEngine();
       return { data: { id: engine.id, name: engine.name, url: engine.url }, text: id ? `The browser searches with ${engine.name}` : engine.name };
+    }),
+    command('browser', 'draw-pages', 'Whether Din draws your own tabs’ pages itself, so nothing the Assistant does can take your keyboard, as Browser Settings → Draw pages in Din has it; or change that (for tabs opened from then on; the Assistant’s always are)', [
+      { name: 'draw', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on: Din draws them; off: they’re embedded as before. Without it, how it is' },
+    ], async (args) => {
+      const choice = args.optString('draw');
+      if (choice) setDrawPages(choice === 'on');
+      const on = getDrawPages();
+      return { data: { on }, text: on ? 'Din draws your tabs’ pages itself' : 'Your tabs’ pages are embedded' };
     }),
     command('browser', 'ask-where-to-save', 'Whether a download asks where to save it in Din’s picker, or goes straight to ~/Downloads, as Browser Settings → Ask where to save each download has it; or change that', [
       { name: 'ask', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on: ask for each download; off: save to ~/Downloads. Without it, how it is' },

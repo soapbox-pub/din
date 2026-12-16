@@ -58,7 +58,7 @@ element: `src/lib/session/services/guestInput.ts` (pointer forwarding, `findGues
 
 | Who | Partition | Notes |
 |---|---|---|
-| `BrowserView` (browser tabs, installed web apps and nsites) | `persist:webbrowser`, private, Tor | Adds the crash page and the browser's URL handling; a tab is a `<din-page>` |
+| `BrowserView` (browser tabs, installed web apps and nsites) | `persist:webbrowser`, private, Tor | Adds the crash page and the browser's URL handling; the Assistant's tabs are `<din-page>`s, the user's too with Draw pages in Din |
 | `ExtensionPopupHost` | `persist:webbrowser` | Measures the popup on `dom-ready` |
 | `DevToolsPane` | `persist:devtools` | Opens the tab's DevTools once attached |
 
@@ -76,10 +76,10 @@ press lands in, whatever the desktop does: `inert`, the DevTools
 protocol's clicks and `sendInputEvent` alike). So the Assistant's clicks in
 a page of its own took the keyboard from wherever the user was typing.
 `<GuestSurface offscreen>` (`createGuest`'s `offscreen`) makes a
-**`<din-page>`** instead (`src/platform/offscreenPage.ts`), and every Web
-Browser tab is one: the user's, private and Tor ones as well as the
-Assistant's. Installed web apps' windows, extension pop-ups, DevTools,
-built-in apps and widgets stay `<webview>`s.
+**`<din-page>`** instead (`src/platform/offscreenPage.ts`), and every tab
+of the Assistant's is one; the user's own (private and Tor ones too) are
+with Draw pages in Din (below). Installed web apps' windows, extension
+pop-ups, DevTools, built-in apps and widgets stay `<webview>`s.
 
 | Part | Where | What |
 |---|---|---|
@@ -111,6 +111,14 @@ pixels, where a `<webview>`'s are the desktop window's (`guestPointOnDesktop`).
 
 Pages can't be drawn without a GPU (under Xvfb no frame ever comes), though
 their input, IME and everything else work there.
+
+Browser Settings → Draw pages in Din (`din browser draw-pages`) decides
+whether the user's own tabs are `<din-page>`s too; it's off by default, so
+they're `<webview>`s, which have everything Chromium gives a page in a
+window of its own, but take the keyboard from the user when the Assistant
+works in one, and load again when moved to another window. The Assistant's
+tabs are `<din-page>`s either way, and one it hands to the user stays one.
+A tab keeps the kind it was opened as.
 
 ## Swapping the engine
 
