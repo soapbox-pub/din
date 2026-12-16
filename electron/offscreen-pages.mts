@@ -184,6 +184,12 @@ function modifierBits(modifiers: string[] | undefined): number {
   return bits;
 }
 
+/** The button a move is made with, from MouseEvent.buttons' bits. */
+function heldButton(buttons: number | undefined): 'left' | 'right' | 'middle' | 'none' {
+  const held = typeof buttons === 'number' ? buttons : 0;
+  return held & 1 ? 'left' : held & 2 ? 'right' : held & 4 ? 'middle' : 'none';
+}
+
 /** A page's navigation state, sent with every event so the element can answer synchronously. */
 function stateOf(contents: Electron.WebContents) {
   if (contents.isDestroyed()) return { url: '', canGoBack: false, canGoForward: false };
@@ -343,7 +349,15 @@ export function registerOffscreenPages(opts: {
         send(id, type, detailOf(type, args));
       });
     }
-    contents.on('cursor-changed', (_event, type) => send(id, 'cursor-changed', { cursorType: type }));
+    // A page's own cursor image comes as a PNG, which the element shows,
+    // at its scale and with its hotspot (in the image's pixels).
+    contents.on('cursor-changed', (_event, type, image, scale, _size, hotspot) => {
+      const custom = type === 'custom' && image && !image.isEmpty();
+      send(id, 'cursor-changed', {
+        cursorType: type,
+        ...(custom ? { image: image.toDataURL(), scale, hotspotX: hotspot?.x ?? 0, hotspotY: hotspot?.y ?? 0 } : {}),
+      });
+    });
     // A page going full screen puts its window into full screen, which shows
     // it: on the user's screen, as a native window of its own. It never shows.
     const keepHidden = () => {
@@ -632,7 +646,9 @@ export function registerOffscreenPages(opts: {
       type,
       x: away ? -1 : x * toCss,
       y: away ? -1 : y * toCss,
-      button: type === 'mouseMoved' ? 'none' : (raw.button ?? 'left'),
+      // A move says which button is held, or Chromium starts no drag (of
+      // a selection, a link, an element) from it.
+      button: type === 'mouseMoved' ? heldButton(raw.buttons) : (raw.button ?? 'left'),
       buttons: typeof raw.buttons === 'number' ? raw.buttons : 0,
       clickCount: typeof raw.clickCount === 'number' ? raw.clickCount : type === 'mouseMoved' ? 0 : 1,
       modifiers,

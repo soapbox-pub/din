@@ -131,11 +131,27 @@ function listen(bridge: OffscreenPagesBridge): void {
   bridge.onEvent((event) => byId.get(event.id)?.pageEvent(event));
 }
 
-/** Chromium's cursor names (cursor-changed) as CSS cursors, where they differ or exist. */
+/**
+ * Electron's cursor names (cursor-changed) as CSS cursors, where they
+ * differ: its `pointer` is the arrow (Chromium's name), its `hand` CSS's
+ * `pointer`.
+ */
 const CURSORS: Record<string, string> = {
+  pointer: 'default',
   hand: 'pointer',
+  null: 'default',
   ibeam: 'text',
   nodrop: 'no-drop',
+  'drag-drop-none': 'no-drop',
+  'drag-drop-move': 'move',
+  'drag-drop-copy': 'copy',
+  'drag-drop-link': 'alias',
+  'ns-no-resize': 'ns-resize',
+  'ew-no-resize': 'ew-resize',
+  'nesw-no-resize': 'nesw-resize',
+  'nwse-no-resize': 'nwse-resize',
+  'm-panning-vertical': 'ns-resize',
+  'm-panning-horizontal': 'ew-resize',
   'm-panning': 'all-scroll',
   'e-panning': 'all-scroll',
   'n-panning': 'all-scroll',
@@ -153,6 +169,23 @@ const CSS_CURSORS = new Set([
   'col-resize', 'row-resize', 'move', 'vertical-text', 'cell', 'context-menu', 'alias', 'progress', 'copy',
   'none', 'not-allowed', 'zoom-in', 'zoom-out', 'grab', 'grabbing', 'all-scroll', 'no-drop',
 ]);
+
+/** A page's own cursor image, as main sends it: a PNG, and nothing else. */
+const CURSOR_IMAGE = /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/;
+
+/** The CSS cursor for a page's (cursor-changed): its own image where it has one. */
+function cursorOf(detail: Record<string, unknown>): string {
+  const type = String(detail.cursorType ?? 'default');
+  const image = detail.image;
+  if (type === 'custom' && typeof image === 'string' && CURSOR_IMAGE.test(image)) {
+    const scale = typeof detail.scale === 'number' && detail.scale > 0 ? detail.scale : 1;
+    const x = Math.max(0, Math.round(Number(detail.hotspotX) / scale) || 0);
+    const y = Math.max(0, Math.round(Number(detail.hotspotY) / scale) || 0);
+    return `image-set(url("${image}") ${scale}x) ${x} ${y}, default`;
+  }
+  const css = CURSORS[type] ?? type;
+  return CSS_CURSORS.has(css) ? css : 'default';
+}
 
 const BUTTONS = ['left', 'middle', 'right'] as const;
 
@@ -359,9 +392,7 @@ export class DinPageElement extends HTMLElement {
       return;
     }
     if (event.type === 'cursor-changed') {
-      const type = String(event.detail.cursorType ?? 'default');
-      const css = CURSORS[type] ?? type;
-      this.style.cursor = CSS_CURSORS.has(css) ? css : 'default';
+      this.style.cursor = cursorOf(event.detail);
       return;
     }
     if (event.type === 'popup-anchor') {
