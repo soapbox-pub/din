@@ -23,6 +23,7 @@
 import { app, BrowserWindow, ipcMain, session, sharedTexture } from 'electron';
 import { makingOffscreenGuest } from './guest-kind.mts';
 import { holdDebugger, releaseDebugger } from './guest-debugger.mts';
+import { PageFrames } from './page-frames.mts';
 
 /** Our hold on a page's DevTools connection (guest-debugger.mts), for the user's input. */
 const INPUT_HOLDER = 'offscreen-input';
@@ -64,6 +65,8 @@ interface Page {
     moved: boolean;
     /** Two fingers down: how far apart they started, and the zoom steps taken since. */
     pinch: { spread: number; steps: number } | null;
+    /** The frame it came down in (a session; undefined is the page's own), and where that frame is in the page. */
+    frame: { session?: string; dx: number; dy: number };
   } | null;
   /** The frame whose focus is on somewhere to type (ime-preload.cjs), as `${processId}:${routingId}`, or null. */
   typingFrame: string | null;
@@ -75,6 +78,16 @@ interface Page {
   drag: PageDrag | null;
   /** A drag from somewhere else (an app, the desktop) is over the page: see offscreen:drop-into. */
   dropping: boolean;
+  /** Its frames in other processes (cross-site iframes), and where they are, for routing the pointer (page-frames.mts). */
+  frames: PageFrames;
+  /** The pointer's events, in order: each may wait on the frames being measured. */
+  pointerQueue: Promise<unknown>;
+  /** The frame the pointer's over (a session; undefined is the page's own), or null for none. */
+  hover: { session?: string } | null;
+  /** The frame a button went down in, which has the pointer till it's let go, or null. */
+  capture: { session?: string } | null;
+  /** The frame a drag from elsewhere is over (offscreen:drop-into), or null. */
+  dropFrame: { session?: string } | null;
   /** The frame that asked for (or holds) the pointer lock: its session and context, to answer it. */
   lockFrame: { session?: string; contextId: number } | null;
   /** When the user last pressed a button in the page: a pointer lock asked for long after isn't theirs. */
@@ -362,6 +375,10 @@ interface PageDrag {
   held: Set<Electron.WebContents>;
   /** Commands go out in order, each after the last has been answered. */
   queue: Promise<unknown>;
+  /** The frame of the source page it began in (a session; undefined is the page's own). */
+  session?: string;
+  /** For each page it's over, the frame of it it's in. */
+  frameIn: Map<number, { in: { session?: string } | null }>;
 }
 
 const pages = new Map<number, Page>();
@@ -730,6 +747,7 @@ export function registerOffscreenPages(opts: {
       win, contents, visible: true, inFlight: 0, size, popupOpen: false, typingFrame: null, touch: null, mouseHeld: false, drag: null, ax: null,
       frameSessions: new Set(), tooltipFrame: null, dropping: false,
       lockFrame: null, pressedAt: 0, lockMoves: { x: 0, y: 0, buttons: 0, sending: false },
+      frames: new PageFrames(contents.debugger), pointerQueue: Promise.resolve(), hover: null, capture: null, dropFrame: null,
     };
     // The user's input goes in over the DevTools protocol (see offscreen:input).
     // A connection made afresh (DevTools took it) hears of its tree changing again.
@@ -741,12 +759,30 @@ export function registerOffscreenPages(opts: {
       dbg.sendCommand('Runtime.addBinding', { name: POINTER_LOCK_BINDING }, session).catch(() => {});
       dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: POINTER_LOCK_SHIM, runImmediately: true }, session).catch(() => {});
     };
+    // A cross-site iframe's session is attached as the frame is made, and
+    // what's set there then never reaches the document it goes on to load
+    // (checked on Electron 45): each one gets it again as a frame loads.
+    const prepareLoaded = (session: string) => {
+      const dbg = contents.debugger;
+      dbg.sendCommand('Runtime.addBinding', { name: POINTER_LOCK_BINDING }, session)
+        .catch(() => {})
+        .then(() => dbg.sendCommand('Runtime.evaluate', { expression: POINTER_LOCK_SHIM }, session))
+        .catch(() => {});
+    };
+    contents.on('did-frame-finish-load', (_event, isMainFrame) => {
+      if (isMainFrame) return;
+      for (const session of page.frameSessions) prepareLoaded(session);
+      // Frames came or moved: measured now, for the pointer's next move.
+      page.frames.stale();
+      void page.frames.measure();
+    });
     const connect = () => {
       prepare();
       contents.debugger.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
     };
     holdDebugger(contents, INPUT_HOLDER, () => {
       page.frameSessions.clear();
+      page.frames.clear();
       connect();
       if (page.ax) axConnect(page);
     });
@@ -759,7 +795,7 @@ export function registerOffscreenPages(opts: {
     contents.debugger.on('message', (_event, method, params: {
       data?: PageDrag['data'];
       sessionId?: string;
-      targetInfo?: { type?: string };
+      targetInfo?: { type?: string; targetId?: string };
       name?: string;
       payload?: string;
       executionContextId?: number;
@@ -776,12 +812,14 @@ export function registerOffscreenPages(opts: {
       // A frame in another process (a cross-site iframe) coming or going.
       if (method === 'Target.attachedToTarget' && params?.targetInfo?.type === 'iframe' && typeof params.sessionId === 'string') {
         page.frameSessions.add(params.sessionId);
+        if (typeof params.targetInfo.targetId === 'string') page.frames.attach(params.sessionId, params.targetInfo.targetId);
         prepare(params.sessionId);
         axChanged(page);
         return;
       }
       if (method === 'Target.detachedFromTarget' && typeof params?.sessionId === 'string') {
         page.frameSessions.delete(params.sessionId);
+        page.frames.detach(params.sessionId);
         axChanged(page);
         return;
       }
@@ -790,11 +828,14 @@ export function registerOffscreenPages(opts: {
         items: Array.isArray(params.data.items) ? params.data.items : [],
         dragOperationsMask: Number(params.data.dragOperationsMask) || 0,
       };
+      // The frame it began in: the one the button went down in, whichever
+      // session Chromium tells of it on.
+      const from = session || page.capture?.session;
       if (!page.mouseHeld || page.drag) {
-        contents.debugger.sendCommand('Input.dispatchDragEvent', { type: 'dragCancel', x: 0, y: 0, data }).catch(() => {});
+        contents.debugger.sendCommand('Input.dispatchDragEvent', { type: 'dragCancel', x: 0, y: 0, data }, from).catch(() => {});
         return;
       }
-      page.drag = { data, entered: new Map(), held: new Set(), queue: Promise.resolve() };
+      page.drag = { data, entered: new Map(), held: new Set(), queue: Promise.resolve(), session: from, frameIn: new Map() };
       const items = data.items.flatMap((raw) => {
         const item = raw as { mimeType?: unknown; data?: unknown; title?: unknown };
         if (typeof item?.mimeType !== 'string' || typeof item.data !== 'string') return [];
@@ -968,6 +1009,7 @@ export function registerOffscreenPages(opts: {
       pixelRatio: finite(pixelRatio, 0.25, 8, page.size.pixelRatio),
     };
     fit(page);
+    page.frames.stale();
   });
 
   ipcMain.on('offscreen:visible', (event, id, visible) => {
@@ -994,6 +1036,59 @@ export function registerOffscreenPages(opts: {
   // sendInputEvent, which takes them
   // to the pop-up where it is (and to the page around it, closing it, as a
   // click outside does).
+  /** Send a command to one of a page's frames (a session; undefined is the page's own), not waiting on it. */
+  const toFrame = (page: Page, session: string | undefined, method: string, params: Record<string, unknown>) => {
+    const dbg = page.contents.debugger;
+    if (!dbg.isAttached() && !holdDebugger(page.contents, INPUT_HOLDER)) return;
+    dbg.sendCommand(method, params, session).catch(() => {});
+  };
+  /** One of the pointer's events, in order with the rest. */
+  const pointerInput = (page: Page, step: () => Promise<void> | void) => {
+    page.pointerQueue = page.pointerQueue.then(step).catch(() => {});
+  };
+  /**
+   * A mouse event at a point in the page (its CSS pixels; null: the pointer
+   * left it), sent to the frame there (page-frames.mts): the one a button
+   * went down in while it's held, as Chromium does. A frame the pointer
+   * leaves hears it go (a move to -1, -1); the page's own, as the pointer
+   * comes into a frame, has it over the iframe.
+   */
+  const mouseTo = (page: Page, point: { x: number; y: number } | null, params: Record<string, unknown> & { type: string }) => {
+    const press = params.type === 'mousePressed';
+    pointerInput(page, async () => {
+      if (press && page.frames.any) await page.frames.measure();
+      const leave = (session: string | undefined) =>
+        toFrame(page, session, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: -1, y: -1, button: 'none', buttons: 0, pointerType: 'mouse' });
+      if (!point) {
+        if (page.hover?.session !== undefined) leave(page.hover.session);
+        page.hover = null;
+        leave(undefined);
+        return;
+      }
+      const route = page.capture ? page.frames.into(page.capture.session, point.x, point.y) : page.frames.route(point.x, point.y);
+      if (page.hover && page.hover.session !== route.session && page.hover.session !== undefined) leave(page.hover.session);
+      if (route.session !== undefined && page.hover?.session !== route.session) {
+        toFrame(page, undefined, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0, pointerType: 'mouse' });
+      }
+      page.hover = { session: route.session };
+      if (press) {
+        page.capture = { session: route.session };
+        // A drag the page starts is handed to the desktop (offscreen:drag):
+        // one begun in a frame of another process is told of where Chromium
+        // tells, the page's own session or the frame's.
+        toFrame(page, undefined, 'Input.setInterceptDrags', { enabled: true });
+        if (route.session !== undefined) toFrame(page, route.session, 'Input.setInterceptDrags', { enabled: true });
+      }
+      toFrame(page, route.session, 'Input.dispatchMouseEvent', { ...params, x: route.x, y: route.y });
+      if (params.type === 'mouseReleased' && !params.buttons) {
+        toFrame(page, undefined, 'Input.setInterceptDrags', { enabled: false });
+        const held = page.capture?.session ?? route.session;
+        if (held !== undefined) toFrame(page, held, 'Input.setInterceptDrags', { enabled: false });
+        page.capture = null;
+      }
+    });
+  };
+
   ipcMain.on('offscreen:input', (event, id, raw: PageInput | null) => {
     const page = pageFor(event, id);
     if (!page || !raw || typeof raw.type !== 'string' || !INPUT_TYPES.has(raw.type)) return;
@@ -1043,22 +1138,26 @@ export function registerOffscreenPages(opts: {
     if (raw.type === 'touchStart' || raw.type === 'touchMove' || raw.type === 'touchEnd' || raw.type === 'touchCancel') {
       const fingers = (raw.points ?? []).slice(0, 10);
       const state = page.touch;
-      const send = (method: string, params: Record<string, unknown>) => {
-        if (!dbg.isAttached() && !holdDebugger(contents, INPUT_HOLDER)) return;
-        dbg.sendCommand(method, params).catch(() => {});
-      };
-      const emulate = (enabled: boolean) => send('Emulation.setEmitTouchEventsForMouse', { enabled, configuration: 'mobile' });
+      // Everything a finger does goes to the frame it came down in (a
+      // cross-site iframe's through its session, at its own coordinates).
+      const finger0 = page.touch?.frame ?? { session: undefined, dx: 0, dy: 0 };
+      const send = (method: string, params: Record<string, unknown>, frame = finger0) =>
+        pointerInput(page, () => toFrame(page, frame.session, method, params));
+      const emulate = (enabled: boolean, frame = finger0) =>
+        send('Emulation.setEmitTouchEventsForMouse', { enabled, configuration: 'mobile' }, frame);
       const at = (p: { x?: number; y?: number }) => ({ x: finite(p.x, -1e5, 1e5, 0) * toCss, y: finite(p.y, -1e5, 1e5, 0) * toCss });
-      const pointer = (type: string, point: { x: number; y: number }, button: string, buttons: number) =>
-        send('Input.dispatchMouseEvent', { type, ...point, button, buttons, clickCount: 1, modifiers, pointerType: 'mouse' });
+      const pointer = (type: string, point: { x: number; y: number }, button: string, buttons: number, frame = finger0) =>
+        send('Input.dispatchMouseEvent', { type, x: point.x - frame.dx, y: point.y - frame.dy, button, buttons, clickCount: 1, modifiers, pointerType: 'mouse' }, frame);
       if (!state && raw.type === 'touchStart' && fingers.length > 0) {
         const first = fingers[0];
         const point = at(first);
-        page.touch = { id: finite(first.id, 0, 1e9, 0), start: point, last: point, at: Date.now(), moved: false, pinch: null };
+        const route = page.frames.route(point.x, point.y);
+        const frame = { session: route.session, dx: point.x - route.x, dy: point.y - route.y };
+        page.touch = { id: finite(first.id, 0, 1e9, 0), start: point, last: point, at: Date.now(), moved: false, pinch: null, frame };
         // A finger's drags stay in the page, DevTools' own.
-        send('Input.setInterceptDrags', { enabled: false });
-        emulate(true);
-        pointer('mousePressed', point, 'left', 1);
+        send('Input.setInterceptDrags', { enabled: false }, frame);
+        emulate(true, frame);
+        pointer('mousePressed', point, 'left', 1, frame);
         return;
       }
       if (!state) return;
@@ -1111,7 +1210,8 @@ export function registerOffscreenPages(opts: {
       page.touch = null;
       pointer('mouseReleased', state.last, 'left', 0);
       emulate(false);
-      if (raw.type === 'touchCancel' || state.moved || Date.now() - state.at >= TAP_MS) return;
+      // In a frame of another process the emulator's own tap is a click.
+      if (raw.type === 'touchCancel' || state.moved || Date.now() - state.at >= TAP_MS || state.frame.session !== undefined) return;
       pointer('mouseMoved', state.start, 'none', 0);
       pointer('mousePressed', state.start, 'left', 1);
       pointer('mouseReleased', state.start, 'left', 0);
@@ -1166,6 +1266,19 @@ export function registerOffscreenPages(opts: {
     if (raw.type === 'mouseWheel') {
       const deltaX = typeof raw.deltaX === 'number' ? raw.deltaX : 0;
       const deltaY = typeof raw.deltaY === 'number' ? raw.deltaY : 0;
+      // The page scrolls, and its frames with it.
+      page.frames.stale();
+      // Over a cross-site iframe, the wheel scrolls it, through its session
+      // (sendInputEvent goes to the page's own frame alone); Ctrl+wheel still
+      // zooms the tab.
+      const route = page.frames.route(x * toCss, y * toCss);
+      if (route.session !== undefined && !(raw.modifiers ?? []).includes('control')) {
+        pointerInput(page, () =>
+          toFrame(page, route.session, 'Input.dispatchMouseEvent', {
+            type: 'mouseWheel', x: route.x, y: route.y, deltaX: deltaX * toCss, deltaY: deltaY * toCss, modifiers, pointerType: 'mouse',
+          }));
+        return;
+      }
       try {
         // Chromium's deltas are the way the content moves, the DOM's the way the view does.
         contents.sendInputEvent({
@@ -1193,12 +1306,10 @@ export function registerOffscreenPages(opts: {
     // Gone from the page: the pointer is nowhere over it, so nothing stays hovered.
     const away = raw.type === 'mouseLeave';
     // While the user's button is down, a drag the page starts is handed to
-    // the desktop to carry, anywhere on the screen (offscreen:drag); other
-    // drags (the Assistant's, a finger's) stay DevTools' own, in the page.
-    if (raw.type === 'mouseDown' && !page.mouseHeld) {
-      page.mouseHeld = true;
-      command('Input.setInterceptDrags', { enabled: true });
-    }
+    // the desktop to carry, anywhere on the screen (offscreen:drag, set in
+    // the frame pressed: mouseTo); other drags (the Assistant's, a
+    // finger's) stay DevTools' own, in the page.
+    if (raw.type === 'mouseDown') page.mouseHeld = true;
     // The mouse is the drag's while there is one: offscreen:drag ends it.
     if (page.drag) return;
     if (raw.type === 'mouseDown') page.pressedAt = Date.now();
@@ -1212,10 +1323,8 @@ export function registerOffscreenPages(opts: {
       handLockMoves(page);
       return;
     }
-    command('Input.dispatchMouseEvent', {
+    mouseTo(page, away ? null : { x: x * toCss, y: y * toCss }, {
       type,
-      x: away ? -1 : x * toCss,
-      y: away ? -1 : y * toCss,
       // A move says which button is held, or Chromium starts no drag (of
       // a selection, a link, an element) from it.
       button: type === 'mouseMoved' ? heldButton(raw.buttons) : raw.button && BUTTON_NAMES.has(raw.button) ? raw.button : 'left',
@@ -1224,11 +1333,43 @@ export function registerOffscreenPages(opts: {
       modifiers,
       pointerType: 'mouse',
     });
-    if (raw.type === 'mouseUp' && !raw.buttons) {
-      page.mouseHeld = false;
-      command('Input.setInterceptDrags', { enabled: false });
-    }
+    if (raw.type === 'mouseUp' && !raw.buttons) page.mouseHeld = false;
   });
+
+  /**
+   * A drag event at a point in a page (its CSS pixels; -1, -1 leaving it),
+   * played into the frame there (a cross-site iframe's through its
+   * session, page-frames.mts): a frame it leaves hears it go (a move to
+   * -1, -1), one it comes to, it enter. `where` is the frame it's in.
+   */
+  const dragIntoFrames = async (
+    page: Page,
+    where: { in: { session?: string } | null },
+    kind: string,
+    x: number,
+    y: number,
+    data: unknown,
+    modifiers: number,
+  ) => {
+    const dbg = page.contents.debugger;
+    const go = (type: string, session: string | undefined, px: number, py: number) =>
+      dbg.sendCommand('Input.dispatchDragEvent', { type, x: px, y: py, data, modifiers }, session).catch(() => {});
+    if (x < 0 && y < 0) {
+      if (where.in) await go(kind, where.in.session, -1, -1);
+      where.in = null;
+      return;
+    }
+    const route = page.frames.route(x, y);
+    if (where.in && where.in.session !== route.session) {
+      await go('dragOver', where.in.session, -1, -1);
+      where.in = null;
+    }
+    if (!where.in) {
+      await go('dragEnter', route.session, route.x, route.y);
+      where.in = { session: route.session };
+    }
+    if (kind !== 'dragEnter') await go(kind, route.session, route.x, route.y);
+  };
 
   // A page's drag, carried by the desktop (offscreenPage.ts): over a page
   // (this one or another) or an app, it's played into it, entering it,
@@ -1249,12 +1390,24 @@ export function registerOffscreenPages(opts: {
       drag.queue = drag.queue
         .then(() => {
           if (contents.isDestroyed() || !contents.debugger.isAttached()) return;
+          // A page's frames are played into one by one (dragIntoFrames); an app's Chromium routes itself.
+          const over = pages.get(contents.id);
+          if (over) {
+            let where = drag.frameIn.get(contents.id);
+            if (!where) drag.frameIn.set(contents.id, (where = { in: null }));
+            return dragIntoFrames(over, where, kind, x, y, drag.data, modifiers);
+          }
           return contents.debugger.sendCommand('Input.dispatchDragEvent', { type: kind, x, y, data: drag.data, modifiers });
         })
         .catch(() => {
           // It navigated or went away mid-drag.
         });
     };
+    /** A command to the frame the drag began in. */
+    const toSource = (method: string, params: Record<string, unknown>) =>
+      page.contents.isDestroyed() || !page.contents.debugger.isAttached()
+        ? Promise.resolve()
+        : page.contents.debugger.sendCommand(method, params, drag.session).catch(() => {});
 
     // Where it is: a page's or an app's WebContents, and the point in its CSS pixels.
     let target: { contents: Electron.WebContents; x: number; y: number } | null = null;
@@ -1293,44 +1446,68 @@ export function registerOffscreenPages(opts: {
     // How it went: what the desktop's own surface said of a drop there, or
     // what the page or app it was dropped on did with it.
     let effect = type === 'drop' && typeof rawEffect === 'string' && DROP_EFFECTS.has(rawEffect) ? rawEffect : 'none';
-    if (type === 'drop' && target && target.contents !== source) {
+    // Where a drop goes: the frame of the page under it (a cross-site
+    // iframe's session, or undefined), measured first.
+    let dropSession: string | undefined;
+    const dropFrameOf = async (contents: Electron.WebContents, x: number, y: number) => {
+      const over = pages.get(contents.id);
+      if (!over) return undefined;
+      await over.frames.measure();
+      return over.frames.route(x, y).session;
+    };
+    if (type === 'drop' && target) {
       const dropped = target.contents;
+      const home = dropped === source;
+      // Whether the page takes it, seen in the frame it's dropped in, unless
+      // that's the frame it came from, which hears how it went from the drop.
+      let watched = false;
       drag.queue = drag.queue
-        .then(() => (dropped.isDestroyed() ? undefined : dropped.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: WATCH_PAGE_DROP }])))
+        .then(async () => {
+          if (dropped.isDestroyed()) return;
+          dropSession = await dropFrameOf(dropped, target.x, target.y);
+          if (home && dropSession === drag.session) return;
+          watched = true;
+          if (dropSession === undefined) return dropped.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: WATCH_PAGE_DROP }]);
+          return dropped.debugger.sendCommand('Runtime.evaluate', { expression: WATCH_PAGE_DROP }, dropSession);
+        })
         .catch(() => {});
       play(dropped, 'drop', target.x, target.y);
       drag.queue = drag.queue
         .then(async () => {
-          if (dropped.isDestroyed()) return;
-          const taken: unknown = await dropped.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: READ_PAGE_DROP }]);
+          if (dropped.isDestroyed() || !watched) return;
+          const taken: unknown = dropSession === undefined
+            ? await dropped.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: READ_PAGE_DROP }])
+            : ((await dropped.debugger.sendCommand('Runtime.evaluate', { expression: READ_PAGE_DROP, awaitPromise: true, returnByValue: true }, dropSession)) as
+                { result?: { value?: unknown } }).result?.value;
           effect = typeof taken === 'string' && DROP_EFFECTS.has(taken) ? taken : 'none';
         })
         .catch(() => {});
-    } else if (type === 'drop' && target) {
-      // Dropped on its own page, the page heard how it ended from the drop.
-      play(source, 'drop', target.x, target.y);
     }
-    if (type !== 'drop' || target?.contents !== source) {
-      drag.queue = drag.queue
-        .then(() => {
-          if (effect === 'none' || source.isDestroyed()) return;
-          return source.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: TELL_DRAG_END.replace('EFFECT', JSON.stringify(effect)) }]);
-        })
-        .catch(() => {});
-      play(source, 'dragCancel', 0, 0);
-    }
+    const droppedHome = type === 'drop' && target?.contents === source;
+    drag.queue = drag.queue
+      .then(async () => {
+        if (droppedHome && dropSession === drag.session) return;
+        if (effect !== 'none' && !source.isDestroyed()) {
+          const tell = TELL_DRAG_END.replace('EFFECT', JSON.stringify(effect));
+          if (drag.session === undefined) await source.executeJavaScriptInIsolatedWorld(DRAG_WORLD_ID, [{ code: tell }]);
+          else await toSource('Runtime.evaluate', { expression: tell });
+        }
+        await toSource('Input.dispatchDragEvent', { type: 'dragCancel', x: 0, y: 0, data: drag.data, modifiers });
+      })
+      .catch(() => {});
     page.drag = null;
     drag.queue = drag.queue.then(() => {
       for (const contents of drag.held) if (!contents.isDestroyed()) releaseDebugger(contents, DRAG_HOLDER);
       // The button that started it is let go, out of the page's way.
       page.mouseHeld = false;
-      if (source.isDestroyed() || !source.debugger.isAttached()) return;
+      page.capture = null;
       return Promise.all([
-        source.debugger.sendCommand('Input.dispatchMouseEvent', {
-          type: 'mouseReleased', x: -1, y: -1, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse',
-        }),
-        source.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }),
-      ]).catch(() => {});
+        toSource('Input.dispatchMouseEvent', { type: 'mouseReleased', x: -1, y: -1, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' }),
+        toSource('Input.setInterceptDrags', { enabled: false }),
+        drag.session === undefined
+          ? undefined
+          : page.contents.debugger.sendCommand('Input.setInterceptDrags', { enabled: false }).catch(() => {}),
+      ]);
     });
   });
 
@@ -1414,18 +1591,14 @@ export function registerOffscreenPages(opts: {
     });
     const data = { items, dragOperationsMask: finite(rawMask, 0, 255, 1) };
     const modifiers = modifierBits(Array.isArray(rawModifiers) ? rawModifiers.filter((m): m is string => typeof m === 'string') : []);
-    const play = (kind: string, px: number, py: number) => {
-      if (!contents.debugger.isAttached() && !holdDebugger(contents, INPUT_HOLDER)) return;
-      contents.debugger.sendCommand('Input.dispatchDragEvent', { type: kind, x: px, y: py, data, modifiers }).catch(() => {});
-    };
-    if (type === 'leave') {
-      if (page.dropping) play('dragOver', -1, -1);
-      page.dropping = false;
-      return;
-    }
-    if (!page.dropping) play('dragEnter', x, y);
+    if (!contents.debugger.isAttached() && !holdDebugger(contents, INPUT_HOLDER)) return;
+    pointerInput(page, async () => {
+      const where = { in: page.dropFrame };
+      if (type === 'drop') await page.frames.measure();
+      await dragIntoFrames(page, where, type === 'leave' ? 'dragOver' : type === 'drop' ? 'drop' : 'dragOver', type === 'leave' ? -1 : x, type === 'leave' ? -1 : y, data, modifiers);
+      page.dropFrame = type === 'over' ? where.in : null;
+    });
     page.dropping = type === 'over';
-    play(type === 'drop' ? 'drop' : 'dragOver', x, y);
   });
 
   // The tooltip under the pointer changed (ime-preload.cjs, in each frame of
