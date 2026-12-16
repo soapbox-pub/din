@@ -258,14 +258,22 @@ export type SuggestionChoice =
   | { type: 'code'; id: string }
   | { type: 'dismiss' };
 
+/** What filling a page did: the frames on the login's site it asked, and which fields ended up holding what was filled. */
+export interface PageFill {
+  frames: number;
+  username: boolean;
+  password: boolean;
+  code: boolean;
+}
+
 /** The desktop's extras: the browser's toolbar and autofill. */
 export interface PasswordsDesktopBridge extends PasswordsBridge {
   /** The logins saved for a page's site. */
   siteLogins(url: string): Promise<PasswordSummary[]>;
-  /** Fill a login into a page's login form (its frames on the login's site). Resolves how many frames got it. */
-  fillPage(wcId: number, id: string): Promise<number>;
-  /** Fill a login's current verification code into a page's code field, in its frames on the login's site. Resolves how many frames got it. */
-  fillPageCode(wcId: number, id: string): Promise<number>;
+  /** Fill a login into a page's login form (its frames on the login's site). Resolves how many frames were asked and which fields took it. */
+  fillPage(wcId: number, id: string): Promise<PageFill>;
+  /** Fill a login's current verification code into a page's code field, in its frames on the login's site. */
+  fillPageCode(wcId: number, id: string): Promise<PageFill>;
   choose(requestId: number, choice: SuggestionChoice): Promise<void>;
   highlight(requestId: number, highlighted: boolean): Promise<void>;
   answerOffer(offerId: number, answer: 'save' | 'never' | 'dismiss', username?: string): Promise<void>;

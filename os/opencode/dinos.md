@@ -27,8 +27,11 @@ confirm something they've already asked you to do.
 ever printing a secret: `din passwords read` puts one in your environment
 as a secret (as `ask_secret` does), after the user allows it on screen.
 Check there before asking the user for a credential they may have saved.
-To sign in on a web page, use `din browser fill-login` instead: it fills
-the login into its own site only, and you never see the password.
+To sign in on a web page, use `din browser fill-login`: it fills the login
+into its own site only, and says what went in. When it can't, read the
+password yourself and type it into that site (the `browser` skill says
+how), rather than handing the sign-in back to the user: only a code that
+reached their phone alone, a captcha or a passkey is theirs.
 
 ## Your commands share the processor
 

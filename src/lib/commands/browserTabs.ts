@@ -510,17 +510,22 @@ export const browserTabCommands: Command[] = [
     );
     return acted(ctx, row, result, 'Clicked', opened);
   }),
-  command('browser', 'type', 'Type into a field in a tab’s page, replacing what’s in it (card details are the user’s to type: the tab goes in front of them)', [
-    REF,
-    { name: 'text', type: 'string', positional: true, help: 'What to type' },
+  command('browser', 'type', 'Type into a field in a tab’s page, replacing what’s in it: the one with a ref, or with --focused the one that has the keyboard, in any frame (a sign-in box inside a frame the snapshot can’t see, clicked with din browser click --at). Card details are the user’s to type: the tab goes in front of them', [
+    { ...REF, help: 'The element’s ref, from din browser snapshot (leave it out with --focused)' },
+    { name: 'text', type: 'string', positional: true, optional: true, help: 'What to type' },
     TAB,
+    { name: 'focused', type: 'boolean', optional: true, help: 'Type into the field that has the keyboard, whichever frame it’s in, instead of a ref' },
     { name: 'append', type: 'boolean', optional: true, help: 'Add to what’s there instead of replacing it' },
     { name: 'submit', type: 'boolean', optional: true, help: 'Press Enter after' },
   ], async (args, ctx) => {
     const row = await target(ctx, args.optString('tab'));
     const submit = args.optBool('submit');
+    const focused = args.optBool('focused') === true;
+    // With --focused the one positional is the text.
+    const ref = focused ? null : args.string('ref');
+    const text = focused ? (args.optString('text') ?? args.string('ref')) : args.string('text');
     const typing = () =>
-      keepingFocus(row.id, () => call(bridge().type(row.id, args.string('ref'), args.string('text'), { append: args.optBool('append'), submit })));
+      keepingFocus(row.id, () => call(bridge().type(row.id, ref, text, { append: args.optBool('append'), submit, focused })));
     // Only pressing Enter after can open anything.
     const { result, opened } = submit ? await noticingOpened(ctx, typing) : { result: await typing(), opened: [] };
     return acted(ctx, row, result, 'Typed', opened);
@@ -546,15 +551,37 @@ export const browserTabCommands: Command[] = [
       description: `Din fills it in from Passwords on ${site} only, never on another site, and the Assistant doesn’t see it. The Assistant can then use ${site} as you.`,
     });
     if (!ok) throw new CommandError(`The user didn’t allow signing in to ${site} as ${who}`);
-    const frames = await keepingFocus(row.id, () => call(code ? passwords.fillPageCode(row.id, item.id) : passwords.fillPage(row.id, item.id)));
-    if (frames === 0) throw new CommandError(`Nothing was filled: the page in tab ${row.id} isn’t on ${itemName(item)}’s site any more`);
-    const next = code
-      ? 'Check with din browser snapshot, then submit the form. A code lasts about 30 seconds.'
-      : 'Check with din browser snapshot that it went into the form (a page that asks for the username first takes it, then the password on its next page: run fill-login again there), then press its sign-in button or Enter.';
-    return {
-      data: { tab: tabData(row), login: item.id, username: item.username, filled: code ? 'code' : 'login', frames },
-      text: `Filled ${code ? `${itemName(item)}’s verification code` : `${who}’s login`} into ${site}. ${next}\n${tabLine(row)}`,
-    };
+    const fill = await keepingFocus(row.id, () => call(code ? passwords.fillPageCode(row.id, item.id) : passwords.fillPage(row.id, item.id)));
+    if (fill.frames === 0) throw new CommandError(`Nothing was filled: the page in tab ${row.id} isn’t on ${itemName(item)}’s site any more`);
+    const data = { tab: tabData(row), login: item.id, username: item.username, frames: fill.frames };
+    if (code) {
+      if (!fill.code) {
+        throw new CommandError(`Found no verification code field to fill on ${site}. If the page is still on an earlier step, finish it and run this again; or read the code with din passwords read ${item.id} --field otp and type it in yourself.`);
+      }
+      return {
+        data: { ...data, filled: ['code'] },
+        text: `Filled ${itemName(item)}’s verification code into ${site}: submit the form now (a code lasts about 30 seconds).\n${tabLine(row)}`,
+      };
+    }
+    // Said field by field, as the page took it: a sign-in that asks for the
+    // password on a second step, or a form a page's own script cleared, must
+    // never read as signed in.
+    const filled = [fill.username && 'username', fill.password && 'password'].filter((f): f is string => !!f);
+    if (fill.password) {
+      return {
+        data: { ...data, filled },
+        text: `Filled ${who}’s ${filled.join(' and ')} into ${site}; the cursor is in the password: din browser press Enter (or click the sign-in button).\n${tabLine(row)}`,
+      };
+    }
+    if (fill.username) {
+      return {
+        data: { ...data, filled },
+        text: `Filled ${who}’s username into ${site}, but there’s no password field yet: press the page’s Continue or Next, then run din browser fill-login again for the password.\n${tabLine(row)}`,
+      };
+    }
+    throw new CommandError(
+      `Found no login field on ${site} that kept what was filled. If the password field is there, click it (din browser click, --at x,y for one the snapshot can’t see) and run this again; if it still won’t take it, read it with din passwords read ${item.id} --as PASSWORD and type it in with din browser type --focused "$PASSWORD".`,
+    );
   }),
   command('browser', 'select', 'Choose from a list of options (a <select>) in a tab’s page, by their labels or values', [
     REF,

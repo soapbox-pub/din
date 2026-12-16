@@ -271,9 +271,18 @@ if (/^https?:$/.test(location.protocol)) {
    * @param {HTMLInputElement} input @param {string} value
    */
   const type = (input, value) => {
-    input.value = value;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // As typing does, so a page that keeps the field's value in its own state
+    // (React's, Apple's sign-in) takes it rather than putting its own back.
+    const focused = document.activeElement;
+    input.focus();
+    input.select();
+    if (!document.execCommand('insertText', false, value) || input.value !== value) {
+      // The prototype's setter, not the field's own, which such pages wrap.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     input.dispatchEvent(new Event('change', { bubbles: true }));
+    if (focused instanceof HTMLElement && focused !== input) focused.focus();
   };
 
   /** A login form's field to fill, when the cursor isn't in one (the browser's toolbar). */
@@ -447,8 +456,16 @@ if (/^https?:$/.test(location.protocol)) {
     if (current?.isConnected && document.hasFocus() && document.activeElement === current && isCodeField(current)) report(current);
   });
 
-  ipcRenderer.on('passwords:fill-code', (_event, /** @type {{ code: string }} */ { code }) => {
+  ipcRenderer.on('passwords:fill-code', (_event, /** @type {{ code: string, request?: number }} */ { code, request }) => {
     const anchor = current?.isConnected && isCodeField(current) ? current : firstCodeField();
+    // Whoever asked (din browser fill-login --code) hears whether it went in.
+    if (typeof request === 'number') {
+      setTimeout(() => {
+        const boxes = anchor?.isConnected ? codeBoxes(anchor) : null;
+        const now = boxes ? boxes.map((box) => box.value).join('') : anchor?.isConnected ? anchor.value : '';
+        ipcRenderer.send('passwords:filled', { request, code: !!code && now === code });
+      }, 300);
+    }
     if (!anchor || typeof code !== 'string' || !/^[A-Za-z0-9]{1,12}$/.test(code)) return;
     filling = true;
     try {
@@ -577,9 +594,24 @@ if (/^https?:$/.test(location.protocol)) {
     });
   }
 
-  ipcRenderer.on('passwords:fill', (_event, /** @type {{ username: string | null, password: string, generated: boolean }} */ login) => {
+  ipcRenderer.on('passwords:fill', (_event, /** @type {{ username: string | null, password: string, generated: boolean, request?: number }} */ login) => {
+    /** @type {{ username: HTMLInputElement | null, password: HTMLInputElement | null }} */
+    const into = { username: null, password: null };
+    // Whoever asked (din browser fill-login) hears what's in the fields once
+    // the page has had its say: one that keeps its own state may put it back.
+    const answer = () => {
+      if (typeof login.request !== 'number') return;
+      const request = login.request;
+      setTimeout(() => {
+        ipcRenderer.send('passwords:filled', {
+          request,
+          username: !!into.username?.isConnected && into.username.value === login.username,
+          password: !!into.password?.isConnected && into.password.value === login.password,
+        });
+      }, 300);
+    };
     const anchor = current?.isConnected ? current : firstLoginField();
-    if (!anchor) return;
+    if (!anchor) return answer();
     filling = true;
     try {
       if (login.generated) {
@@ -596,9 +628,18 @@ if (/^https?:$/.test(location.protocol)) {
         ? anchor
         : logins.find((f) => anchor.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING) ?? logins[0] ?? null;
       const username = anchorKind === 'username' ? anchor : password ? usernameFor(password) : null;
-      if (login.username && username) type(username, login.username);
-      if (password) type(password, login.password);
+      if (login.username && username) {
+        type(username, login.username);
+        into.username = username;
+      }
+      if (password) {
+        type(password, login.password);
+        into.password = password;
+      }
+      // Into the password, for Enter to sign in.
+      (password ?? username)?.focus();
     } finally {
+      answer();
       // Back in the field, for Enter to sign in: a click on the suggestions took the keyboard.
       if (anchor === current) anchor.focus();
       filling = false;

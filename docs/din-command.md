@@ -412,6 +412,7 @@ din browser tabs                        # the user's tabs, front window first, a
 din browser open https://example.com    # a tab of the Assistant's, out of sight; prints its id
 din browser snapshot                    # its accessibility tree; controls have [ref=N]
 din browser type 214 "SFO"              # replacing what's in the field
+din browser type --focused "SFO"        # into the field with the keyboard, in any frame
 din browser click 230
 din browser click --text "Capability Requests"   # what has no ref; --at x,y for a point
 din browser select 301 Economy
@@ -430,7 +431,17 @@ din browser fill-login --code           # its current verification code, into th
 into the tab's frames on the login's own site, never through the Assistant,
 and a page on another site gets nothing. The user allows each login on screen
 the first time in a conversation, as `din passwords read` asks (a login the
-conversation may read may be filled too, not the other way round).
+conversation may read may be filled too, not the other way round). Each frame
+answers what its fields hold a moment after (a page that keeps a field's value
+in its own state may put its own back), and the command says field by field
+what went in: a username alone means the page asks for the password on its
+next step, and nothing at all is an error naming what to do next. Values go in
+as typing does (`execCommand('insertText')`), so such pages take them.
+
+`type --focused` types into whatever has the keyboard, in whichever frame:
+`snapshot` and refs reach only the top frame, so a sign-in form inside
+another site's frame (Apple's) is clicked with `click --at` and typed into
+this way. `press` takes a capital as the letter with Shift.
 
 A tab is named by its page's WebContents id, the id `din browser mute` and
 `pip` take too; a command without `--tab` acts on the tab the conversation

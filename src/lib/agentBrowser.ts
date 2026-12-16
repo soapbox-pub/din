@@ -57,7 +57,8 @@ export interface AgentBrowserBridge {
     ref: string | undefined,
     options?: { button?: string; double?: boolean; text?: string; nth?: number; x?: number; y?: number },
   ): Promise<AgentTab | HandedOff>;
-  type(id: number, ref: string, text: string, options?: { append?: boolean; submit?: boolean }): Promise<AgentTab | HandedOff>;
+  /** Into the element with this ref, or with a null ref and `focused`, into whatever has the keyboard, in any of the page's frames. */
+  type(id: number, ref: string | null, text: string, options?: { append?: boolean; submit?: boolean; focused?: boolean }): Promise<AgentTab | HandedOff>;
   select(id: number, ref: string, options: string[]): Promise<{ tab: AgentTab; selected: string[] }>;
   /** Into the file field `ref` is, or the one a click on it asks for; with no ref, the one the page asked for last. Whole paths. */
   upload(id: number, ref: string | undefined, files: string[]): Promise<{ tab: AgentTab; files: string[] } | HandedOff>;

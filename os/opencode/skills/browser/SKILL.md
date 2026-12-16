@@ -99,27 +99,48 @@ you to do". Don't look for another way to press it. Get everything ready up
 to that button (the flight, seats, passenger details, the delivery
 address), then tell the user what's waiting for them and what it costs.
 
-**Signing in:** when a page asks you to sign in and the user keeps the login
-in Passwords, use `din browser fill-login` (the login saved for the page's
-site; name one by its id when there are several), then check with a
-snapshot and press the sign-in button. It fills only on the login's own
-site and you never see the password; the user allows it on screen the first
-time. `din browser fill-login --code` fills its verification code. Never
-type a password into a page yourself, even one you have as a secret: a page
-that isn't the login's site mustn't get it.
+**Signing in is yours to do** when the user keeps the login in Passwords
+(`din passwords list`). Handing a sign-in back to them is the last resort,
+not the first: they asked you to do the task.
 
-Hand the tab over yourself whenever something is theirs:
+1. `din browser fill-login` (the login saved for the page's site; name one
+   by its id when there are several). The user allows it on screen the
+   first time. Its answer says what went in, field by field:
+   - username and password: `din browser press Enter` (or click the
+     sign-in button);
+   - the username only: the page asks for the password on its next step.
+     Press its Continue or Next, then run `fill-login` again;
+   - nothing: click the password field (`din browser click`, or `--at x,y`
+     from a screenshot: a sign-in form inside a frame, like Apple's, isn't
+     in the snapshot) and run `fill-login` again.
+2. If it still won't go in, type it yourself:
+   `din passwords read <id> --as PASSWORD`, click the field, then
+   `din browser type --focused "$PASSWORD"`. Before you do, check the tab's
+   address is on the login's own site (its host, or a subdomain of it, such
+   as `idmsa.apple.com` for an apple.com login): never type it into any
+   other page.
+3. A verification code: `din browser fill-login --code` when the login has
+   one, or `din passwords read <id> --field otp` and type it. A code sent to
+   their phone or email: check `din mail` first for an emailed one.
+
+Pages that remember the browser often skip the code once the password is
+right; try before assuming you'll need the user.
+
+Hand the tab over only for what you can't do:
 
 ```sh
-din browser hand-off --reason "Sign in to United (it wants a code from your phone)" --wait
+din browser hand-off --reason "Apple wants the code it sent to your iPhone" --wait
 ```
 
-Signing in when Passwords has no login for the site, a captcha, a code sent to their
-phone or email, a passkey, a choice only they can make on the page (a seat
-map), or one last look before something that can't be undone. It goes in
-front of them with your reason over the page; `--wait` waits until they
-press Done (up to 15 minutes); then snapshot and carry on. Without `--wait`
-it returns at once and the tab stays in front of them.
+A code that only reached their phone, a captcha, a passkey, a login that
+isn't in Passwords (or that the site rejects: say so, rather than retrying
+and locking the account), a choice only they can make on the page (a seat
+map), or one last look before something that can't be undone. Say exactly
+what's left for them ("just the code from your iPhone"), and carry on from
+there yourself when they're done. It goes in front of them with your reason
+over the page; `--wait` waits until they press Done (up to 15 minutes); then
+snapshot and carry on. Without `--wait` it returns at once and the tab stays
+in front of them.
 
 Sending something on their behalf (a message, a review, a post) is fine
 when they asked for it; when it's yours to word, hand it off filled in so

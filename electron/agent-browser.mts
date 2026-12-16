@@ -913,6 +913,8 @@ function parseKey(combo: string): { info: KeyInfo; modifiers: number } {
   const upper = last.toUpperCase();
   const isLetter = /^[A-Z]$/.test(upper);
   const isDigit = /^[0-9]$/.test(last);
+  // A capital is the letter with Shift, as on the keyboard: "A" types A.
+  if (isLetter && last === upper && parts.length === 1) modifiers |= 8;
   const shifted = (modifiers & 8) !== 0;
   const key = isLetter ? (shifted ? upper : last.toLowerCase()) : last;
   return {
@@ -1050,9 +1052,43 @@ async function click(page: Page, ref: unknown, options: unknown): Promise<AgentT
   return info(page);
 }
 
+/** What the field with the keyboard is, in whichever frame has it (one the snapshot can't see into, too). */
+const FOCUSED_FIELD = `(() => {
+  const el = document.activeElement;
+  if (!el || el === document.body) return null;
+  const hint = [el.getAttribute('autocomplete'), el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')].join(' ').toLowerCase();
+  return {
+    editable: el.isContentEditable || (el.tagName === 'INPUT' && !el.readOnly && !el.disabled) || (el.tagName === 'TEXTAREA' && !el.readOnly && !el.disabled),
+    card: /\\bcc-(number|csc|exp|name)|card.?num|cc.?num|credit.?card|cvc|cvv|csc|security.?code/.test(hint),
+  };
+})()`;
+
+/** Type into whatever has the keyboard: a field just clicked (din browser click --at), in any frame. */
+async function typeFocused(page: Page, value: string, o: Record<string, unknown>): Promise<AgentTabInfo> {
+  const frame = page.contents.focusedFrame;
+  const field = frame && !frame.detached
+    ? ((await frame.executeJavaScript(FOCUSED_FIELD).catch(() => null)) as { editable: boolean; card: boolean } | null)
+    : null;
+  if (!field?.editable) throw new Error('No field has the keyboard: click one first (din browser click, or --at x,y for one the snapshot can’t see)');
+  if (field.card) guard(page, 'Card details are for you to enter');
+  acted(page);
+  if (o.append !== true) {
+    await frame!.executeJavaScript(`(() => { const el = document.activeElement; if (typeof el.select === 'function') el.select(); else document.execCommand('selectAll'); })()`).catch(() => {});
+    if (!value) pressKey(page, NAMED_KEYS.backspace, 0);
+  }
+  if (value) await page.contents.insertText(value);
+  if (o.submit === true) pressKey(page, NAMED_KEYS.enter, 0);
+  await settle(page);
+  return info(page);
+}
+
 async function typeText(page: Page, ref: unknown, value: unknown, options: unknown): Promise<AgentTabInfo> {
   if (typeof value !== 'string') throw new Error('Give the text to type');
   const o = (options ?? {}) as Record<string, unknown>;
+  if (o.focused === true) {
+    if (ref !== null && ref !== undefined && ref !== '') throw new Error('Give a ref or --focused, not both');
+    return typeFocused(page, value, o);
+  }
   const dbg = await cdp(page);
   const { objectId, backendNodeId } = await resolve(dbg, ref);
   const f = await facts(dbg, objectId);

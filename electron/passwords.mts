@@ -2044,33 +2044,70 @@ function framesFor(wcId: unknown, entry: KdbxEntry): WebFrameMain[] {
   return contents.mainFrame.framesInSubtree.filter((frame) => isWebUrl(frame.url) && urls.some((saved) => siteMatches(saved, frame.url)));
 }
 
+/** What a fill put in a page: the frames asked, and which fields took it in any of them. */
+export interface FillResult {
+  frames: number;
+  username: boolean;
+  password: boolean;
+  code: boolean;
+}
+
+let fillRequests = 0;
+const fillAnswers = new Map<number, { frames: WebFrameMain[]; got: Set<WebFrameMain>; result: FillResult; done: () => void }>();
+
+/**
+ * Send each frame its fill and wait for what each says went in: a frame
+ * that found no form says so, and one that never answers (gone, or a page
+ * without the preload) is waited for a couple of seconds at most.
+ */
+function fillFrames(frames: WebFrameMain[], channel: string, message: Record<string, unknown>): Promise<FillResult> {
+  const result: FillResult = { frames: frames.length, username: false, password: false, code: false };
+  if (frames.length === 0) return Promise.resolve(result);
+  const request = ++fillRequests;
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      fillAnswers.delete(request);
+      resolve(result);
+    };
+    const timer = setTimeout(done, 2500);
+    fillAnswers.set(request, { frames, got: new Set(), result, done });
+    for (const frame of frames) sendToFrame(frame, channel, { ...message, request });
+  });
+}
+
+function onFilled(event: Electron.IpcMainEvent, raw: unknown): void {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const pending = typeof r.request === 'number' ? fillAnswers.get(r.request) : undefined;
+  const frame = pending?.frames.find((f) => sameFrame(event.senderFrame, f));
+  if (!pending || !frame || pending.got.has(frame)) return;
+  pending.got.add(frame);
+  if (r.username === true) pending.result.username = true;
+  if (r.password === true) pending.result.password = true;
+  if (r.code === true) pending.result.code = true;
+  if (pending.got.size === pending.frames.length) pending.done();
+}
+
 /** Fill a login into whichever of a page's frames are on its site (the toolbar's Fill, and din browser fill-login). */
-function fillPage(wcId: unknown, id: unknown): number {
+function fillPage(wcId: unknown, id: unknown): Promise<FillResult> {
   const entry = findEntry(openVault(), id);
-  const frames = framesFor(wcId, entry);
-  for (const frame of frames) {
-    sendToFrame(frame, 'passwords:fill', {
-      username: fieldText(entry, 'UserName'),
-      password: fieldText(entry, 'Password'),
-      generated: false,
-    });
-  }
-  return frames.length;
+  return fillFrames(framesFor(wcId, entry), 'passwords:fill', {
+    username: fieldText(entry, 'UserName'),
+    password: fieldText(entry, 'Password'),
+    generated: false,
+  });
 }
 
 /**
  * Fill a login's current verification code into a page's code field, in
- * the frames on its site (din browser fill-login --code). Resolves how many
- * frames got it; throws when the login has no code.
+ * the frames on its site (din browser fill-login --code). Throws when the
+ * login has no code.
  */
-function fillPageCode(wcId: unknown, id: unknown): number {
+function fillPageCode(wcId: unknown, id: unknown): Promise<FillResult> {
   const entry = findEntry(openVault(), id);
   const uri = otpOf(entry);
   if (!uri) throw new Error('That login has no verification code');
-  const code = totp(uri);
-  const frames = framesFor(wcId, entry);
-  for (const frame of frames) sendToFrame(frame, 'passwords:fill-code', { code });
-  return frames.length;
+  return fillFrames(framesFor(wcId, entry), 'passwords:fill-code', { code: totp(uri) });
 }
 
 async function answerOffer(offerId: unknown, answer: unknown, username: unknown): Promise<void> {
@@ -2304,6 +2341,7 @@ export function registerPasswordsHandlers(opts: Options): void {
       options?.sendToShell('passwords:key', { requestId: s.requestId, key });
     }
   });
+  ipcMain.on('passwords:filled', (event, raw: unknown) => onFilled(event, raw));
   ipcMain.on('passwords:submitted', (event, raw: unknown) => onSubmitted(event, raw));
   ipcMain.on('passwords:card-fields', (event, raw: unknown) => onCardFields(event, raw));
   ipcMain.on('passwords:card-submit', (event) => onCardSubmit(event));
