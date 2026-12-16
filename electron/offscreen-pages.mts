@@ -329,7 +329,7 @@ interface PageInput {
   points?: { id?: number; x?: number; y?: number; radiusX?: number; radiusY?: number; force?: number }[];
   x?: number;
   y?: number;
-  button?: 'left' | 'middle' | 'right';
+  button?: 'left' | 'middle' | 'right' | 'back' | 'forward';
   buttons?: number;
   clickCount?: number;
   deltaX?: number;
@@ -368,10 +368,13 @@ function modifierBits(modifiers: string[] | undefined): number {
   return bits;
 }
 
+/** The buttons the protocol knows: a mouse's side buttons are back and forward. */
+const BUTTON_NAMES = new Set(['left', 'middle', 'right', 'back', 'forward']);
+
 /** The button a move is made with, from MouseEvent.buttons' bits. */
-function heldButton(buttons: number | undefined): 'left' | 'right' | 'middle' | 'none' {
+function heldButton(buttons: number | undefined): 'left' | 'right' | 'middle' | 'back' | 'forward' | 'none' {
   const held = typeof buttons === 'number' ? buttons : 0;
-  return held & 1 ? 'left' : held & 2 ? 'right' : held & 4 ? 'middle' : 'none';
+  return held & 1 ? 'left' : held & 2 ? 'right' : held & 4 ? 'middle' : held & 8 ? 'back' : held & 16 ? 'forward' : 'none';
 }
 
 /** A page's navigation state, sent with every event so the element can answer synchronously. */
@@ -983,14 +986,17 @@ export function registerOffscreenPages(opts: {
     }
 
     if (page.popupOpen && (raw.type === 'mouseDown' || raw.type === 'mouseUp' || raw.type === 'mouseMove')) {
+      // A side button means nothing to a pop-up.
+      if (raw.type !== 'mouseMove' && (raw.button === 'back' || raw.button === 'forward')) return;
+      const popupButton = raw.button === 'middle' || raw.button === 'right' ? raw.button : 'left';
       const electronModifiers = [...(raw.modifiers ?? [])];
-      if (raw.type === 'mouseDown') electronModifiers.push(`${raw.button ?? 'left'}buttondown`);
+      if (raw.type === 'mouseDown') electronModifiers.push(`${popupButton}buttondown`);
       try {
         contents.sendInputEvent({
           type: raw.type,
           x: Math.round(x * toDip),
           y: Math.round(y * toDip),
-          button: raw.button ?? 'left',
+          button: popupButton,
           clickCount: typeof raw.clickCount === 'number' ? raw.clickCount : 1,
           modifiers: electronModifiers as Electron.MouseInputEvent['modifiers'],
         });
@@ -1051,7 +1057,7 @@ export function registerOffscreenPages(opts: {
       y: away ? -1 : y * toCss,
       // A move says which button is held, or Chromium starts no drag (of
       // a selection, a link, an element) from it.
-      button: type === 'mouseMoved' ? heldButton(raw.buttons) : (raw.button ?? 'left'),
+      button: type === 'mouseMoved' ? heldButton(raw.buttons) : raw.button && BUTTON_NAMES.has(raw.button) ? raw.button : 'left',
       buttons: typeof raw.buttons === 'number' ? raw.buttons : 0,
       clickCount: typeof raw.clickCount === 'number' ? raw.clickCount : type === 'mouseMoved' ? 0 : 1,
       modifiers,

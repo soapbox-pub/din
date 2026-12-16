@@ -55,7 +55,7 @@ export interface PageInput {
   points?: PageTouchPoint[];
   x?: number;
   y?: number;
-  button?: 'left' | 'middle' | 'right';
+  button?: 'left' | 'middle' | 'right' | 'back' | 'forward';
   /** Which buttons are down, as MouseEvent.buttons has them. */
   buttons?: number;
   clickCount?: number;
@@ -212,7 +212,8 @@ function cursorOf(detail: Record<string, unknown>): string {
   return CSS_CURSORS.has(css) ? css : 'default';
 }
 
-const BUTTONS = ['left', 'middle', 'right'] as const;
+/** DOM's button numbers as the protocol's buttons: a mouse's side buttons are back and forward. */
+const BUTTONS = ['left', 'middle', 'right', 'back', 'forward'] as const;
 
 function modifiersOf(e: MouseEvent | KeyboardEvent | TouchEvent): string[] {
   const mods: string[] = [];
@@ -638,6 +639,10 @@ export class DinPageElement extends HTMLElement {
         return;
       }
       this.#send({ type: 'mouseUp', ...this.#at(e), button: BUTTONS[e.button] ?? 'left', buttons: e.buttons, clickCount: e.detail || 1, modifiers: modifiersOf(e) });
+      // A mouse's side buttons go back and forward, as in Chrome, once the
+      // page has had them.
+      if (e.button === 3) this.goBack();
+      else if (e.button === 4) this.goForward();
     });
     this.addEventListener('mousemove', (e) => {
       this.#buttons = e.buttons;
