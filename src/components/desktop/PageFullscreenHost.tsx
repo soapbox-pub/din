@@ -233,9 +233,12 @@ export function PageFullscreenHost() {
         if (!frame) continue;
 
         // The window's monitor: the one under the middle of the webview, which
-        // keeps its place in the window while its frame is fullscreen (or of
-        // the native app's Din window, likewise).
-        const box = (page ? host : (host.closest('section') ?? host)).getBoundingClientRect();
+        // keeps its place in the window while its frame is fullscreen, or of
+        // the Din window of a page Din draws itself or a native app, which is
+        // itself the fullscreen element, so its own box is the whole of Din's
+        // window, across every monitor (its middle on whichever monitor that
+        // falls on, not the one it was on).
+        const box = (page && !offscreen ? host : (host.closest('section') ?? host)).getBoundingClientRect();
         const cx = box.x + box.width / 2;
         const cy = box.y + box.height / 2;
         const monitor: Monitor =
