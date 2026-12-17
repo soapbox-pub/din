@@ -5695,21 +5695,35 @@ const SITE_CAPABILITIES: readonly SiteCapability[] = [
   'clipboard',
 ];
 
+/** The kinds of device a page can ask for in a chooser (WebHID, WebUSB, Web Serial). */
+type DeviceType = 'hid' | 'usb' | 'serial';
+
+/** A device as a chooser lists it: `id` is what Chromium picks it by. */
+interface ChooserDevice {
+  id: string;
+  name: string;
+  detail: string;
+}
+
 type ShellPrompt =
   | { kind: 'permission'; origin: string; capabilities: SiteCapability[]; remembered: boolean }
   | { kind: 'extension-install'; name: string; permissions: string[]; hostPermissions: string[]; more?: boolean }
-  | { kind: 'extension-remove'; name: string };
+  | { kind: 'extension-remove'; name: string }
+  | { kind: 'device'; origin: string; deviceType: DeviceType; devices: ChooserDevice[] };
 
 let nextPromptId = 1;
-const pendingPrompts = new Map<number, { resolve: (allow: boolean | null) => void; timer: NodeJS.Timeout }>();
+const pendingPrompts = new Map<
+  number,
+  { resolve: (answer: { allow: boolean; choice?: string } | null) => void; timer: NodeJS.Timeout }
+>();
 const PROMPT_TIMEOUT_MS = 2 * 60_000;
 
 /**
- * Ask the user a yes/no question in the shell. Resolves null when nobody
- * answered (no shell, or it timed out), which callers treat as "no" without
- * remembering it as one.
+ * Ask the user a question in the shell. Resolves null when nobody answered
+ * (no shell, it timed out, or it was dismissed), which callers treat as "no"
+ * without remembering it as one; a chooser's answer names what was chosen.
  */
-function askShell(prompt: ShellPrompt): Promise<boolean | null> {
+function askShellFor(prompt: ShellPrompt, onAsked?: (requestId: number) => void): Promise<{ allow: boolean; choice?: string } | null> {
   return new Promise((resolve) => {
     if (!shellWindow || shellWindow.webContents.isDestroyed()) {
       resolve(null);
@@ -5723,7 +5737,14 @@ function askShell(prompt: ShellPrompt): Promise<boolean | null> {
     }, PROMPT_TIMEOUT_MS);
     pendingPrompts.set(requestId, { resolve, timer });
     sendToShell('prompt:request', { requestId, ...prompt });
+    onAsked?.(requestId);
   });
+}
+
+/** Ask the user a yes/no question in the shell (null: nobody answered). */
+async function askShell(prompt: ShellPrompt): Promise<boolean | null> {
+  const answer = await askShellFor(prompt);
+  return answer ? answer.allow : null;
 }
 
 function registerPromptBridge(): void {
@@ -5734,7 +5755,12 @@ function registerPromptBridge(): void {
     clearTimeout(pending.timer);
     pendingPrompts.delete(response.requestId);
     // A dismissed prompt (Escape, a click outside) is "not now", not "never".
-    pending.resolve(response.allow === true ? true : response.dismissed === true ? null : false);
+    if (response.allow !== true && response.dismissed === true) {
+      pending.resolve(null);
+      return;
+    }
+    const choice = typeof response.choice === 'string' ? response.choice : undefined;
+    pending.resolve({ allow: response.allow === true, ...(choice !== undefined ? { choice } : {}) });
   });
 }
 
@@ -5754,8 +5780,11 @@ function registerPromptBridge(): void {
 //     and installed apps; private windows forget with their session). The
 //     address bar's site info changes or forgets it. Tor windows never read
 //     the clipboard: what's copied could name who's browsing.
+//   - devices (WebHID, WebUSB, Web Serial) are chosen in the shell's device
+//     chooser, one at a time, and the site keeps what it was given until Din
+//     quits (handleDeviceChoosers); never in Tor windows
 //   - everything else is denied: keyboard lock, external protocol handlers,
-//     device pickers (HID/serial/USB/Bluetooth), ...
+//     Web Bluetooth, ...
 // Guest sessions also refuse file://: an extension could otherwise point a tab
 // at Din's own profile directory (chrome.tabs.update skips the address bar's
 // checks). The browser's normal and private sessions serve the folders the
@@ -5938,6 +5967,174 @@ function siteCapabilityAllowed(s: Electron.Session, origin: string, capability: 
   return decisionsFor(s).get(decisionKey(origin, capability)) === true;
 }
 
+type GuestDevice = Electron.HIDDevice | Electron.USBDevice | Electron.SerialPort;
+
+/** A device as the chooser and the site info show it, and the key a grant is kept under. */
+interface DescribedDevice {
+  key: string;
+  name: string;
+  detail: string;
+}
+
+/** A USB id as lsusb writes it (2dc8): numbers from WebHID and WebUSB, decimal strings from Web Serial. */
+function usbId(id: number | string | undefined): string {
+  if (id === undefined || id === '') return '';
+  const n = typeof id === 'number' ? id : Number(id);
+  return Number.isInteger(n) && n >= 0 && n <= 0xffff ? n.toString(16).padStart(4, '0') : String(id);
+}
+
+function describeDevice(type: DeviceType, device: GuestDevice): DescribedDevice {
+  let name: string;
+  let vendor: string;
+  let product: string;
+  let extra = '';
+  if (type === 'serial') {
+    const port = device as Electron.SerialPort;
+    name = port.displayName || port.portName;
+    vendor = usbId(port.vendorId);
+    product = usbId(port.productId);
+    extra = port.portName;
+  } else if (type === 'usb') {
+    const usb = device as Electron.USBDevice;
+    vendor = usbId(usb.vendorId);
+    product = usbId(usb.productId);
+    name = [usb.manufacturerName, usb.productName].filter(Boolean).join(' ') || `USB device ${vendor}:${product}`;
+  } else {
+    const hid = device as Electron.HIDDevice;
+    vendor = usbId(hid.vendorId);
+    product = usbId(hid.productId);
+    name = hid.name || `HID device ${vendor}:${product}`;
+  }
+  const serial = 'serialNumber' in device ? device.serialNumber ?? '' : '';
+  const ids = vendor && product ? `${vendor}:${product}` : '';
+  return {
+    // The same device after it's unplugged and plugged back in, where it
+    // gets a new deviceId; a built-in serial port is known by its name.
+    key: [type, ids || extra, serial, ids ? name : ''].join('\u0000'),
+    name: name.slice(0, 200),
+    // A HID device may be on Bluetooth or I2C (a touchpad) as well as USB.
+    detail: [ids && (type === 'hid' ? ids : `USB ${ids}`), extra].filter(Boolean).join(' · '),
+  };
+}
+
+/**
+ * The devices the user chose for each site in a device chooser, per session:
+ * origin, then device key. Kept until Din quits (Chrome keeps only some
+ * devices across restarts), or until forgotten from the site info.
+ */
+const deviceGrants = new WeakMap<Electron.Session, Map<string, Map<string, DescribedDevice & { type: DeviceType }>>>();
+
+function deviceGrantsFor(s: Electron.Session, origin: string): Map<string, DescribedDevice & { type: DeviceType }> {
+  let byOrigin = deviceGrants.get(s);
+  if (!byOrigin) {
+    byOrigin = new Map();
+    deviceGrants.set(s, byOrigin);
+  }
+  let grants = byOrigin.get(origin);
+  if (!grants) {
+    grants = new Map();
+    byOrigin.set(origin, grants);
+  }
+  return grants;
+}
+
+/**
+ * WebHID, WebUSB and Web Serial, as Chrome has them: a page's requestDevice()
+ * opens a chooser in the shell listing the devices it may have, kept up to
+ * date as they're plugged in and out, and the one the user picks is the
+ * site's until Din quits or it's forgotten from the site info. Not in Tor's
+ * session, whose pages mustn't learn what's plugged into the computer.
+ */
+function handleDeviceChoosers(s: Electron.Session, allowed: boolean): void {
+  let chooser: { requestId: number; type: DeviceType; devices: Map<string, DescribedDevice> } | null = null;
+
+  const listOf = (devices: Map<string, DescribedDevice>): ChooserDevice[] =>
+    [...devices].map(([id, d]) => ({ id, name: d.name, detail: d.detail }));
+
+  const choose = (
+    type: DeviceType,
+    origin: string | null,
+    list: { id: string; device: GuestDevice }[],
+    done: (id: string | null) => void,
+  ): void => {
+    // One chooser at a time, as Chrome has it.
+    if (!allowed || !origin || chooser) {
+      done(null);
+      return;
+    }
+    const devices = new Map(list.map(({ id, device }) => [id, describeDevice(type, device)]));
+    const current = { requestId: 0, type, devices };
+    chooser = current;
+    void askShellFor({ kind: 'device', origin, deviceType: type, devices: listOf(devices) }, (requestId) => {
+      current.requestId = requestId;
+    }).then((answer) => {
+      if (chooser === current) chooser = null;
+      const id = answer?.allow ? answer.choice : undefined;
+      const picked = id !== undefined ? devices.get(id) : undefined;
+      if (!id || !picked) {
+        done(null);
+        return;
+      }
+      deviceGrantsFor(s, origin).set(picked.key, { ...picked, type });
+      sendToShell('site-permissions:changed');
+      done(id);
+    });
+  };
+
+  const changed = (type: DeviceType, id: string, device: GuestDevice | null): void => {
+    if (!chooser || chooser.type !== type) return;
+    if (device) chooser.devices.set(id, describeDevice(type, device));
+    else chooser.devices.delete(id);
+    if (chooser.requestId) sendToShell('prompt:update', { requestId: chooser.requestId, devices: listOf(chooser.devices) });
+  };
+
+  const frameOrigin = (frame: Electron.WebFrameMain | null): string | null => {
+    try {
+      return frame ? siteOriginOf(frame.url) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  s.setDevicePermissionHandler((details) => {
+    if (!allowed) return false;
+    const origin = siteOriginOf(details.origin) ?? details.origin;
+    const grants = deviceGrants.get(s)?.get(origin);
+    return !!grants?.has(describeDevice(details.deviceType, details.device).key);
+  });
+
+  s.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    choose('hid', frameOrigin(details.frame), details.deviceList.map((d) => ({ id: d.deviceId, device: d })), (id) =>
+      callback(id),
+    );
+  });
+  s.on('hid-device-added', (_event, details) => changed('hid', details.device.deviceId, details.device));
+  s.on('hid-device-removed', (_event, details) => changed('hid', details.device.deviceId, null));
+
+  s.on('select-usb-device', (event, details, callback) => {
+    event.preventDefault();
+    choose('usb', frameOrigin(details.frame), details.deviceList.map((d) => ({ id: d.deviceId, device: d })), (id) =>
+      callback(id ?? undefined),
+    );
+  });
+  s.on('usb-device-added', (_event, device) => changed('usb', device.deviceId, device));
+  s.on('usb-device-removed', (_event, device) => changed('usb', device.deviceId, null));
+
+  s.on('select-serial-port', (event, ports, contents, callback) => {
+    event.preventDefault();
+    let origin: string | null = null;
+    try {
+      origin = siteOriginOf(contents.getURL());
+    } catch {
+      // A page already gone picks nothing.
+    }
+    choose('serial', origin, ports.map((p) => ({ id: p.portId, device: p })), (id) => callback(id ?? ''));
+  });
+  s.on('serial-port-added', (_event, port) => changed('serial', port.portId, port));
+  s.on('serial-port-removed', (_event, port) => changed('serial', port.portId, null));
+}
+
 function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean }): void {
   const decisions = decisionsFor(s);
   const dismissed = dismissedFor(s);
@@ -6042,8 +6239,13 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
     ask(origin, capabilities).then(callback, () => callback(false));
   });
 
+  const devices = prompts && s !== torBrowserSession();
   s.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
     if (ALWAYS_ALLOWED_PERMISSIONS.has(permission)) return true;
+    // A site may ask for a device; which ones it gets is the chooser's.
+    if (permission === 'hid' || permission === 'usb' || permission === 'serial') {
+      return devices && siteOriginOf(requestingOrigin) !== null;
+    }
     let capability: SiteCapability | null = null;
     if (permission === 'geolocation' || permission === 'notifications') capability = permission;
     else if (permission === 'clipboard-read') capability = s === torBrowserSession() ? null : 'clipboard';
@@ -6054,19 +6256,7 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
     return capability !== null && decisions.get(key(origin, capability)) === true;
   });
 
-  s.setDevicePermissionHandler(() => false);
-  s.on('select-hid-device', (event, _details, callback) => {
-    event.preventDefault();
-    callback();
-  });
-  s.on('select-serial-port', (event, _ports, _contents, callback) => {
-    event.preventDefault();
-    callback('');
-  });
-  s.on('select-usb-device', (event, _details, callback) => {
-    event.preventDefault();
-    callback();
-  });
+  handleDeviceChoosers(s, devices);
 
   const localFiles = s === browserSession() || s === privateBrowserSession();
   s.protocol.handle('file', (request) => localFiles ? serveLocalFile(s, request) : new Response('Local files cannot be opened here.', {
@@ -6101,7 +6291,26 @@ function registerSitePermissionHandlers(): void {
     const host = hostOf(origin);
     const pinned = isEphemeralBrowserSession(s) ? privateTrustedCerts : trustedCerts;
     const certificateException = !!host && [...pinned].some((k) => k.startsWith(`${host}\u0000`));
-    return { permissions, certificateException };
+    const devices = [...(deviceGrants.get(s)?.get(origin)?.values() ?? [])].map(({ key, type, name, detail }) => ({
+      key,
+      type,
+      name,
+      detail,
+    }));
+    return { permissions, certificateException, devices };
+  });
+
+  // The site info's Forget beside a device the user chose for a site: the
+  // page keeps a device it has open until it reloads, as in Chrome.
+  ipcMain.handle('site-permissions:forget-device', (event, rawOrigin, key, isPrivate) => {
+    assertShellSender(event);
+    const { origin, s } = resolve(rawOrigin, isPrivate);
+    if (typeof key !== 'string') throw new Error('Invalid device');
+    const grants = deviceGrants.get(s)?.get(origin);
+    if (!grants?.delete(key)) return false;
+    if (grants.size === 0) deviceGrants.get(s)?.delete(origin);
+    sendToShell('site-permissions:changed');
+    return true;
   });
 
   ipcMain.handle('site-permissions:set', (event, rawOrigin, capability, allow, isPrivate) => {

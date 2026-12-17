@@ -830,18 +830,45 @@ export const browserArea: Area = {
       const ask = await getAskWhereToSave();
       return { data: { ask }, text: ask ? 'Each download asks where to save it' : 'Downloads go straight to ~/Downloads' };
     }),
-    command('browser', 'site-permissions', 'What a site may do, as its site info shows: camera, microphone, location, notifications, background refresh, the clipboard', [
+    command('browser', 'site-permissions', 'What a site may do, as its site info shows: camera, microphone, location, notifications, background refresh, the clipboard, and the devices (WebHID, WebUSB, serial) chosen for it', [
       { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },
     ], async (args) => {
       const origin = siteOrigin(args.string('site'));
       const browser = need(getBrowserBridge(), 'The Web Browser');
-      const { permissions } = await call(browser.getSiteInfo(origin, false));
+      const { permissions, devices } = await call(browser.getSiteInfo(origin, false));
       const rows = SITE_CAPABILITY_NAMES.map((capability) => ({
         capability,
         name: SITE_CAPABILITIES[capability].name,
         answer: permissions[capability] === undefined ? 'ask' : permissions[capability] ? 'allow' : 'block',
       }));
-      return { data: rows, text: rows.map((r) => `${r.capability}\t${r.answer}`).join('\n') };
+      // Each device it was given is a row of its own, allowed.
+      const deviceRows = devices.map(({ type, name, detail }) => ({ capability: 'device', name, answer: 'allow', type, detail }));
+      return {
+        data: [...rows, ...deviceRows],
+        text: [
+          ...rows.map((r) => `${r.capability}\t${r.answer}`),
+          ...deviceRows.map((d) => `device\t${d.name}${d.detail ? ` (${d.detail})` : ''}`),
+        ].join('\n'),
+      };
+    }),
+    command('browser', 'forget-device', 'Take back a device (WebHID, WebUSB, serial) chosen for a site in its device chooser, as its site info’s Forget does; the page keeps one it has open until it reloads', [
+      { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },
+      { name: 'device', type: 'string', positional: true, optional: true, help: 'Part of the device’s name or USB ids, as din browser site-permissions lists it; without it, every device' },
+    ], async (args) => {
+      const origin = siteOrigin(args.string('site'));
+      const query = args.optString('device')?.toLowerCase();
+      const browser = need(getBrowserBridge(), 'The Web Browser');
+      const { devices } = await call(browser.getSiteInfo(origin, false));
+      const matches = query ? devices.filter((d) => `${d.name} ${d.detail}`.toLowerCase().includes(query)) : devices;
+      const site = origin.slice(origin.indexOf('//') + 2);
+      if (matches.length === 0) {
+        throw new CommandError(query ? `${site} has no device matching “${args.optString('device')}”` : `${site} has no devices`);
+      }
+      for (const device of matches) await call(browser.forgetSiteDevice(origin, device.key, false));
+      return {
+        data: matches.map(({ type, name, detail }) => ({ type, name, detail })),
+        text: `Forgot ${matches.map((d) => d.name).join(', ')} for ${site}`,
+      };
     }),
     command('browser', 'site-permission', 'Allow or block something for a site, or have it ask again, as its site info does (asks on screen first to allow)', [
       { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },

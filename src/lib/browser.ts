@@ -278,6 +278,11 @@ export interface BrowserBridge {
     isPrivate: boolean,
   ): Promise<void>;
   /**
+   * Take back a device the user chose for a site in a device chooser (its
+   * `key` in getSiteInfo's devices). Resolves false if the site didn't have it.
+   */
+  forgetSiteDevice(origin: string, key: string, isPrivate: boolean): Promise<boolean>;
+  /**
    * Delete a site's cookies (its subdomains' too) and storage: localStorage,
    * IndexedDB, service workers, cache storage. Its permissions stay.
    */
@@ -300,6 +305,21 @@ export interface SiteInfo {
   permissions: Partial<Record<SiteCapability, boolean>>;
   /** Whether the user chose to trust an invalid certificate for its host. */
   certificateException: boolean;
+  /** Devices the user chose for it in a device chooser, until Din quits. */
+  devices: SiteDevice[];
+}
+
+/** What kind of device a page asked for: WebHID, WebUSB or Web Serial. */
+export type SiteDeviceType = 'hid' | 'usb' | 'serial';
+
+/** A device the user gave a site in a device chooser. */
+export interface SiteDevice {
+  /** What it's forgotten by. */
+  key: string;
+  type: SiteDeviceType;
+  name: string;
+  /** Its vendor and product ids (`2dc8:3019`, `USB 2dc8:3019`) or port, or empty. */
+  detail: string;
 }
 
 declare global {

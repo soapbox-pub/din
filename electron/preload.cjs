@@ -4031,6 +4031,16 @@ expose('browser', {
     ipcRenderer.invoke('site-permissions:set', origin, capability, allow, isPrivate),
 
   /**
+   * Take back a device the user chose for a site (by its key in getSiteInfo's
+   * devices). Resolves false if the site didn't have it.
+   * @param {string} origin
+   * @param {string} key
+   * @param {boolean} isPrivate
+   */
+  forgetSiteDevice: (origin, key, isPrivate) =>
+    ipcRenderer.invoke('site-permissions:forget-device', origin, key, isPrivate),
+
+  /**
    * Delete one site's cookies and storage, in the private window's session
    * if `isPrivate`. Its permissions stay.
    * @param {string} origin
@@ -4996,7 +5006,8 @@ expose('filePickerHost', {
  * @typedef {(
  *   { requestId: number, kind: 'permission', origin: string, capabilities: string[], remembered: boolean } |
  *   { requestId: number, kind: 'extension-install', name: string, permissions: string[], hostPermissions: string[], more?: boolean } |
- *   { requestId: number, kind: 'extension-remove', name: string }
+ *   { requestId: number, kind: 'extension-remove', name: string } |
+ *   { requestId: number, kind: 'device', origin: string, deviceType: 'hid' | 'usb' | 'serial', devices: { id: string, name: string, detail: string }[] }
  * )} ShellPromptRequest
  */
 
@@ -5036,9 +5047,25 @@ expose('promptHost', {
   },
 
   /**
+   * Subscribe to a device chooser's devices changing as they're plugged in
+   * and out. Returns an unsubscribe fn.
+   * @param {(update: { requestId: number, devices: { id: string, name: string, detail: string }[] }) => void} callback
+   */
+  onUpdate: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ requestId: number, devices: { id: string, name: string, detail: string }[] }} update
+     */
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('prompt:update', listener);
+    return () => ipcRenderer.removeListener('prompt:update', listener);
+  },
+
+  /**
    * Answer a prompt. `dismissed` marks a "no" the user didn't choose (Escape,
-   * a click outside), which a site permission doesn't remember as a Block.
-   * @param {{ requestId: number, allow: boolean, dismissed?: boolean }} response
+   * a click outside), which a site permission doesn't remember as a Block;
+   * `choice` is the id of the device a chooser's answer picked.
+   * @param {{ requestId: number, allow: boolean, dismissed?: boolean, choice?: string }} response
    */
   respond: (response) => ipcRenderer.send('prompt:response', response),
 });
