@@ -1481,13 +1481,20 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   useEffect(() => {
     if (!browserBridge) return;
     return browserBridge.onDownload((info) => {
-      if (!tabsRef.current.some((t) => t.wcId === info.wcId)) return;
       // A video fetched for a share isn't a download: its progress and
       // Cancel are the share sheet's, and it never lands in Downloads.
       if (info.forShare) return;
       setDownloads((prev) => {
         const idx = prev.findIndex((d) => d.id === info.id);
-        if (idx === -1) return [info, ...prev].slice(0, 20);
+        if (idx === -1) {
+          // A new one is this window's if one of its tabs started it.
+          if (!tabsRef.current.some((t) => t.wcId === info.wcId)) return prev;
+          return [info, ...prev].slice(0, 20);
+        }
+        // One on the shelf already is followed to its end, though the tab
+        // that started it has closed (as a link's blank tab often does):
+        // dropping its news froze the chip, and its Cancel then did nothing
+        // the user could see.
         const next = prev.slice();
         next[idx] = info;
         return next;
