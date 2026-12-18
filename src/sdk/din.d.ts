@@ -35,6 +35,7 @@ import type { PhoneAppBridge } from '@/lib/phone';
 import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
 import type { FlasherBridge } from '@/lib/flasher';
+import type { TrezorBridge } from '@/lib/trezor';
 import type { TorrentsBridge } from '@/lib/torrents';
 import type { ServersBridge } from '@/lib/servers';
 import type { CaptureBridge } from '@/lib/capture';
@@ -1218,6 +1219,13 @@ export type Permission =
    */
   | 'flasher'
   /**
+   * Trezor hardware wallets (`din.system.trezor`): the ones plugged in, their
+   * keys and addresses, signing transactions and messages after the device
+   * shows them, the device's settings, and the wallets kept watch-only.
+   * Built-in apps only. Wallet.
+   */
+  | 'trezor'
+  /**
    * BitTorrent transfers, from .torrent files and magnet: links, by Din's
    * own Transmission (`din.system.torrents`): adding them to any folder,
    * and moving what they downloaded to the Trash. Torrents.
@@ -1349,6 +1357,7 @@ export interface DinSystem {
   vms?: VmsBridge;
   games?: GamesBridge;
   flasher?: FlasherBridge;
+  trezor?: TrezorBridge;
   torrents?: TorrentsBridge;
   servers?: ServersBridge;
   capture?: CaptureBridge;

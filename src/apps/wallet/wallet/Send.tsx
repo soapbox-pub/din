@@ -5,36 +5,17 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { PillButton, SegmentedControl } from '@/shared/appChrome';
-import { formatBtc, formatSats, formatUsd, parseBtc, parseRecipient, planPayment, type PaymentPlan } from '@/shared/bitcoin';
+import { formatBtc, formatSats, formatUsd, parseRecipient, planPayment, type PaymentPlan } from '@/shared/bitcoin';
 import { explorerUrl, fetchUtxos } from '@/shared/esplora';
+import { parseAmount, showAmount, SPEEDS, type Speed, type Unit } from './amounts';
 import { useFeeRates, usePrice, useRefresh } from './data';
 import { sendBitcoin, type SendStage } from './send';
-
-type Unit = 'btc' | 'sats';
-type Speed = 'fast' | 'normal' | 'slow';
-
-const SPEEDS: { value: Speed; label: string; wait: string }[] = [
-  { value: 'fast', label: 'Fast', wait: 'about 10 minutes' },
-  { value: 'normal', label: 'Normal', wait: 'about 30 minutes' },
-  { value: 'slow', label: 'Slow', wait: 'about an hour' },
-];
 
 const STAGE_LABEL: Record<SendStage, string> = {
   preparing: 'Preparing…',
   signing: 'Waiting for you to approve…',
   sending: 'Sending…',
 };
-
-/** What someone typed as an amount, in sats, or null. */
-function parseAmount(text: string, unit: Unit): number | null {
-  if (unit === 'btc') return parseBtc(text);
-  const t = text.replace(/[\s,_]/g, '');
-  return /^\d+$/.test(t) ? Number(t) : null;
-}
-
-function showAmount(sats: number, unit: Unit): string {
-  return unit === 'btc' ? formatBtc(sats) : String(sats);
-}
 
 /** Why a send failed, in words for the user. */
 function failure(error: unknown): string {

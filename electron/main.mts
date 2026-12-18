@@ -167,6 +167,7 @@ import { registerBluetoothHandlers } from './bluetooth.mts';
 import { registerFeaturesHandlers } from './features.mts';
 import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
+import { registerTrezorHandlers } from './trezor.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
 import { claimFileChooser, isAssistantDownload, isAssistantInput, isOutOfSight, isTabReported, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
@@ -8028,6 +8029,7 @@ app.whenReady().then(async () => {
   // Nothing new is mounted while a disk is being written: the Installer's, or USB Flasher's.
   registerVolumesHandlers({ assertShellSender, sendToShell, isInstalling: () => isInstalling() || isWritingDrive() });
   registerUsbFlasherHandlers({ assertShellSender, sendToShell });
+  registerTrezorHandlers({ assertShellSender, sendToShell });
   registerTorrentsHandlers({ assertShellSender, sendToShell });
   registerServersHandlers({ assertShellSender, sendToShell });
   // `din nsite publish` (src/lib/commands/nsite.ts): the folder's files are

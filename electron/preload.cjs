@@ -60,6 +60,8 @@
 //     Settings > Drive
 //   - window.dinos.flasher: writing disk images (and DinOS) to USB drives, for
 //     `din flasher`; USB Flasher has it through its bridge port
+//   - window.dinos.trezor: Trezor hardware wallets and the wallets kept
+//     watch-only, for `din wallet`; Wallet has it through its bridge port
 //   - window.dinos.torrents: BitTorrent transfers, for `din torrents`; Torrents
 //     has it through its bridge port
 //   - window.dinos.servers: Umbrel apps run as servers by rootless
@@ -2610,6 +2612,20 @@ expose('flasher', {
   ...flasher,
   /** @param {(change: unknown) => void} callback */
   onChanged: (callback) => listen('flasher:changed', callback),
+});
+
+// Trezor hardware wallets (window.dinos.trezor), backed by
+// electron/trezor.mts, for the `din wallet` commands; Wallet has it through
+// its bridge port. Types in src/lib/trezor.ts (TREZOR_METHODS).
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const trezor = {};
+for (const method of ['state', 'refresh', 'openHidden', 'publicKeys', 'address', 'signTx', 'signMessage', 'verifyMessage', 'applySettings', 'changePin', 'setup', 'backup', 'recover', 'wipe', 'lock', 'answer', 'cancel', 'saveWallet', 'removeWallet', 'setLabel', 'setServer']) {
+  trezor[method] = (...args) => ipcRenderer.invoke(`trezor:${method}`, ...args);
+}
+expose('trezor', {
+  ...trezor,
+  /** @param {(state: unknown) => void} callback */
+  onChanged: (callback) => listen('trezor:changed', callback),
 });
 
 // Torrents (window.dinos.torrents), backed by electron/torrents.mts, for the

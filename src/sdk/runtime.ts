@@ -59,6 +59,7 @@ import type { PhoneAppBridge } from '@/lib/phone';
 import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
 import type { FlasherBridge } from '@/lib/flasher';
+import { TREZOR_METHODS, type TrezorBridge } from '@/lib/trezor';
 import type { TorrentsBridge } from '@/lib/torrents';
 import type { ServersBridge } from '@/lib/servers';
 import type { CaptureBridge } from '@/lib/capture';
@@ -1527,6 +1528,15 @@ export function installDin(transport: Transport): void {
         }
         f.onChanged = (cb: (change: unknown) => void) => sys.on('flasher', 'flasher:changed', (change) => cb(change));
         system.flasher = f as unknown as FlasherBridge;
+      }
+      if (permissions.has('trezor')) {
+        await sys.ready('trezor');
+        const t: Record<string, unknown> = {};
+        for (const m of TREZOR_METHODS) {
+          t[m] = (...args: unknown[]) => sys.call('trezor', `trezor:${m}`, args);
+        }
+        t.onChanged = (cb: (state: unknown) => void) => sys.on('trezor', 'trezor:changed', (state) => cb(state));
+        system.trezor = t as unknown as TrezorBridge;
       }
       if (permissions.has('torrents')) {
         await sys.ready('torrents');

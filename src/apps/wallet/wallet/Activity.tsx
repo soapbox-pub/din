@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowUpRight, Clock, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Clock, Copy, ExternalLink, RefreshCw, Tag } from 'lucide-react';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn, middleEllipsis } from '@/lib/utils';
@@ -33,9 +33,18 @@ function copy(text: string, what: string) {
 }
 
 /** What a row's right-click menu does with a transaction. */
-function ActivityMenuItems({ item }: { item: ActivityItem }) {
+function ActivityMenuItems({ item, onLabel }: { item: ActivityItem; onLabel?: () => void }) {
   return (
     <>
+      {onLabel && (
+        <>
+          <ContextMenuItem onSelect={onLabel}>
+            <Tag className="size-4.5" strokeWidth={1.75} aria-hidden />
+            Label…
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      )}
       <ContextMenuItem onSelect={() => window.open(explorerUrl('tx', item.txid))}>
         <ExternalLink className="size-4.5" strokeWidth={1.75} aria-hidden />
         View on mempool.space
@@ -55,10 +64,11 @@ function ActivityMenuItems({ item }: { item: ActivityItem }) {
   );
 }
 
-function ActivityRow({ item, price }: { item: ActivityItem; price: number | null | undefined }) {
+/** A transaction in a list: what it did, when, with whom, and its own label if it has one. */
+export function ActivityRow({ item, price, label: own, onLabel }: { item: ActivityItem; price: number | null | undefined; label?: string; onLabel?: () => void }) {
   const received = item.net >= 0;
   const Icon = !item.confirmed ? Clock : received ? ArrowDownLeft : ArrowUpRight;
-  const label = received ? 'Received' : 'Sent';
+  const label = own || (received ? 'Received' : 'Sent');
   return (
     <li>
       <ContextMenu>
@@ -73,7 +83,7 @@ function ActivityRow({ item, price }: { item: ActivityItem; price: number | null
               <Icon className="size-4.5" strokeWidth={1.75} aria-hidden />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium text-foreground">{label}</span>
+              <span className="block truncate text-sm font-medium text-foreground">{label}</span>
               <span className="block truncate text-xs text-muted-foreground">
                 {when(item)}
                 {item.counterparty && <> · {received ? 'from' : 'to'} <span className="font-mono">{middleEllipsis(item.counterparty, 18)}</span></>}
@@ -91,14 +101,14 @@ function ActivityRow({ item, price }: { item: ActivityItem; price: number | null
           </button>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-60">
-          <ActivityMenuItems item={item} />
+          <ActivityMenuItems item={item} onLabel={onLabel} />
         </ContextMenuContent>
       </ContextMenu>
     </li>
   );
 }
 
-function RowsSkeleton() {
+export function RowsSkeleton() {
   return (
     <ul className="space-y-1 px-3" aria-hidden>
       {[0, 1, 2, 3].map((i) => (

@@ -1570,6 +1570,8 @@ in
     gameDeviceRules
     steamDeviceRules
     libmtpUdevRules
+    # Trezor hardware wallets, for Wallet (electron/trezor.mts reaches them by WebUSB).
+    pkgs.trezor-udev-rules
     (pkgs.writeTextDir "lib/udev/rules.d/70-usb-optical-drives.rules" ''
       SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:080250:*", TAG+="uaccess"
     '')

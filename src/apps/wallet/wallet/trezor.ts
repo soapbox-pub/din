@@ -1,0 +1,96 @@
+/**
+ * Wallet's view of din.system.trezor and of Blockbook: the Trezors plugged
+ * in and the wallets kept (replaced whenever main says they changed), and
+ * each Trezor account's balance, history, coins and fee rates.
+ */
+import { useEffect, useMemo } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { TrezorAccount, TrezorBridge, TrezorState, TrezorWallet } from '@/lib/trezor';
+import { useDin, useDocumentVisible } from '@/sdk/react';
+import { getAccount, getFeeRates, getUtxos, type AccountTx } from '@/shared/blockbook';
+import { accountDescriptor } from '@/shared/trezorWallet';
+
+const KEY = ['trezor'] as const;
+
+export function useTrezorBridge(): TrezorBridge | undefined {
+  return useDin().system.trezor;
+}
+
+/**
+ * What's plugged in and the wallets kept. Asked again now and then while
+ * the window shows, which also keeps main watching for Trezors.
+ */
+export function useTrezorState() {
+  const bridge = useTrezorBridge();
+  const queryClient = useQueryClient();
+  const visible = useDocumentVisible();
+  useEffect(() => bridge?.onChanged((state) => queryClient.setQueryData([...KEY, 'state'], state)), [bridge, queryClient]);
+  return useQuery({
+    queryKey: [...KEY, 'state'],
+    queryFn: () => bridge!.state(),
+    enabled: !!bridge,
+    refetchInterval: visible ? 30_000 : false,
+  });
+}
+
+/** A wallet and account from the state, by the wallet's key and the account's path. */
+export function findAccount(state: TrezorState | undefined, key: string, path: string): { wallet: TrezorWallet; account: TrezorAccount } | null {
+  const wallet = state?.wallets.find((w) => w.key === key);
+  const account = wallet?.accounts.find((a) => a.path === path);
+  return wallet && account ? { wallet, account } : null;
+}
+
+const REFRESH_MS = 30_000;
+const PAGE = 25;
+
+/** An account's balance, addresses and history, a page at a time. */
+export function useTrezorAccount(server: string | null, wallet: TrezorWallet, account: TrezorAccount) {
+  const visible = useDocumentVisible();
+  const descriptor = accountDescriptor(account, wallet.fingerprint);
+  const query = useInfiniteQuery({
+    queryKey: [...KEY, 'account', server, descriptor],
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) => getAccount(server, descriptor, { page: pageParam, pageSize: PAGE, signal }),
+    getNextPageParam: (last) => (last.page < last.totalPages ? last.page + 1 : undefined),
+    refetchInterval: visible ? REFRESH_MS : false,
+    refetchOnWindowFocus: true,
+    staleTime: 10_000,
+  });
+  const first = query.data?.pages[0];
+  const transactions = useMemo(() => {
+    const seen = new Set<string>();
+    return (query.data?.pages ?? []).flatMap((p) => p.transactions).filter((t: AccountTx) => !seen.has(t.txid) && seen.add(t.txid));
+  }, [query.data]);
+  return { ...query, info: first, transactions };
+}
+
+/** An account's unspent coins. */
+export function useTrezorUtxos(server: string | null, wallet: TrezorWallet, account: TrezorAccount) {
+  const descriptor = accountDescriptor(account, wallet.fingerprint);
+  return useQuery({
+    queryKey: [...KEY, 'utxos', server, descriptor],
+    queryFn: ({ signal }) => getUtxos(server, descriptor, signal),
+    refetchInterval: REFRESH_MS,
+    staleTime: 10_000,
+  });
+}
+
+export function useBlockbookFees(server: string | null) {
+  return useQuery({
+    queryKey: [...KEY, 'fees', server],
+    queryFn: ({ signal }) => getFeeRates(server, signal),
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  });
+}
+
+/** Look at a Trezor account again now: after sending, or Refresh. */
+export function useRefreshTrezor(): () => Promise<void> {
+  const client = useQueryClient();
+  return () =>
+    Promise.all([
+      client.invalidateQueries({ queryKey: [...KEY, 'account'] }),
+      client.invalidateQueries({ queryKey: [...KEY, 'utxos'] }),
+      client.invalidateQueries({ queryKey: [...KEY, 'state'] }),
+    ]).then(() => {});
+}
