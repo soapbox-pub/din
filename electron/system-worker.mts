@@ -20,7 +20,17 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 type Request =
-  | { type: 'run'; id: number; file: string; args: string[]; timeout: number; maxBuffer: number }
+  | {
+      type: 'run';
+      id: number;
+      file: string;
+      args: string[];
+      timeout: number;
+      maxBuffer: number;
+      /** Where it runs, and its whole environment (else this process's). */
+      cwd?: string;
+      env?: Record<string, string>;
+    }
   | { type: 'kill'; id: number }
   | { type: 'watch'; name: string; file: string; args: string[] };
 
@@ -39,7 +49,7 @@ function run(request: Extract<Request, { type: 'run' }>): void {
   const child = execFile(
     request.file,
     request.args,
-    { timeout: request.timeout, maxBuffer: request.maxBuffer },
+    { timeout: request.timeout, maxBuffer: request.maxBuffer, cwd: request.cwd, env: request.env },
     (error, stdout, stderr) => {
       running.delete(request.id);
       post({
@@ -48,7 +58,12 @@ function run(request: Extract<Request, { type: 'run' }>): void {
         stdout: String(stdout ?? ''),
         stderr: String(stderr ?? ''),
         error: error
-          ? { code: (error as NodeJS.ErrnoException).code ?? null, message: error.message }
+          ? {
+              code: (error as NodeJS.ErrnoException).code ?? null,
+              message: error.message,
+              // Stopped (its timeout, or a kill), rather than failing.
+              killed: (error as { killed?: boolean }).killed === true,
+            }
           : null,
       });
     },
