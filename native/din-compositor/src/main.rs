@@ -33,6 +33,7 @@ mod theme_cursor;
 mod tray;
 mod wire;
 mod xdnd;
+mod xfocus;
 mod xwayland;
 
 use std::{
@@ -184,6 +185,7 @@ fn main() {
         .run(Some(Duration::from_millis(16)), &mut state, |state| {
             state.poll_tray();
             state.poll_xdnd();
+            state.poll_xfocus();
             state.flush();
             let _ = state.dh.flush_clients();
         })

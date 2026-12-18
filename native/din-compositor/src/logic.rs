@@ -732,6 +732,16 @@ impl State {
         }
     }
 
+    /// The pointer came over an X window: it goes on top in X's stacking,
+    /// by which Xwayland routes input, so a first click into a window behind
+    /// another X app's lands in it and not the one X still has in front.
+    fn raise_x11(&mut self, id: u32) {
+        let Some(x11) = self.toplevels.iter().find(|t| t.id == id).and_then(|t| t.x11()).cloned() else { return };
+        if let Some(xwm) = self.xwm.as_mut() {
+            let _ = xwm.raise_window(&x11);
+        }
+    }
+
     fn set_focus(&mut self, id: u32) {
         let previous = self.focused;
         self.focused = if self.toplevels.iter().any(|t| t.id == id) { id } else { 0 };
@@ -901,7 +911,12 @@ impl State {
                 // goes to X (Xwayland translates it to root coordinates past
                 // the menu's edge), where the menu's pointer grab closes it.
                 .or_else(|| {
-                    let menu = self.popups.iter().rev().find(|p| p.grab && matches!(p.shell, PopupShell::X11(_)))?;
+                    // Not one of the 2x1 menus CEF apps keep unseen (as the
+                    // shell's NativeDisplayHost doesn't count them either).
+                    let menu = self.popups.iter().rev().find(|p| {
+                        let size = p.geometry().size;
+                        p.grab && matches!(p.shell, PopupShell::X11(_)) && size.w > 2 && size.h > 2
+                    })?;
                     Some((menu.wl_surface()?, menu.pos.to_f64()))
                 });
             return (global, focus);
@@ -1274,6 +1289,7 @@ impl State {
                 num("height").round() as i32,
             ),
             "focus" => self.set_focus(id),
+            "raise" => self.raise_x11(id),
             "state" => self.set_maximized(id, message["maximized"] == true),
             "minimized" => self.set_minimized(id, message["minimized"] == true),
             "fullscreen" => self.set_fullscreen(id, message["fullscreen"] == true),

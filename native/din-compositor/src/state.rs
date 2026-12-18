@@ -370,6 +370,9 @@ pub struct State {
     pub x11_clipboard: Option<Arc<Contents>>,
     /// The X tray, hosted for Xwayland's apps (tray.rs).
     pub tray: Option<crate::tray::Tray>,
+    /// X's active window and input focus, kept on Din's focused window
+    /// (xfocus.rs).
+    pub xfocus: Option<crate::xfocus::XFocus>,
     /// Xwayland's display number, once it's up.
     pub xdisplay: Option<u32>,
     /// Drags into X apps, which take them by XDND, not Wayland's data
@@ -496,6 +499,7 @@ impl State {
             xwm: None,
             x11_clipboard: None,
             tray: None,
+            xfocus: None,
             xdisplay: None,
             xdnd: None,
             drag: None,

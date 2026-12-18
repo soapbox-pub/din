@@ -37,6 +37,14 @@ const INTERACTIVE_POPUPS = new Set(['MENU', 'DROPDOWN_MENU', 'POPUP_MENU', 'COMB
 const GRABBING_POPUPS = new Set(['MENU', 'DROPDOWN_MENU', 'POPUP_MENU', 'COMBO']);
 
 /**
+ * Whether a popup is one the user can see. CEF apps (Steam) keep their
+ * menus as 2x1 windows until they're shown, some mapped all along: one of
+ * those counted as an open menu raised the shield, and every click on the
+ * desktop went to a menu nobody could see.
+ */
+const isShown = (p: NativeSurface) => p.width > 2 && p.height > 2;
+
+/**
  * Bridges Din's embedded display into the desktop: every toplevel an app
  * maps opens a Din window (grouped under its installed app's Dock tile),
  * closes when the app unmaps it, and comes forward when the app asks for
@@ -117,7 +125,7 @@ export function NativeDisplayHost() {
     });
   }, [open, close, focus, getApp]);
 
-  const grabbing = popups.some((p) => GRABBING_POPUPS.has(p.kind));
+  const grabbing = popups.some((p) => GRABBING_POPUPS.has(p.kind) && isShown(p));
 
   return (
     <>
@@ -198,7 +206,7 @@ function NativePopupLayer({ popups, grabbing }: { popups: NativeSurface[]; grabb
 /** One override-redirect window, at its screen position. */
 function NativePopup({ surface }: { surface: NativeSurface }) {
   const ref = useRef<HTMLDivElement>(null);
-  const interactive = INTERACTIVE_POPUPS.has(surface.kind);
+  const interactive = INTERACTIVE_POPUPS.has(surface.kind) && isShown(surface);
 
   useLayoutEffect(() => {
     const host = ref.current;
