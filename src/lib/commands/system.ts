@@ -10,6 +10,7 @@ import { getHostnameBridge, MAX_COMPUTER_NAME } from '@/lib/hostname';
 import { planDinRestart } from '@/lib/updateNotice';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { bare, call, command, need, pick } from './util';
+import { accountSummary, signedInAccounts } from './accounts';
 import { getKindLabel } from '@/lib/kindLabels';
 import { ANY_METHOD, getProgramSignerBridge, programRules, type ProgramGrants } from '@/lib/programSigner';
 
@@ -252,6 +253,14 @@ export const nostrArea: Area = {
       const pubkey = requireUser(ctx);
       const npub = nip19.npubEncode(pubkey);
       return { data: { pubkey, npub }, text: npub };
+    }),
+    command('nostr', 'accounts', 'Every account signed in to Din, which commands with --as can act as (the signed-in one first)', [], (_args, ctx) => {
+      const rows = signedInAccounts(ctx).map((a) => accountSummary(ctx, a.pubkey));
+      if (!rows.length) throw new CommandError('No one is signed in');
+      return {
+        data: rows,
+        text: rows.map((r) => [r.current ? '*' : ' ', r.npub, r.name ?? '', r.nip05 ? `(${r.nip05})` : ''].join(' ').trimEnd()).join('\n'),
+      };
     }),
     // Settings → Connected apps → Programs on this computer. Allowing one is
     // only done in its prompt, on screen.

@@ -40,7 +40,7 @@ export function CommandHost() {
   const desktopIcons = useDesktopIcons();
   const areas = useWorkAreas();
   const openUrl = useOpenUrl();
-  const { user } = useCurrentUser();
+  const { user, users } = useCurrentUser();
   const { mutateAsync: publish } = useNostrPublish();
   const { mutateAsync: upload } = useUploadFile();
   const relays = useManifestRelays();
@@ -50,9 +50,9 @@ export function CommandHost() {
   const { nostr } = useNostr();
   const [, setPinned] = usePinnedApps();
 
-  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned });
+  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, users, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned });
   useLayoutEffect(() => {
-    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned };
+    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, users, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned };
   });
 
   useEffect(() => {
@@ -83,6 +83,7 @@ export function CommandHost() {
         get monitors() { return live.current.areas.map((area) => area.id); },
         get pubkey() { return live.current.user?.pubkey; },
         get signer() { return live.current.user?.signer; },
+        get accounts() { return live.current.users.map((u) => ({ pubkey: u.pubkey, signer: u.signer })); },
         get extensionKeys() { return live.current.extensionKeys; },
         get nostrLinks() { return live.current.nostrLinks; },
         get schemeLinks() { return live.current.schemeLinks; },

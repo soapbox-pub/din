@@ -143,6 +143,8 @@ export interface CommandContext {
   readonly schemeLinks?: SchemeLinksControl;
   /** The signed-in account's signer, for what signs without publishing (a NIP-98 request). */
   readonly signer?: NostrSigner;
+  /** Every account signed in to Din with its signer, the signed-in one first, for commands that act as another (--as). */
+  readonly accounts?: readonly { pubkey: string; signer: NostrSigner }[];
   /** Sign and publish an event as the signed-in account. */
   publish(template: { kind: number; content: string; tags: string[][] }): Promise<unknown>;
   /** Upload a file to the account's Blossom servers; resolves with its NIP-94 tags. */
