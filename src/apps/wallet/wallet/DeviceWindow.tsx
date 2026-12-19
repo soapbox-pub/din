@@ -17,6 +17,7 @@ import type { TrezorDevice, TrezorSettings } from '@/lib/trezor';
 import { useWindowTitle } from '@/sdk/react';
 import { PanelButton, PanelError, PanelGroup, PanelHero, PanelNote, PanelRow, PanelWindow, PanelField } from '@/shared/panelWindow';
 import { toast } from '@/shared/toast';
+import { TrezorIcon } from '@/shared/TrezorIcon';
 import { trezorFailure } from '@/shared/trezorWallet';
 import { useTrezorBridge, useTrezorState } from './trezor';
 import { TrezorConfirmBar, TrezorPrompts } from './TrezorPrompts';
@@ -56,13 +57,7 @@ function Settings({ device }: { device: TrezorDevice }) {
   return (
     <>
       <PanelHero
-        icon={
-          device.connection === 'bluetooth' ? (
-            <Bluetooth className="text-ink-accent" strokeWidth={1.5} aria-hidden />
-          ) : (
-            <Usb className="text-ink-accent" strokeWidth={1.5} aria-hidden />
-          )
-        }
+        icon={<TrezorIcon className="text-ink-accent" strokeWidth={1.5} />}
         title={title}
         subtitle={[device.label ? device.name : null, device.firmware ? `Firmware ${device.firmware}` : null].filter(Boolean).join(' · ')}
       />

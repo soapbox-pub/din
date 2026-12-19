@@ -52,6 +52,7 @@ import {
   type BluetoothRequest,
 } from '@/lib/bluetooth';
 import { cn } from '@/lib/utils';
+import { TrezorIcon } from '@/shared/TrezorIcon';
 import { trayFooter, trayFooterButton, trayHeader, trayRowClass, trayTitle, trayTokenClass } from './trayPanel';
 
 const ICONS: Record<string, LucideIcon> = {
@@ -122,16 +123,6 @@ function AndroidPhoneIcon({ className }: { className?: string }) {
         fillRule="evenodd"
         d="M7.75 15.5a4.25 4.25 0 0 1 8.5 0zM9.75 13.4a.65.65 0 1 0 1.3 0a.65.65 0 1 0-1.3 0zM12.95 13.4a.65.65 0 1 0 1.3 0a.65.65 0 1 0-1.3 0z"
       />
-    </Glyph>
-  );
-}
-
-/** Trezor's padlock, which is what a Trezor looks like. */
-function TrezorIcon({ className }: { className?: string }) {
-  return (
-    <Glyph className={className}>
-      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-      <path d="M5.5 10h13v8.5L12 21.5l-6.5-3z" />
     </Glyph>
   );
 }

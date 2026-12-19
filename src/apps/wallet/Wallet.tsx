@@ -4,11 +4,11 @@ import {
   ArrowUpRight,
   Bitcoin,
   Check,
+  ChevronLeft,
   ChevronsUpDown,
   Copy,
   EyeOff,
   KeyRound,
-  Lock,
   PanelLeft,
   Pencil,
   Plus,
@@ -17,7 +17,6 @@ import {
   Settings2,
   Signature,
   Trash2,
-  Usb,
   Wallet as WalletIcon,
 } from 'lucide-react';
 import {
@@ -45,6 +44,7 @@ import { EmptyState, SidebarHeading, SidebarRow, SidebarTitleIcon, ToolButton } 
 import { flushPane, focusRing, sidebarWidthClass, toolIcon } from '@/shared/appChromeStyles';
 import { restoredState, saveState, useOnLaunch, windowLaunch, type Launch } from '@/shared/launch';
 import { toast } from '@/shared/toast';
+import { TrezorIcon } from '@/shared/TrezorIcon';
 import { ACCOUNT_KINDS, accountName, addAccount, deviceFor, openWallet, trezorFailure } from '@/shared/trezorWallet';
 import { ActivityView } from './wallet/Activity';
 import { useAddress, useBalance, usePrice, usePubkey, useRefresh } from './wallet/data';
@@ -265,10 +265,10 @@ function useTrezorActions(state: TrezorState | undefined, onSelect: (selection: 
   return { walletActions, accountActions };
 }
 
-/** A device's picture: Wallet's own for the Nostr account, a Trezor's (a lock on a hidden wallet's) for the rest. */
+/** A device's picture: Wallet's own for the Nostr account, a Trezor's (an eye shut on a hidden wallet's) for the rest. */
 function DeviceIcon({ wallet, className }: { wallet: TrezorWallet | null; className?: string }) {
   if (!wallet) return <SidebarTitleIcon src={ICON} />;
-  const Icon = wallet.hidden ? Lock : Usb;
+  const Icon = wallet.hidden ? EyeOff : TrezorIcon;
   return (
     <span className={cn('grid size-6 shrink-0 place-items-center rounded-full bg-foreground/[0.08] text-ink-accent', className)} aria-hidden>
       <Icon className="size-3.5" strokeWidth={2} />
@@ -369,7 +369,7 @@ function DevicePicker({
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={onDevices}>
-                <Usb className="size-4.5" strokeWidth={1.75} aria-hidden />
+                <TrezorIcon className="size-4.5" strokeWidth={1.75} />
                 {wallets.length ? 'Trezors…' : 'Connect a Trezor…'}
               </DropdownMenuItem>
             </>
@@ -491,11 +491,6 @@ function Sidebar({
                 className="disabled:opacity-50"
                 onClick={() => actions.walletActions(wallet).flat().find((a) => a.id === 'add')?.onSelect()}
               />
-            )}
-            {!connected && (
-              <p className="mt-3 px-3 text-xs text-muted-foreground">
-                Its Trezor isn’t connected. Din keeps the accounts’ public keys, so you can still see their balances and activity; connect it to send.
-              </p>
             )}
           </>
         ) : (
@@ -636,6 +631,13 @@ function MainWindow() {
     if (wallet?.accounts[0]) go({ kind: 'trezor', wallet: wallet.key, account: wallet.accounts[0].path, view: 'activity' });
   };
   const actions = useTrezorActions(state, go, setPending);
+  // Send and Receive are pages of an account: back goes to its activity.
+  const back =
+    selection.kind === 'trezor' && selection.view !== 'activity'
+      ? () => go({ ...selection, view: 'activity' })
+      : selection.kind === 'nostr' && selection.section !== 'activity'
+        ? () => go({ kind: 'nostr', section: 'activity' })
+        : null;
 
   let body;
   if (selection.kind === 'devices') {
@@ -718,6 +720,11 @@ function MainWindow() {
           <ToolButton label="Show the sidebar" className="@3xl/wallet:hidden" onClick={() => setSidebarOpen(true)}>
             <PanelLeft {...toolIcon} />
           </ToolButton>
+          {back && (
+            <ToolButton label="Back to the account" title="Back" onClick={back}>
+              <ChevronLeft {...toolIcon} aria-hidden />
+            </ToolButton>
+          )}
           <div className="min-w-2 flex-1" />
           <WindowControls />
         </WindowDragRegion>

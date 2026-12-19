@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { AlertTriangle, Bluetooth, KeyRound, Link2, Loader2, RotateCcw, Settings2, ShieldCheck, Sparkles, Usb, WalletCards } from 'lucide-react';
+import { AlertTriangle, Bluetooth, KeyRound, Link2, Loader2, RotateCcw, Settings2, ShieldCheck, Sparkles, WalletCards } from 'lucide-react';
 import type { TrezorBackupType, TrezorDevice, TrezorState, TrezorWallet } from '@/lib/trezor';
 import { cn } from '@/lib/utils';
 import { EmptyState, PillButton, SegmentedControl, StatusPill } from '@/shared/appChrome';
 import { appLink } from '@/shared/launch';
 import { toast } from '@/shared/toast';
+import { TrezorIcon } from '@/shared/TrezorIcon';
 import { openWallet, trezorFailure } from '@/shared/trezorWallet';
 import { useTrezorBridge } from './trezor';
 import { TrezorConfirmBar } from './TrezorPrompts';
@@ -217,11 +218,7 @@ function DeviceCard({ device, state, onOpened }: { device: TrezorDevice; state: 
     <section aria-label={name} className="rounded-2xl bg-muted/40 p-5">
       <header className="mb-4 flex items-start gap-3">
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-ink-accent">
-          {device.connection === 'bluetooth' ? (
-            <Bluetooth className="size-4.5" strokeWidth={1.75} aria-hidden />
-          ) : (
-            <Usb className="size-4.5" strokeWidth={1.75} aria-hidden />
-          )}
+          <TrezorIcon className="size-4.5" strokeWidth={1.75} />
         </span>
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-base font-semibold text-foreground">{name}</h3>
@@ -260,7 +257,7 @@ export function TrezorDevicesView({ state, onOpened }: { state: TrezorState | un
           </header>
           {!state ? null : devices.length === 0 ? (
             <EmptyState
-              icon={Usb}
+              icon={TrezorIcon}
               title="Plug in your Trezor"
               className={cn('py-16')}
               action={
