@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -364,7 +365,23 @@ function isMissing(field: FormField, answers: Record<string, FormValue | undefin
  * asked one at a time, with Back and Next, so a long form never outgrows the
  * window it's shown in.
  */
-export function FormCard({ form, className }: { form: FormInfo; className?: string }) {
+export function FormCard({
+  form,
+  className,
+  onExpand,
+}: {
+  form: FormInfo;
+  className?: string;
+  /**
+   * Given where the card folds as the user reads back up the conversation
+   * (Assistant.tsx): over its foot it draws one line, about the composer's
+   * height, with what it asks and a way back to it. An ancestor
+   * `group/fold` sets how far it's folded (`--fold`, 0 open to 1 folded)
+   * and `data-fold` (`open`, `between`, `folded`), and the form fades into
+   * that line; its answers so far are kept.
+   */
+  onExpand?: () => void;
+}) {
   const reply = useReplyForm();
   const { notify } = useAssistantHost();
   const [{ answers, step }, setDraft, forgetDraft] = useFormDraft(form);
@@ -411,9 +428,38 @@ export function FormCard({ form, className }: { form: FormInfo; className?: stri
     send(answer);
   };
 
+  const asks = current ? current.description || current.title || form.title : form.title;
+  const summary = onExpand && (
+    <button
+      type="button"
+      onClick={onExpand}
+      aria-expanded={false}
+      title="Show the question"
+      style={{ opacity: 'clamp(0, calc((var(--fold, 0) - 0.7) / 0.25), 1)' }}
+      className="pointer-events-none invisible absolute inset-x-0 bottom-0 flex h-14 items-center gap-3 rounded-xl px-4 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 group-data-[fold=between]/fold:visible group-data-[fold=folded]/fold:pointer-events-auto group-data-[fold=folded]/fold:visible"
+    >
+      <MessageCircleQuestion className="size-5 shrink-0 text-ink-accent" aria-hidden />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-foreground">
+          {paged && current?.title ? current.title : form.title}
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">{asks}</span>
+      </span>
+      {paged && (
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          {index + 1} of {visible.length}
+        </span>
+      )}
+      <ChevronUp className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
+    </button>
+  );
+
   return (
-    <section aria-label={form.title} className={cn('rounded-xl bg-selected p-4', className)}>
+    <section aria-label={form.title} className={cn('relative rounded-xl bg-selected', className)}>
+      {summary}
       <form
+        className="p-4 group-data-[fold=folded]/fold:invisible"
+        style={onExpand ? { opacity: 'clamp(0, calc((0.7 - var(--fold, 0)) / 0.35), 1)' } : undefined}
         onSubmit={(event) => {
           event.preventDefault();
           if (!last) {
