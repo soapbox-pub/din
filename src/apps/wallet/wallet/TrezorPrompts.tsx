@@ -238,6 +238,49 @@ function WordDialog({ device, onAnswer, onCancel }: { device: TrezorDevice; onAn
   );
 }
 
+/** Pairing with a Trezor Safe 7: the code on its screen, typed here, proves both ends are the ones the user sees. */
+function PairingDialog({ device, onAnswer, onCancel }: { device: TrezorDevice; onAnswer: (code: string) => void; onCancel: () => void }) {
+  const [code, setCode] = useState('');
+  const digits = code.replace(/\D/g, '');
+  return (
+    <Dialog open onOpenChange={(o) => !o && onCancel()}>
+      <DialogContent className="sm:max-w-sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (digits.length === 6) onAnswer(digits);
+          }}
+          className="space-y-4"
+        >
+          <DialogHeader>
+            <DialogTitle>Pair with {device.label ?? device.name}</DialogTitle>
+            <DialogDescription>Type the six-digit code its screen shows. Din pairs with it once, and connects to it by itself from then on.</DialogDescription>
+          </DialogHeader>
+          <Input
+            autoFocus
+            aria-label="Pairing code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            spellCheck={false}
+            maxLength={7}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))}
+            className="h-12 rounded-full px-4 text-center font-mono text-2xl tracking-[0.3em]"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={digits.length !== 6}>
+              Pair
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** Answer a device, saying so if it didn't take the answer. */
 function answer(bridge: TrezorBridge, id: string, value: Parameters<TrezorBridge['answer']>[1]) {
   void bridge.answer(id, value).catch((e: unknown) => toast(trezorFailure(e), { destructive: true }));
@@ -246,7 +289,7 @@ function answer(bridge: TrezorBridge, id: string, value: Parameters<TrezorBridge
 /**
  * What a Trezor asks of the host mid-call, wherever the call came from (this
  * window, another, or the Assistant's `din wallet`): a PIN, a passphrase or
- * a recovery word, each a quick question in this window.
+ * a recovery word or a pairing code, each a quick question in this window.
  */
 export function TrezorPrompts() {
   const bridge = useTrezorBridge();
@@ -268,5 +311,6 @@ export function TrezorPrompts() {
     );
   }
   if (prompt.kind === 'word') return <WordDialog device={device} onAnswer={(word) => answer(bridge, device.id, { word })} onCancel={cancel} />;
+  if (prompt.kind === 'pairing') return <PairingDialog device={device} onAnswer={(code) => answer(bridge, device.id, { code })} onCancel={cancel} />;
   return null;
 }

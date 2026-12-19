@@ -15,14 +15,28 @@
 //     Node, no network and nothing to navigate to. Main sends it packets to
 //     write and asks it for the ones read. Linux lets the user's programs
 //     open the device by Trezor's udev rules (os/configuration.nix).
+//   - A Trezor Safe 7 paired in Settings -> Bluetooth (where BlueZ's own
+//     pairing is confirmed) is reached over Bluetooth LE, through BlueZ's
+//     GATT objects (bluetooth.mts): 244-byte packets written to one
+//     characteristic and notified on another.
 //   - Trezor's emulator, for trying this out without one, over UDP on
 //     127.0.0.1, only when DIN_TREZOR_EMULATOR names its port
 //     (`DIN_TREZOR_EMULATOR=21324`).
 //
-// On top of either: Trezor's protocol v1 (64-byte packets, `?##` and the
-// message's type and length, then its protobuf bytes), with the messages
-// from @trezor/protobuf (MIT), loaded the first time a Trezor is used. The
-// rest is Din's own: no Trezor Connect, whose license doesn't allow it.
+// On top of these, one of Trezor's two protocols: v1 (64-byte packets,
+// `?##` and the message's type and length, then its protobuf bytes), which
+// every Trezor before the Safe 7 speaks, or THP (trezor-thp.mts), encrypted
+// and paired, which the Safe 7 speaks over USB and Bluetooth alike. A USB
+// Trezor is asked in v1 first; a THP one answers that v1 isn't its
+// protocol. Pairing over THP shows a code on the Trezor for the user to type
+// into Din, once; Din keeps the credential it gets for it
+// (userData/trezor-pairings.json) and connects with that from then on.
+// Over THP every wallet is a session of its own on one channel, made with
+// its passphrase, and what isn't about a wallet goes in the seedless one.
+//
+// The messages are from @trezor/protobuf (MIT), loaded the first time a
+// Trezor is used. The rest is Din's own: no Trezor Connect, whose license
+// doesn't allow it.
 //
 // What the device asks of the host in the middle of a call (a PIN on a
 // Model One's scrambled grid, a passphrase, a recovery word, or just
@@ -41,8 +55,20 @@
 import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain, session } from 'electron';
+import { BluetoothGone, bluetoothTrezors, onBluetoothChanged, openTrezorGatt } from './bluetooth.mts';
+import {
+  codeEntryCode,
+  cpaceHost,
+  publicKeyOf,
+  sha256,
+  ThpChannel,
+  ThpTransportError,
+  type PairingState,
+  type ThpCredential,
+} from './trezor-thp.mts';
 
 // ---------------------------------------------------------------------------
 // Types (mirrored in src/lib/trezor.ts)
@@ -55,13 +81,24 @@ type Prompt =
   | { kind: 'button'; code: string }
   | { kind: 'pin'; type: string }
   | { kind: 'passphrase'; onDevice: boolean }
-  | { kind: 'word' };
+  | { kind: 'word' }
+  /** Pairing over THP: the six digits the Trezor shows, typed into Din. */
+  | { kind: 'pairing' };
 
-type Answer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { word: string } | { cancel: true };
+type Answer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { word: string } | { code: string } | { cancel: true };
+
+type Connection = 'usb' | 'bluetooth' | 'emulator';
 
 interface DeviceInfo {
   id: string;
   emulator: boolean;
+  connection: Connection;
+  /** False for a Trezor paired over Bluetooth that isn't connected now. */
+  connected: boolean;
+  /** Its protocol, once Din has talked to it: v1, or THP (the Safe 7). */
+  protocol: 'v1' | 'thp' | null;
+  /** Over THP, whether Din is paired with it (and may connect without asking). */
+  pairing: PairingState | null;
   model: string;
   name: string;
   label: string | null;
@@ -139,6 +176,7 @@ function codec(): Promise<Codec> {
       import(`${base}messages-common_pb.js`),
       import(`${base}messages-management_pb.js`),
       import(`${base}messages-bitcoin_pb.js`),
+      import(`${base}messages-thp_pb.js`),
     ]);
     const manager = ProtobufManager();
     manager.load(modules);
@@ -433,6 +471,13 @@ class UdpLink implements Link {
 // Devices
 // ---------------------------------------------------------------------------
 
+/** A THP Trezor Din isn't paired with, noticed but not asked for anything yet. */
+class NeedsPairing extends Error {
+  constructor() {
+    super('Din isn’t paired with this Trezor yet');
+  }
+}
+
 class Cancelled extends Error {
   constructor() {
     super('Cancelled');
@@ -460,8 +505,25 @@ function failureMessage(code: string, message: string): string {
 interface Device {
   id: string;
   emulator: boolean;
+  connection: Connection;
   link: Link | null;
   usbId: string | null;
+  /** Its BlueZ object, over Bluetooth. */
+  bluetoothPath: string | null;
+  /** Whether Bluetooth has it connected (always true for the others). */
+  connected: boolean;
+  /** What it's called in Bluetooth, before its features say. */
+  bluetoothName: string | null;
+  protocol: 'v1' | 'thp' | null;
+  /** Over THP, the open channel; its sessions are numbered 1 to 255, 0 being the seedless one. */
+  thp: ThpChannel | null;
+  /** The THP session this call is in. */
+  active: number;
+  nextSession: number;
+  /** Over THP, Din isn't paired with it: it pairs when the user asks for something. */
+  needsPairing: boolean;
+  /** Whether this call may pair (one the user asked for, not reading a Trezor just noticed). */
+  mayPair: boolean;
   features: Record<string, unknown> | null;
   queue: Promise<unknown>;
   busy: boolean;
@@ -483,12 +545,22 @@ const devices = new Map<string, Device>();
 const usb = new UsbHost();
 let sendToShell: (channel: string, payload?: unknown) => void = () => {};
 
-function newDevice(id: string, emulator: boolean, usbId: string | null): Device {
+function newDevice(id: string, connection: Connection, usbId: string | null, bluetoothPath: string | null = null): Device {
   return {
     id,
-    emulator,
+    emulator: connection === 'emulator',
+    connection,
     link: null,
     usbId,
+    bluetoothPath,
+    connected: true,
+    bluetoothName: null,
+    protocol: null,
+    thp: null,
+    active: 0,
+    nextSession: 1,
+    needsPairing: false,
+    mayPair: true,
     features: null,
     queue: Promise.resolve(),
     busy: false,
@@ -521,9 +593,21 @@ function describe(device: Device): DeviceInfo {
   return {
     id: device.id,
     emulator: device.emulator,
+    connection: device.connection,
+    connected: device.connected,
+    protocol: device.protocol,
+    // The handshake says "paired" even when the credential lets Din connect
+    // without the Trezor asking.
+    pairing: device.thp?.open
+      ? device.thp.state === 'paired' && device.thp.credentialUsed?.autoconnect
+        ? 'autoconnect'
+        : device.thp.state
+      : device.needsPairing
+        ? 'unpaired'
+        : null,
     model: str(f?.internal_model) ?? str(f?.model) ?? 'unknown',
     name: device.emulator ? `${name} (emulator)` : name,
-    label: str(f?.label),
+    label: str(f?.label) ?? (f ? null : device.bluetoothName),
     deviceId: str(f?.device_id),
     firmware: bool(f?.bootloader_mode) ? null : version,
     bootloader: bool(f?.bootloader_mode),
@@ -573,27 +657,226 @@ function setPrompt(device: Device, prompt: Prompt | null): void {
   changed();
 }
 
+/** A Trezor's packets over Bluetooth. */
+const BLE_PACKET = 244;
+
+/**
+ * Open the device's link, and over THP its channel: paired, or pairing now
+ * (which asks the user for the code on the Trezor's screen).
+ */
 async function openLink(device: Device): Promise<Link> {
   if (device.link) return device.link;
-  if (device.emulator) {
+  if (device.connection === 'emulator') {
     const port = emulatorPort();
     if (!port) throw new Unplugged();
     device.link = new UdpLink(port);
+  } else if (device.connection === 'bluetooth') {
+    if (!device.bluetoothPath) throw new BluetoothGone();
+    device.link = await openTrezorGatt(device.bluetoothPath);
+    device.connected = true;
   } else {
     if (!device.usbId) throw new Unplugged();
     await usb.request('open', device.usbId);
     device.link = usb.link(device.usbId);
   }
-  return device.link;
+  const link = device.link;
+  try {
+    // A Trezor over Bluetooth speaks only THP; over USB, a v1 Trezor answers
+    // v1 and a THP one says it isn't its protocol.
+    if (device.connection === 'bluetooth') device.protocol = 'thp';
+    else device.protocol ??= (await speaksV1(link)) ? 'v1' : 'thp';
+    changed();
+    if (device.protocol === 'thp') await openChannel(device, link);
+  } catch (error) {
+    closeLink(device);
+    throw error;
+  }
+  return link;
+}
+
+function closeLink(device: Device): void {
+  if (device.thp) device.thp.close();
+  else void device.link?.close();
+  device.thp = null;
+  device.link = null;
+  device.active = 0;
+  resetSessions(device);
+}
+
+async function speaksV1(link: Link): Promise<boolean> {
+  const { encode, decode } = await codec();
+  const { messageType, message } = encode('Cancel', {});
+  await writeMessage(link, messageType, message);
+  const { type, body } = await readMessage(link);
+  const response = decode(type, body);
+  return !(response.type === 'Failure' && response.message.code === 'Failure_InvalidProtocol');
 }
 
 async function exchange(device: Device, name: string, data: Record<string, unknown>): Promise<Message> {
   const link = await openLink(device);
   const { encode, decode } = await codec();
   const { messageType, message } = encode(name, data);
+  if (device.thp) {
+    await device.thp.send(device.active, messageType, message);
+    const reply = await device.thp.receiveMessage();
+    return decode(reply.type, reply.body);
+  }
   await writeMessage(link, messageType, message);
   const { type, body } = await readMessage(link);
   return decode(type, body);
+}
+
+// ---- THP: the channel, pairing, and sessions ----
+
+const hex = (value: unknown): Buffer => {
+  if (typeof value !== 'string' || !/^([0-9a-f]{2})*$/i.test(value)) throw new Error('The Trezor sent a malformed message');
+  return Buffer.from(value, 'hex');
+};
+
+function expectType(message: Message, type: string): Message {
+  if (message.type !== type) throw new Error(`The Trezor answered ${message.type} where Din expected ${type}`);
+  return message;
+}
+
+/** CodeEntry, the one pairing method Din offers (a code the Trezor shows, typed into Din). */
+const CODE_ENTRY = 2;
+
+async function openChannel(device: Device, link: Link): Promise<void> {
+  const channel = new ThpChannel(link, device.connection === 'bluetooth' ? BLE_PACKET : PACKET);
+  device.thp = channel;
+  device.active = 0;
+  await channel.allocate();
+  const pairings = await readPairings();
+  // A locked Trezor asks for its PIN on its own screen before it finishes.
+  const slow = setTimeout(() => setPrompt(device, { kind: 'button', code: 'ButtonRequest_PinEntry' }), 1500);
+  let state: PairingState;
+  try {
+    state = await channel.handshake(pairings, true);
+  } finally {
+    clearTimeout(slow);
+    setPrompt(device, null);
+  }
+  changed();
+  device.needsPairing = state === 'unpaired';
+  if (state === 'unpaired') {
+    // Only when the user asked for something of it, not on noticing it.
+    if (!device.mayPair) throw new NeedsPairing();
+    await pair(device, channel);
+    device.needsPairing = false;
+    return;
+  }
+  const pairing = pairings.find((p) => p === channel.credentialUsed);
+  // Paired, the Trezor asks on its screen whether to connect, every time
+  // until it's allowed to connect by itself: asked once.
+  if (state === 'paired' && pairing && !pairing.autoconnectAsked) {
+    try {
+      const response = expectType(
+        await call(device, 'ThpCredentialRequest', {
+          host_static_public_key: publicKeyOf(channel.hostPrivateKey).toString('hex'),
+          autoconnect: true,
+          credential: pairing.credential,
+        }),
+        'ThpCredentialResponse',
+      );
+      await updatePairing(pairing, { credential: hex(response.message.credential).toString('hex'), autoconnect: true, autoconnectAsked: true });
+    } catch (error) {
+      if (!(error instanceof TrezorFailure)) throw error;
+      await updatePairing(pairing, { autoconnectAsked: true });
+    }
+  }
+  expectType(await call(device, 'ThpEndRequest', {}), 'ThpEndResponse');
+}
+
+/** Pair with a Trezor over THP: it shows a code, the user types it into Din, and CPace checks it both ways. */
+async function pair(device: Device, channel: ThpChannel): Promise<void> {
+  if (!channel.properties?.pairingMethods.includes(CODE_ENTRY)) throw new Error('This Trezor can’t pair by code, the way Din pairs');
+  expectType(
+    await call(device, 'ThpPairingRequest', { host_name: (os.hostname() || 'Din').slice(0, 64), app_name: 'Din' }),
+    'ThpPairingRequestApproved',
+  );
+  const commitment = expectType(await call(device, 'ThpSelectMethod', { selected_pairing_method: 'CodeEntry' }), 'ThpCodeEntryCommitment');
+  const challenge = randomBytes(16);
+  const cpace = expectType(await call(device, 'ThpCodeEntryChallenge', { challenge: challenge.toString('hex') }), 'ThpCodeEntryCpaceTrezor');
+  const answer = await waitForAnswer(device, { kind: 'pairing' });
+  setPrompt(device, null);
+  const code = 'code' in answer && typeof answer.code === 'string' ? answer.code.replace(/\s/g, '') : '';
+  if (!/^\d{6}$/.test(code)) {
+    // Off the Trezor's screen too (cancelExchange ends in Cancelled).
+    await cancelExchange(device);
+    throw new Cancelled();
+  }
+  const { publicKey, tag } = cpaceHost(code, channel.handshakeHash, hex(cpace.message.cpace_trezor_public_key));
+  let secretMessage: Message;
+  try {
+    secretMessage = await call(device, 'ThpCodeEntryCpaceHostTag', { cpace_host_public_key: publicKey.toString('hex'), tag: tag.toString('hex') });
+  } catch (error) {
+    if (error instanceof TrezorFailure) throw new Error('That isn’t the code on the Trezor', { cause: error });
+    throw error;
+  }
+  const secret = hex(expectType(secretMessage, 'ThpCodeEntrySecret').message.secret);
+  if (!sha256(secret).equals(hex(commitment.message.commitment)) || codeEntryCode(channel.handshakeHash, secret, challenge) !== code) {
+    throw new Error('The Trezor’s pairing didn’t check out: something between Din and the Trezor may be tampering with it');
+  }
+  const issued = expectType(
+    await call(device, 'ThpCredentialRequest', { host_static_public_key: publicKeyOf(channel.hostPrivateKey).toString('hex') }),
+    'ThpCredentialResponse',
+  );
+  const pairing: Pairing = {
+    trezorPublicKey: hex(issued.message.trezor_static_public_key).toString('hex'),
+    hostPrivateKey: channel.hostPrivateKey.toString('hex'),
+    credential: hex(issued.message.credential).toString('hex'),
+    autoconnect: false,
+    autoconnectAsked: false,
+    deviceId: null,
+    pairedAt: Date.now(),
+  };
+  await addPairing(pairing);
+  expectType(await call(device, 'ThpEndRequest', {}), 'ThpEndResponse');
+  channel.state = 'paired';
+  channel.credentialUsed = pairing;
+  changed();
+}
+
+/**
+ * Over THP, a wallet is a session of its own, made with its passphrase
+ * (THP has no PassphraseRequest: Din asks first, or the Trezor does on its
+ * screen); what isn't about a wallet goes in the seedless session 0.
+ */
+async function thpSession(device: Device, wallet: string | null): Promise<void> {
+  device.active = 0;
+  if (!device.features) {
+    device.features = (await call(device, 'GetFeatures', {})).message;
+    await notePairing(device);
+  }
+  if (wallet === null) return;
+  let id = device.sessions.get(wallet);
+  if (!id) {
+    const session = device.nextSession;
+    device.nextSession = session >= 255 ? 1 : session + 1;
+    let data: Record<string, unknown> = { passphrase: '' };
+    if (wallet !== 'standard') {
+      const onDevice = describe(device).passphraseOnDevice;
+      const answer = await waitForAnswer(device, { kind: 'passphrase', onDevice });
+      if ('passphraseOnDevice' in answer && onDevice) data = { on_device: true };
+      else if ('passphrase' in answer && typeof answer.passphrase === 'string' && answer.passphrase.length <= 50) data = { passphrase: answer.passphrase.normalize('NFKD') };
+      else {
+        setPrompt(device, null);
+        throw new Cancelled();
+      }
+      setPrompt(device, data.on_device ? { kind: 'button', code: 'ButtonRequest_PassphraseEntry' } : null);
+    }
+    device.active = session;
+    device.onDevice = true;
+    try {
+      expectType(await call(device, 'ThpCreateNewSession', data), 'Success');
+    } finally {
+      device.onDevice = false;
+    }
+    id = String(session);
+    device.sessions.set(wallet, id);
+  }
+  device.active = Number(id);
+  device.current = wallet;
 }
 
 function waitForAnswer(device: Device, prompt: Prompt): Promise<Answer> {
@@ -682,10 +965,8 @@ async function cancelExchange(device: Device): Promise<Message> {
 }
 
 function forget(device: Device): void {
-  void device.link?.close();
-  device.link = null;
+  closeLink(device);
   device.features = null;
-  resetSessions(device);
   device.answer?.({ cancel: true });
   device.prompt = null;
 }
@@ -694,7 +975,7 @@ function forget(device: Device): void {
  * Run `work` on the device when it's free, in `wallet`'s session (null for
  * what isn't about a wallet: settings, setup). One at a time per device.
  */
-function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Promise<T>): Promise<T> {
+function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Promise<T>, options: { mayPair?: boolean } = {}): Promise<T> {
   if (typeof id !== 'string') return Promise.reject(new Error('Not a Trezor'));
   const device = devices.get(id);
   if (!device) return Promise.reject(new Error('That Trezor isn’t plugged in'));
@@ -704,9 +985,12 @@ function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Pr
   const turn = device.queue.then(async () => {
     device.busy = true;
     device.error = null;
+    device.mayPair = options.mayPair !== false;
     changed();
     try {
-      if (!device.features || (wallet !== null && device.current !== wallet)) {
+      await openLink(device);
+      if (device.thp) await thpSession(device, wallet);
+      else if (!device.features || (wallet !== null && device.current !== wallet)) {
         const handle = wallet ?? device.current ?? 'standard';
         const sessionId = device.sessions.get(handle);
         const features = await call(device, 'Initialize', sessionId ? { session_id: sessionId } : {});
@@ -717,7 +1001,11 @@ function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Pr
       }
       return await work(device);
     } catch (error) {
-      if (error instanceof Unplugged) forget(device);
+      // Gone, or its channel is (the Trezor restarted, or dropped it): the
+      // next call connects afresh.
+      if (error instanceof Unplugged || error instanceof BluetoothGone || error instanceof ThpTransportError || (device.thp && !device.thp.open)) {
+        forget(device);
+      }
       throw error;
     } finally {
       device.busy = false;
@@ -748,9 +1036,9 @@ async function scanEmulator(): Promise<void> {
   emulatorLink ??= new UdpLink(port);
   const alive = await emulatorLink.ping().catch(() => false);
   if (alive && !known) {
-    const device = newDevice(EMULATOR_ID, true, null);
+    const device = newDevice(EMULATOR_ID, 'emulator', null);
     devices.set(EMULATOR_ID, device);
-    void run(EMULATOR_ID, null, async () => {}).catch(() => {});
+    void run(EMULATOR_ID, null, async () => {}, { mayPair: false }).catch(() => {});
   } else if (!alive && known && !known.busy) {
     forget(known);
     devices.delete(EMULATOR_ID);
@@ -761,24 +1049,67 @@ async function scanUsb(): Promise<void> {
   const list = await usb.list().catch(() => [] as UsbDevice[]);
   const present = new Set(list.map((d) => d.id));
   for (const device of devices.values()) {
-    if (device.emulator || present.has(device.usbId ?? '')) continue;
+    if (device.connection !== 'usb' || present.has(device.usbId ?? '')) continue;
     forget(device);
     devices.delete(device.id);
   }
   for (const d of list) {
     if ([...devices.values()].some((device) => device.usbId === d.id)) continue;
-    const device = newDevice(d.id, false, d.id);
+    const device = newDevice(d.id, 'usb', d.id);
     devices.set(d.id, device);
     // Its features, so the list says what it is.
-    void run(d.id, null, async () => {}).catch((error: unknown) => {
+    void run(d.id, null, async () => {}, { mayPair: false }).catch((error: unknown) => {
+      if (error instanceof NeedsPairing) return;
       device.error = error instanceof Error ? error.message : String(error);
       changed();
     });
   }
 }
 
+/**
+ * Trezors paired in Settings -> Bluetooth: listed whether or not they're
+ * connected now, and read once Bluetooth connects them (or the user asks
+ * for one, which connects it).
+ */
+async function scanBluetooth(): Promise<void> {
+  const list = (await bluetoothTrezors().catch(() => null)) ?? [];
+  const present = new Map(list.map((d) => [`bt:${d.address}`, d]));
+  for (const device of devices.values()) {
+    if (device.connection !== 'bluetooth' || present.has(device.id)) continue;
+    forget(device);
+    devices.delete(device.id);
+  }
+  for (const [id, d] of present) {
+    let device = devices.get(id);
+    const known = !!device;
+    if (!device) {
+      device = newDevice(id, 'bluetooth', null, d.path);
+      devices.set(id, device);
+    }
+    device.bluetoothPath = d.path;
+    device.bluetoothName = d.name;
+    const was = known && device.connected;
+    device.connected = d.connected;
+    if (!d.connected && device.link && !device.busy) forget(device);
+    if (d.connected && !was && !device.features && !device.busy) {
+      const it = device;
+      void run(id, null, async () => {}, { mayPair: false }).catch((error: unknown) => {
+        if (error instanceof NeedsPairing) return;
+        it.error = error instanceof Error ? error.message : String(error);
+        changed();
+      });
+    }
+  }
+}
+
+let bluetoothWatched = false;
+
 function scan(): Promise<void> {
-  scanning ??= Promise.all([scanUsb(), scanEmulator()])
+  if (!bluetoothWatched) {
+    bluetoothWatched = true;
+    onBluetoothChanged(() => void scanBluetooth().then(() => changed()));
+  }
+  scanning ??= Promise.all([scanUsb(), scanEmulator(), scanBluetooth()])
     .then(() => changed())
     .finally(() => {
       scanning = null;
@@ -1076,6 +1407,96 @@ async function writeStore(next: Store): Promise<void> {
   changed();
 }
 
+// ---- THP pairings ----
+//
+// What lets Din connect to a Trezor it's paired with over THP without
+// pairing again: the key Din made for it and the credential it issued.
+// Neither unlocks the wallet (the Trezor's PIN and buttons still guard
+// that), but they're the pairing, so they're kept apart from the wallets,
+// readable only by the user (userData/trezor-pairings.json).
+
+interface Pairing extends ThpCredential {
+  /** Asked once whether it may connect without asking, whatever the answer. */
+  autoconnectAsked: boolean;
+  /** Its device id, once its features are read. */
+  deviceId: string | null;
+  pairedAt: number;
+}
+
+const pairingsFile = () => path.join(app.getPath('userData'), 'trezor-pairings.json');
+let pairingsCache: Pairing[] | null = null;
+const HEX32 = /^[0-9a-f]{64}$/;
+
+function isPairing(value: unknown): value is Pairing {
+  const p = value as Pairing;
+  return (
+    !!p &&
+    typeof p.trezorPublicKey === 'string' &&
+    HEX32.test(p.trezorPublicKey) &&
+    typeof p.hostPrivateKey === 'string' &&
+    HEX32.test(p.hostPrivateKey) &&
+    typeof p.credential === 'string' &&
+    /^([0-9a-f]{2}){1,512}$/.test(p.credential) &&
+    typeof p.autoconnect === 'boolean' &&
+    typeof p.autoconnectAsked === 'boolean' &&
+    (p.deviceId === null || (typeof p.deviceId === 'string' && p.deviceId.length <= 64)) &&
+    typeof p.pairedAt === 'number'
+  );
+}
+
+async function readPairings(): Promise<Pairing[]> {
+  if (pairingsCache) return pairingsCache;
+  try {
+    const data = JSON.parse(await fsp.readFile(pairingsFile(), 'utf8')) as { pairings?: unknown };
+    pairingsCache = Array.isArray(data.pairings) ? data.pairings.filter(isPairing) : [];
+  } catch {
+    pairingsCache = [];
+  }
+  return pairingsCache;
+}
+
+async function writePairings(next: Pairing[]): Promise<void> {
+  pairingsCache = next;
+  const file = pairingsFile();
+  const temp = `${file}.${process.pid}.tmp`;
+  await fsp.writeFile(temp, `${JSON.stringify({ version: 1, pairings: next }, null, 2)}\n`, { mode: 0o600 });
+  await fsp.rename(temp, file);
+}
+
+/** A new pairing, in place of any older one with the same Trezor. */
+async function addPairing(pairing: Pairing): Promise<void> {
+  const pairings = await readPairings();
+  await writePairings([...pairings.filter((p) => p.trezorPublicKey !== pairing.trezorPublicKey), pairing]);
+}
+
+async function updatePairing(pairing: Pairing, changes: Partial<Pairing>): Promise<void> {
+  Object.assign(pairing, changes);
+  await writePairings([...(await readPairings())]);
+}
+
+/** Note which device a pairing is with, once its features say. */
+async function notePairing(device: Device): Promise<void> {
+  const deviceId = str(device.features?.device_id);
+  const pairing = (await readPairings()).find((p) => p === device.thp?.credentialUsed);
+  if (pairing && deviceId && pairing.deviceId !== deviceId) await updatePairing(pairing, { deviceId });
+}
+
+/** Forget Din's pairing with a Trezor: the next connection pairs again. */
+async function unpair(id: unknown): Promise<void> {
+  const device = typeof id === 'string' ? devices.get(id) : undefined;
+  const pairings = await readPairings();
+  const used = device?.thp?.credentialUsed;
+  const deviceId = str(device?.features?.device_id) ?? (typeof id === 'string' ? id : null);
+  const left = pairings.filter((p) => p !== used && !(deviceId && p.deviceId === deviceId));
+  if (left.length === pairings.length) throw new Error('Din isn’t paired with that Trezor');
+  await writePairings(left);
+  if (device) {
+    // Its channel closes once what it's doing ends.
+    device.queue = device.queue.then(() => forget(device));
+  }
+  changed();
+}
+
 const XPUB = /^xpub[1-9A-HJ-NP-Za-km-z]{100,112}$/;
 const ACCOUNT_TYPES = ['taproot', 'segwit', 'nested', 'legacy'];
 
@@ -1330,9 +1751,17 @@ export function registerTrezorHandlers(options: {
     if (device.onDevice && device.link) {
       const { encode } = await codec();
       const { messageType, message } = encode('Cancel', {});
-      await writeMessage(device.link, messageType, message);
+      if (device.thp) await device.thp.send(device.active, messageType, message);
+      else await writeMessage(device.link, messageType, message);
     }
   });
+  // Connect to it, pairing over THP if Din isn't paired with it yet.
+  handle('pair', async (id) => {
+    await scan();
+    await run(id, null, async () => {});
+    return snapshot();
+  });
+  handle('unpair', (id) => unpair(id));
   handle('saveWallet', (wallet) => saveWallet(wallet));
   handle('removeWallet', (key) => removeWallet(key));
   handle('setLabel', (key, target, label) => setLabel(key, target, label));

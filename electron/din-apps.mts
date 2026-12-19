@@ -85,7 +85,7 @@ const SYSTEM_PERMISSIONS = {
   flasher: /^flasher:(status|inspect|flash|cancel|reset)$/,
   // Trezor hardware wallets and the wallets kept watch-only (trezor.mts).
   // The device's own screen and buttons confirm what it signs or changes.
-  trezor: /^trezor:(state|refresh|openHidden|publicKeys|address|signTx|signMessage|verifyMessage|applySettings|changePin|setup|backup|recover|wipe|lock|answer|cancel|saveWallet|removeWallet|setLabel|setServer)$/,
+  trezor: /^trezor:(state|refresh|openHidden|publicKeys|address|signTx|signMessage|verifyMessage|applySettings|changePin|setup|backup|recover|wipe|lock|answer|cancel|saveWallet|removeWallet|setLabel|setServer|pair|unpair)$/,
   // BitTorrent transfers, by Din's own Transmission (torrents.mts).
   torrents: /^torrents:(status|list|detail|inspect|add|start|stop|verify|reannounce|remove|setFiles|setLocation|setSettings|testPort|reveal|open)$/,
   // Servers: Umbrel apps, from app stores or the user's folders, by rootless Podman (servers.mts).

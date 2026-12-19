@@ -2621,7 +2621,7 @@ expose('flasher', {
 // its bridge port. Types in src/lib/trezor.ts (TREZOR_METHODS).
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const trezor = {};
-for (const method of ['state', 'refresh', 'openHidden', 'publicKeys', 'address', 'signTx', 'signMessage', 'verifyMessage', 'applySettings', 'changePin', 'setup', 'backup', 'recover', 'wipe', 'lock', 'answer', 'cancel', 'saveWallet', 'removeWallet', 'setLabel', 'setServer']) {
+for (const method of ['state', 'refresh', 'openHidden', 'publicKeys', 'address', 'signTx', 'signMessage', 'verifyMessage', 'applySettings', 'changePin', 'setup', 'backup', 'recover', 'wipe', 'lock', 'answer', 'cancel', 'saveWallet', 'removeWallet', 'setLabel', 'setServer', 'pair', 'unpair']) {
   trezor[method] = (...args) => ipcRenderer.invoke(`trezor:${method}`, ...args);
 }
 expose('trezor', {

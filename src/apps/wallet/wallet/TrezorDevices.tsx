@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { AlertTriangle, KeyRound, Loader2, RotateCcw, Settings2, ShieldCheck, Sparkles, Usb, WalletCards } from 'lucide-react';
+import { AlertTriangle, Bluetooth, KeyRound, Link2, Loader2, RotateCcw, Settings2, ShieldCheck, Sparkles, Usb, WalletCards } from 'lucide-react';
 import type { TrezorBackupType, TrezorDevice, TrezorState, TrezorWallet } from '@/lib/trezor';
 import { cn } from '@/lib/utils';
 import { EmptyState, PillButton, SegmentedControl, StatusPill } from '@/shared/appChrome';
+import { appLink } from '@/shared/launch';
 import { toast } from '@/shared/toast';
 import { openWallet, trezorFailure } from '@/shared/trezorWallet';
 import { useTrezorBridge } from './trezor';
@@ -67,8 +68,42 @@ function DeviceCard({ device, state, onOpened }: { device: TrezorDevice; state: 
       setStep(device.pinProtection ? null : 'pin');
     });
 
+  const connect = () =>
+    act(device.connection === 'bluetooth' ? 'Connecting over Bluetooth…' : 'Connecting…', async () => {
+      await bridge.pair(device.id);
+    });
+
   let body;
-  if (device.bootloader) {
+  if (device.connection === 'bluetooth' && !device.connected && !device.busy) {
+    body = (
+      <div className="space-y-4">
+        <p className="text-sm text-muted-foreground">It’s paired over Bluetooth, and not connected now. Turn it on nearby, and unlock it.</p>
+        <PillButton variant="primary" onClick={() => void connect()} disabled={!!working}>
+          <Bluetooth aria-hidden />
+          Connect
+        </PillButton>
+      </div>
+    );
+  } else if (!device.firmware && !device.bootloader) {
+    // Not read yet: connecting, or pairing over THP, or that was stopped.
+    body = device.busy ? (
+      <p className="text-sm text-muted-foreground">
+        {device.pairing === 'unpaired' ? `Pairing with ${name}: follow the steps on it.` : `Connecting to ${name}…`}
+      </p>
+    ) : (
+      <div className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          {device.protocol === 'thp'
+            ? `Din needs to pair with ${name} once: it shows a code to type here, and from then on Din connects by itself.`
+            : `Din couldn’t read ${name}. Unlock it, and try again.`}
+        </p>
+        <PillButton variant="primary" onClick={() => void connect()} disabled={!!working}>
+          <Link2 aria-hidden />
+          {device.protocol === 'thp' ? 'Pair' : 'Try Again'}
+        </PillButton>
+      </div>
+    );
+  } else if (device.bootloader) {
     body = <p className="text-sm text-muted-foreground">It’s in bootloader mode. Unplug it and plug it back in without touching its screen to start it normally.</p>;
   } else if (!device.initialized && step === null) {
     body = (
@@ -182,13 +217,18 @@ function DeviceCard({ device, state, onOpened }: { device: TrezorDevice; state: 
     <section aria-label={name} className="rounded-2xl bg-muted/40 p-5">
       <header className="mb-4 flex items-start gap-3">
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-ink-accent">
-          <Usb className="size-4.5" strokeWidth={1.75} aria-hidden />
+          {device.connection === 'bluetooth' ? (
+            <Bluetooth className="size-4.5" strokeWidth={1.75} aria-hidden />
+          ) : (
+            <Usb className="size-4.5" strokeWidth={1.75} aria-hidden />
+          )}
         </span>
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-base font-semibold text-foreground">{name}</h3>
           <p className="truncate text-sm text-muted-foreground">
             {device.label ? `${device.name} · ` : ''}
             {device.firmware ? `firmware ${device.firmware}` : device.bootloader ? 'bootloader' : ''}
+            {device.connection === 'bluetooth' ? `${device.firmware ? ' · ' : ''}Bluetooth` : ''}
           </p>
         </div>
         {device.initialized && device.unlocked === false && <StatusPill>Locked</StatusPill>}
@@ -219,8 +259,19 @@ export function TrezorDevicesView({ state, onOpened }: { state: TrezorState | un
             </p>
           </header>
           {!state ? null : devices.length === 0 ? (
-            <EmptyState icon={Usb} title="Plug in your Trezor" className={cn('py-16')}>
-              Connect it to this computer with its USB cable and unlock it. Din works with the Trezor Model One, Model T, Safe 3, Safe 5 and Safe 7.
+            <EmptyState
+              icon={Usb}
+              title="Plug in your Trezor"
+              className={cn('py-16')}
+              action={
+                <PillButton onClick={() => void window.open(appLink('settings', { section: 'bluetooth' }))}>
+                  <Bluetooth aria-hidden />
+                  Pair over Bluetooth
+                </PillButton>
+              }
+            >
+              Connect it to this computer with its USB cable and unlock it, or pair a Trezor Safe 7 in Settings → Bluetooth. Din works with the Trezor Model One, Model T, Safe 3,
+              Safe 5 and Safe 7.
             </EmptyState>
           ) : (
             devices.map((device) => <DeviceCard key={device.id} device={device} state={state} onOpened={onOpened} />)

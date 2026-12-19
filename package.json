@@ -30,6 +30,7 @@
   "dependencies": {
     "@ghostery/adblocker": "^2.20.1",
     "@ghostery/adblocker-electron-preload": "^2.20.1",
+    "@noble/curves": "^2.5.1",
     "@photostructure/tz-lookup": "^11.7.0",
     "@trezor/protobuf": "^10.0.1",
     "electron-chrome-context-menu": "^1.1.0",

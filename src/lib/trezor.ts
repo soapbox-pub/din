@@ -27,14 +27,29 @@ export type TrezorPrompt =
   /** A hidden wallet's passphrase, typed here or (`onDevice`) on the device. */
   | { kind: 'passphrase'; onDevice: boolean }
   /** A Model One's recovery: the next word of the backup, as its screen asks. */
-  | { kind: 'word' };
+  | { kind: 'word' }
+  /** Pairing with a Trezor Safe 7 (THP): the six-digit code its screen shows, typed here. */
+  | { kind: 'pairing' };
 
-export type TrezorAnswer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { word: string } | { cancel: true };
+export type TrezorAnswer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { word: string } | { code: string } | { cancel: true };
+
+/** How a Trezor is connected. */
+export type TrezorConnection = 'usb' | 'bluetooth' | 'emulator';
+
+/** Over THP, whether Din is paired with it: `autoconnect` once the Trezor lets Din connect without asking on its screen. */
+export type TrezorPairing = 'unpaired' | 'paired' | 'autoconnect';
 
 export interface TrezorDevice {
   /** Din's id for it while it's plugged in. */
   id: string;
   emulator: boolean;
+  connection: TrezorConnection;
+  /** False for a Trezor paired over Bluetooth that isn't connected now (asking anything of it connects it). */
+  connected: boolean;
+  /** The protocol it speaks, once Din has talked to it: v1, or THP (the Trezor Safe 7's, encrypted and paired). */
+  protocol: 'v1' | 'thp' | null;
+  /** Over THP, while Din is connected to it, whether it's paired. */
+  pairing: TrezorPairing | null;
   /** Trezor's internal model (T1B1, T2T1, T3B1, T3T1, T3W1). */
   model: string;
   /** What to call it: "Trezor Safe 5". */
@@ -187,6 +202,10 @@ export interface TrezorBridge {
   setLabel(key: string, target: string, label: string | null): Promise<void>;
   /** The Blockbook server, or null for Trezor's. */
   setServer(url: string | null): Promise<void>;
+  /** Connect to a Trezor, pairing with it first over THP if Din isn't (its code is asked for in a `pairing` prompt). */
+  pair(id: string): Promise<TrezorState>;
+  /** Forget Din's THP pairing with a Trezor, by its id here or its device id; it pairs again at the next connection. */
+  unpair(id: string): Promise<void>;
   onChanged(cb: (state: TrezorState) => void): () => void;
 }
 
@@ -213,6 +232,8 @@ export const TREZOR_METHODS = [
   'removeWallet',
   'setLabel',
   'setServer',
+  'pair',
+  'unpair',
 ] as const satisfies readonly Exclude<keyof TrezorBridge, 'onChanged'>[];
 
 declare global {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Clock, Eraser, KeyRound, Lock, ShieldCheck, Usb, WalletCards } from 'lucide-react';
+import { Bluetooth, Clock, Eraser, KeyRound, Lock, ShieldCheck, Unlink, Usb, WalletCards } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -56,7 +56,13 @@ function Settings({ device }: { device: TrezorDevice }) {
   return (
     <>
       <PanelHero
-        icon={<Usb className="text-ink-accent" strokeWidth={1.5} aria-hidden />}
+        icon={
+          device.connection === 'bluetooth' ? (
+            <Bluetooth className="text-ink-accent" strokeWidth={1.5} aria-hidden />
+          ) : (
+            <Usb className="text-ink-accent" strokeWidth={1.5} aria-hidden />
+          )
+        }
         title={title}
         subtitle={[device.label ? device.name : null, device.firmware ? `Firmware ${device.firmware}` : null].filter(Boolean).join(' · ')}
       />
@@ -176,6 +182,31 @@ function Settings({ device }: { device: TrezorDevice }) {
         )}
       </PanelGroup>
       <PanelNote>Your backup is the only way back into the wallet. Never type it into a computer, and Trezor never asks for it anywhere but its own screen.</PanelNote>
+
+      {device.protocol === 'thp' && (
+        <PanelGroup heading="Connection">
+          <PanelRow
+            icon={device.connection === 'bluetooth' ? Bluetooth : Usb}
+            label={device.connection === 'bluetooth' ? 'Over Bluetooth' : device.connection === 'emulator' ? 'The emulator' : 'Over USB'}
+            detail={
+              device.pairing === 'autoconnect'
+                ? 'Paired: Din connects without the Trezor asking. The connection is encrypted.'
+                : device.pairing === 'paired'
+                  ? 'Paired: the Trezor asks on its screen before Din connects. The connection is encrypted.'
+                  : device.pairing === 'unpaired'
+                    ? 'Not paired with Din yet.'
+                    : 'Not connected now.'
+            }
+          />
+          {device.pairing && device.pairing !== 'unpaired' && (
+            <PanelRow icon={Unlink} label="Forget pairing" detail="Din pairs with it again, with a new code, the next time it connects.">
+              <PanelButton size="sm" disabled={busy} onClick={() => void act('Forgetting…', () => bridge.unpair(device.id), 'Pairing forgotten')}>
+                Forget
+              </PanelButton>
+            </PanelRow>
+          )}
+        </PanelGroup>
+      )}
 
       <PanelGroup heading="Erase">
         <PanelRow icon={Eraser} label="Erase this Trezor" detail="Takes the wallet off it. Without its backup, the bitcoin in it is gone for good.">

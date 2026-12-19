@@ -97,7 +97,8 @@ async function deviceOf(state: TrezorState, wallet: TrezorWallet): Promise<Trezo
 /**
  * Run a call that may wait on a Trezor: say on the command line when it
  * waits on the device's own screen, and open Wallet when it asks the
- * computer for something (a PIN on its grid, a passphrase, a word), which
+ * computer for something (a PIN on its grid, a passphrase, a word, the
+ * code a Trezor Safe 7 shows to pair), which
  * Wallet's window asks the user. The command never answers for them.
  */
 async function onDevice<T>(ctx: CommandContext, bridge: TrezorBridge, deviceId: string, work: () => Promise<T>): Promise<T> {
@@ -113,7 +114,9 @@ async function onDevice<T>(ctx: CommandContext, bridge: TrezorBridge, deviceId: 
           ? 'Enter the PIN in Wallet'
           : prompt.kind === 'passphrase'
             ? 'Enter the passphrase in Wallet'
-            : 'Type the word in Wallet';
+            : prompt.kind === 'pairing'
+              ? 'Type the code the Trezor shows into Wallet'
+              : 'Type the word in Wallet';
     if (text !== last) ctx.progress?.({ text });
     last = text;
     if (prompt.kind !== 'button' && !opened) {
@@ -294,6 +297,10 @@ export const walletArea: Area = {
         id: d.id,
         name: d.label ?? d.name,
         model: d.name,
+        connection: d.connection,
+        connected: d.connected,
+        protocol: d.protocol,
+        pairing: d.pairing,
         firmware: d.firmware,
         setUp: d.initialized,
         pin: d.pinProtection,
@@ -305,7 +312,7 @@ export const walletArea: Area = {
       const wallets = state.wallets.map((w) => ({ name: w.name, model: w.model, hidden: w.hidden, accounts: w.accounts.length, pluggedIn: state.devices.some((d) => d.deviceId === w.deviceId) }));
       const lines = [
         ...(devices.length
-          ? devices.map((d) => `${d.name}\t${d.model}${d.firmware ? ` ${d.firmware}` : ''}\t${!d.setUp ? 'not set up' : [d.pin ? 'PIN' : 'no PIN', d.hiddenWallets ? 'hidden wallets on' : null, d.backedUp === false ? 'NOT BACKED UP' : null].filter(Boolean).join(', ')}`)
+          ? devices.map((d) => `${d.name}\t${d.model}${d.firmware ? ` ${d.firmware}` : ''}\t${d.connection === 'bluetooth' ? (d.connected ? 'Bluetooth' : 'Bluetooth, not connected') : d.connection === 'usb' ? 'USB' : 'emulator'}${d.pairing === 'unpaired' ? ', not paired' : ''}\t${!d.firmware && !d.setUp ? 'not read yet' : !d.setUp ? 'not set up' : [d.pin ? 'PIN' : 'no PIN', d.hiddenWallets ? 'hidden wallets on' : null, d.backedUp === false ? 'NOT BACKED UP' : null].filter(Boolean).join(', ')}`)
           : ['No Trezor is plugged in']),
         ...(wallets.length ? ['', 'Wallets:', ...wallets.map((w) => `${w.name}\t${w.accounts} account${w.accounts === 1 ? '' : 's'}${w.hidden ? ', hidden' : ''}${w.pluggedIn ? '' : ', not plugged in'}`)] : []),
       ];
@@ -495,6 +502,29 @@ export const walletArea: Area = {
       const device = findDevice(await bridge.state(), args.optString('device'));
       await attempt(() => bridge.lock(device.id));
       return { text: 'Locked' };
+    }),
+    command(
+      'wallet',
+      'trezor-pair',
+      'Connect to a Trezor, pairing with it first if it’s a Trezor Safe 7 Din isn’t paired with: it shows a code, which Wallet asks the user to type. One paired over Bluetooth in Settings → Bluetooth is connected',
+      [deviceParam],
+      async (args, ctx) => {
+        const bridge = trezor();
+        const device = findDevice(await bridge.state(), args.optString('device'));
+        const state = await onDevice(ctx, bridge, device.id, () => bridge.pair(device.id));
+        const after = state.devices.find((d) => d.id === device.id);
+        const name = after?.label ?? after?.name ?? device.name;
+        return {
+          data: { id: device.id, protocol: after?.protocol ?? null, pairing: after?.pairing ?? null },
+          text: after?.protocol === 'thp' ? `Paired with ${name}, and connected` : `Connected to ${name}, which doesn’t need pairing`,
+        };
+      },
+    ),
+    command('wallet', 'trezor-unpair', 'Forget Din’s pairing with a Trezor Safe 7: it pairs again, with a new code, the next time it connects', [deviceParam], async (args) => {
+      const bridge = trezor();
+      const device = findDevice(await bridge.state(), args.optString('device'));
+      await attempt(() => bridge.unpair(device.id));
+      return { text: `Forgot the pairing with ${device.label ?? device.name}` };
     }),
     command('wallet', 'trezor-backup', 'Back up a Trezor’s wallet: it shows the words on its own screen to write down', [deviceParam], async (args, ctx) => {
       const bridge = trezor();

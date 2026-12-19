@@ -46,6 +46,12 @@ const AGENT_PATH = '/pub/din/bluetooth/agent';
 const MAS_UUID = '00001132-0000-1000-8000-00805f9b34fb';
 /** The service a Trezor offers over Bluetooth LE (trezorlib's transport/ble.py). */
 const TREZOR_UUID = '8c000001-a59b-4d58-a9ad-073df69fa1b1';
+/** The Trezor's characteristics: the one written to it, and the one it notifies on. */
+const TREZOR_RX_UUID = '8c000002-a59b-4d58-a9ad-073df69fa1b1';
+const TREZOR_TX_UUID = '8c000003-a59b-4d58-a9ad-073df69fa1b1';
+const GATT_CHARACTERISTIC = 'org.bluez.GattCharacteristic1';
+/** How long a connected device's services take to be found. */
+const SERVICES_TIMEOUT_MS = 20_000;
 /** Apple's Bluetooth company ID, and its USB vendor ID, as Modalias gives them. */
 const APPLE_COMPANY = 0x004c;
 const APPLE_USB_VENDOR = 0x05ac;
@@ -150,6 +156,8 @@ let nextRequestId = 1;
 
 let sendToShell: (channel: string, payload?: unknown) => void = () => {};
 const listeners = new Set<() => void>();
+/** Who's following one object's property changes as they come (a Trezor's link). */
+const watchers = new Map<string, (iface: string, values: Map<string, unknown>) => void>();
 let emitTimer: NodeJS.Timeout | null = null;
 let lastSent = '';
 
@@ -322,6 +330,9 @@ async function load(b: DBusConnection): Promise<void> {
     }),
     b.subscribe({ sender: owner, interface: PROPERTIES, member: 'PropertiesChanged' }, (message: Message) => {
       const [iface, values, invalidated] = message.body as [string, Map<string, unknown>, string[]];
+      if (message.path) watchers.get(message.path)?.(iface, values);
+      // A characteristic's notifications aren't state: they go to their reader only.
+      if (iface === GATT_CHARACTERISTIC && values.has('Value')) return;
       const props = message.path ? objects.get(message.path)?.get(iface) : undefined;
       if (!props) return;
       for (const [key, value] of values) props.set(key, unwrap(value));
@@ -756,6 +767,148 @@ export async function bluetoothPhones(): Promise<BluetoothPhone[] | null> {
     });
   }
   return phones;
+}
+
+// ---------------------------------------------------------------------------
+// Trezors, for Wallet (trezor.mts)
+// ---------------------------------------------------------------------------
+
+export interface BluetoothTrezor {
+  path: string;
+  address: string;
+  name: string;
+  connected: boolean;
+}
+
+/**
+ * Trezors paired with this computer (in Settings → Bluetooth, where the
+ * Trezor's code is confirmed). Null when Bluetooth can't be reached.
+ */
+export async function bluetoothTrezors(): Promise<BluetoothTrezor[] | null> {
+  if (!(await connection()) || !bluezOwner) return null;
+  const out: BluetoothTrezor[] = [];
+  for (const [devicePath, ifaces] of objects) {
+    const props = ifaces.get(DEVICE);
+    if (!props || props.get('Paired') !== true || deviceKind(props) !== 'trezor') continue;
+    out.push({ path: devicePath, address: String(props.get('Address') ?? ''), name: deviceName(props), connected: props.get('Connected') === true });
+  }
+  return out;
+}
+
+/** What carries a Trezor's 244-byte packets over Bluetooth. */
+export interface TrezorGattLink {
+  write(packet: Uint8Array): Promise<void>;
+  read(): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
+
+export class BluetoothGone extends Error {
+  constructor() {
+    super('The Trezor disconnected from Bluetooth');
+  }
+}
+
+function characteristic(devicePath: string, uuid: string): string | null {
+  for (const [objectPath, ifaces] of objects) {
+    if (!objectPath.startsWith(`${devicePath}/`)) continue;
+    if (ifaces.get(GATT_CHARACTERISTIC)?.get('UUID') === uuid) return objectPath;
+  }
+  return null;
+}
+
+/** Wait until `ready()`, as BlueZ's objects change, for up to `ms`. */
+function until(ready: () => boolean, ms: number): Promise<boolean> {
+  if (ready()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      resolve(ready());
+    }, ms);
+    const unsubscribe = onBluetoothChanged(() => {
+      if (!ready()) return;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(true);
+    });
+  });
+}
+
+/**
+ * Open a paired Trezor's link: connect to it if it isn't, then write its RX
+ * characteristic (without a response, as Trezor's own tools do on Linux) and
+ * read what it notifies on TX. Only one link per Trezor at a time.
+ */
+export async function openTrezorGatt(devicePath: string): Promise<TrezorGattLink> {
+  if (!(await connection()) || !bluezOwner) throw new Error("Can't reach Bluetooth.");
+  const props = deviceProps(devicePath);
+  if (!props || deviceKind(props) !== 'trezor') throw new Error('That isn’t a Trezor paired with this computer');
+  if (props.get('Connected') !== true) await connect(devicePath);
+  const resolved = await until(
+    () => deviceProps(devicePath)?.get('ServicesResolved') === true && !!characteristic(devicePath, TREZOR_RX_UUID) && !!characteristic(devicePath, TREZOR_TX_UUID),
+    SERVICES_TIMEOUT_MS,
+  );
+  const rx = characteristic(devicePath, TREZOR_RX_UUID);
+  const tx = characteristic(devicePath, TREZOR_TX_UUID);
+  if (!resolved || !rx || !tx) throw new Error('The Trezor connected, but doesn’t offer its wallet over Bluetooth');
+  if (watchers.has(tx)) throw new Error('The Trezor is already in use');
+
+  const queue: Buffer[] = [];
+  let waiting: { resolve: (packet: Buffer) => void; reject: (error: Error) => void } | null = null;
+  let closed: Error | null = null;
+  const end = (error: Error) => {
+    if (closed) return;
+    closed = error;
+    watchers.delete(tx);
+    watchers.delete(devicePath);
+    waiting?.reject(error);
+    waiting = null;
+  };
+  watchers.set(tx, (iface, values) => {
+    if (iface !== GATT_CHARACTERISTIC) return;
+    const value = unwrap(values.get('Value'));
+    if (!(value instanceof Uint8Array)) return;
+    const packet = Buffer.from(value);
+    if (waiting) {
+      const { resolve } = waiting;
+      waiting = null;
+      resolve(packet);
+    } else queue.push(packet);
+  });
+  watchers.set(devicePath, (iface, values) => {
+    if (iface === DEVICE && values.has('Connected') && unwrap(values.get('Connected')) !== true) end(new BluetoothGone());
+  });
+  try {
+    await call('StartNotify', tx, GATT_CHARACTERISTIC);
+  } catch (error) {
+    end(new BluetoothGone());
+    throw explain(error);
+  }
+  return {
+    write: async (packet) => {
+      if (closed) throw closed;
+      try {
+        await call('WriteValue', rx, GATT_CHARACTERISTIC, 'aya{sv}', [Buffer.from(packet), new Map([['type', new Variant('s', 'command')]])]);
+      } catch (error) {
+        if (deviceProps(devicePath)?.get('Connected') !== true) {
+          end(new BluetoothGone());
+          throw closed!;
+        }
+        throw explain(error);
+      }
+    },
+    read: () => {
+      if (queue.length) return Promise.resolve(queue.shift()!);
+      if (closed) return Promise.reject(closed);
+      return new Promise((resolve, reject) => {
+        waiting = { resolve, reject };
+      });
+    },
+    close: async () => {
+      if (closed) return;
+      end(new BluetoothGone());
+      await call('StopNotify', tx, GATT_CHARACTERISTIC).catch(() => {});
+    },
+  };
 }
 
 /** Hear when anything about Bluetooth's devices changes. */
