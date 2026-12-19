@@ -274,6 +274,11 @@ export interface PasswordsDesktopBridge extends PasswordsBridge {
   fillPage(wcId: number, id: string): Promise<PageFill>;
   /** Fill a login's current verification code into a page's code field, in its frames on the login's site. */
   fillPageCode(wcId: number, id: string): Promise<PageFill>;
+  /**
+   * Fill the newest verification code from the user's texts or mail (those the autofill offers) into a page's code
+   * field, waiting up to `wait` ms for one if none came lately. `sent` says whose it was, never the code.
+   */
+  fillPageRecentCode(wcId: number, wait: number): Promise<PageFill & { sent: { source: 'messages' | 'mail'; from: string; time: number } | null }>;
   choose(requestId: number, choice: SuggestionChoice): Promise<void>;
   highlight(requestId: number, highlighted: boolean): Promise<void>;
   answerOffer(offerId: number, answer: 'save' | 'never' | 'dismiss', username?: string): Promise<void>;

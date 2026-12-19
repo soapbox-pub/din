@@ -119,9 +119,13 @@ not the first: they asked you to do the task.
    address is on the login's own site (its host, or a subdomain of it, such
    as `idmsa.apple.com` for an apple.com login): never type it into any
    other page.
-3. A verification code: `din browser fill-login --code` when the login has
-   one, or `din passwords read <id> --field otp` and type it. A code sent to
-   their phone or email: check `din mail` first for an emailed one.
+3. A verification code: `din browser fill-login --code`. It fills the
+   login's own code when Passwords has one; otherwise the code the site
+   just texted to the user's phone (Messages, `din phone`) or emailed them
+   (`din mail`), waiting a couple of minutes for it to arrive. Press the
+   button that sends the code first (choosing the phone number if the site
+   asks), then run it. If it finds none, `din phone conversations` and
+   `din mail list` show what came: read the code there and type it.
 
 Pages that remember the browser often skip the code once the password is
 right; try before assuming you'll need the user.
@@ -132,7 +136,8 @@ Hand the tab over only for what you can't do:
 din browser hand-off --reason "Apple wants the code it sent to your iPhone" --wait
 ```
 
-A code that only reached their phone, a captcha, a passkey, a login that
+A code that reached none of their phones or inboxes on this computer (an
+authenticator app's, say), a captcha, a passkey, a login that
 isn't in Passwords (or that the site rejects: say so, rather than retrying
 and locking the account), a choice only they can make on the page (a seat
 map), or one last look before something that can't be undone. Say exactly

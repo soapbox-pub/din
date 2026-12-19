@@ -423,7 +423,7 @@ din browser text                        # its text, to read it
 din browser show                        # in front of the user: that tab, its window becoming theirs
 din browser hand-off --reason "Sign in with your code" --wait
 din browser fill-login                  # the login Passwords has for the page's site (asks on screen)
-din browser fill-login --code           # its current verification code, into the code field
+din browser fill-login --code           # its current verification code, or the one the site texted or emailed
 ```
 
 `fill-login` signs in as the browser's autofill does (`fillPage` in
@@ -437,6 +437,17 @@ in its own state may put its own back), and the command says field by field
 what went in: a username alone means the page asks for the password on its
 next step, and nothing at all is an error naming what to do next. Values go in
 as typing does (`execCommand('insertText')`), so such pages take them.
+
+`fill-login --code` fills the login's own verification code when Passwords
+has one. Otherwise (no login for the site, or one without a code) it fills the
+code the site sent the user: the newest of those the autofill offers below a
+code field, from a text on a phone with `din phone fill-codes` on or new mail
+in an account with `din mail fill-codes` on, sent in the last 10 minutes
+(`fillPageRecentCode`, from `electron/verification-codes.mts`). With none yet
+it waits up to two minutes for one to arrive. The code goes from main into the
+tab's frames of the page's own origin, never through the Assistant; the
+command says whose text or email it was and how long ago it came, so a code
+older than the one the site just sent can be noticed and filled again.
 
 `type --focused` types into whatever has the keyboard, in whichever frame:
 `snapshot` and refs reach only the top frame, so a sign-in form inside

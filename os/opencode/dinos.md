@@ -30,8 +30,10 @@ Check there before asking the user for a credential they may have saved.
 To sign in on a web page, use `din browser fill-login`: it fills the login
 into its own site only, and says what went in. When it can't, read the
 password yourself and type it into that site (the `browser` skill says
-how), rather than handing the sign-in back to the user: only a code that
-reached their phone alone, a captcha or a passkey is theirs.
+how), rather than handing the sign-in back to the user. A code the site
+texts or emails them is yours too: `din browser fill-login --code` fills
+it from their phone's texts (`din phone`) or their mail (`din mail`).
+Only a code that reaches neither, a captcha or a passkey is theirs.
 
 ## Your commands share the processor
 

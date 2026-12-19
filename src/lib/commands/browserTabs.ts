@@ -1,7 +1,7 @@
 import { getAgentBrowserBridge, isHandedOff, type AgentBrowserBridge, type AgentTab, type HandedOff } from '@/lib/agentBrowser';
 import { browserWindow, browserWindows, findBrowserTab, keepingFocus, whenBrowser, type BrowserTabRow, type BrowserWindowHandle } from '@/lib/browserTabs';
 import type { WindowState } from '@/hooks/useWindows';
-import { getPasswordsDesktopBridge, type PasswordSummary } from '@/lib/passwords';
+import { getPasswordsDesktopBridge, type PasswordsDesktopBridge, type PasswordSummary } from '@/lib/passwords';
 import { allowed, assistantSession, itemName, vault } from './passwords';
 import { resolvePath } from './parse';
 import { CommandError, type Command, type CommandContext, type Param } from './types';
@@ -182,6 +182,33 @@ function chooseLogin(logins: PasswordSummary[], query: string | undefined, site:
   }
   if (found.length > 1) throw new CommandError(`More than one login is saved for ${site}; say which by its id:\n${lines(found)}`);
   return found[0];
+}
+
+/** How long fill-login --code waits for a texted or emailed code to arrive, when none came lately. */
+const CODE_WAIT_MS = 2 * 60_000;
+
+/**
+ * Fill the code a site just texted or emailed the user into its page, as the
+ * autofill offers it below the code field (din phone fill-codes, din mail
+ * fill-codes): the Assistant never reads it, and the user never types it.
+ */
+async function fillTextedCode(passwords: PasswordsDesktopBridge, row: Row & { id: number }, site: string) {
+  const fill = await keepingFocus(row.id, () => call(passwords.fillPageRecentCode(row.id, CODE_WAIT_MS)));
+  if (!fill.sent) {
+    throw new CommandError(
+      `No verification code reached the user’s phone or mail in the last 10 minutes, nor in the ${CODE_WAIT_MS / 60_000} minutes waited. Check that the site sent one (din phone refresh, din phone conversations, din mail list) and that din phone fill-codes or din mail fill-codes is on.`,
+    );
+  }
+  const where = fill.sent.source === 'messages' ? `the text from ${fill.sent.from}` : `the email from ${fill.sent.from}`;
+  const ago = Math.max(0, Math.round((Date.now() - fill.sent.time) / 60_000));
+  const when = ago === 0 ? 'just now' : `${ago} min ago`;
+  if (!fill.code) {
+    throw new CommandError(`Found no verification code field on ${site} that took the code in ${where} (${when}). If the page is still on an earlier step, finish it and run this again.`);
+  }
+  return {
+    data: { tab: tabData(row), filled: ['code'], source: fill.sent.source, from: fill.sent.from, sent: fill.sent.time, frames: fill.frames },
+    text: `Filled the code in ${where} (${when}) into ${site}: submit the form now. If the site sent a newer one since, run this again once it arrives.\n${tabLine(row)}`,
+  };
 }
 
 function host(url: string): string {
@@ -530,21 +557,28 @@ export const browserTabCommands: Command[] = [
     const { result, opened } = submit ? await noticingOpened(ctx, typing) : { result: await typing(), opened: [] };
     return acted(ctx, row, result, 'Typed', opened);
   }),
-  command('browser', 'fill-login', 'Sign in with a login saved in Passwords, as the browser’s autofill does: its username and password go into the page’s login form only if the page is on the login’s own site, never through the Assistant (asks the user on screen first, once for each login); --code fills its verification code instead', [
+  command('browser', 'fill-login', 'Sign in with a login saved in Passwords, as the browser’s autofill does: its username and password go into the page’s login form only if the page is on the login’s own site, never through the Assistant (asks the user on screen first, once for each login); --code fills its verification code instead, or the code the site just texted or emailed the user', [
     { name: 'item', type: 'string', positional: true, optional: true, help: 'Which saved login, by its id (din passwords list) or words of its title or username; the one saved for the page’s site, if left out' },
     TAB,
-    { name: 'code', type: 'boolean', optional: true, help: 'Fill the login’s current verification code into the page’s code field instead' },
+    { name: 'code', type: 'boolean', optional: true, help: 'Fill a verification code into the page’s code field instead: the login’s own, or else the newest one texted to the user’s phone or emailed to them in the last 10 minutes (waiting for one to arrive)' },
   ], async (args, ctx) => {
     const session = assistantSession(ctx);
-    await vault(ctx);
     const passwords = need(getPasswordsDesktopBridge(), 'Passwords');
     const row = await target(ctx, args.optString('tab'));
     const url = row.state?.url || row.url;
     const site = host(url);
+    const code = args.optBool('code') === true;
+    // A code the site sent to the phone or an inbox needs no login of its
+    // own: it's the one the browser's autofill offers below the code field.
+    if (code && !args.optString('item')) {
+      const logins = await call(passwords.siteLogins(url)).catch((): PasswordSummary[] => []);
+      const usable = logins.filter((l) => l.kind === 'login');
+      if (!(usable.length === 1 && usable[0].otp)) return fillTextedCode(passwords, row, site);
+    }
+    await vault(ctx);
     const logins = await call(passwords.siteLogins(url));
     const item = chooseLogin(logins, args.optString('item'), site);
-    const code = args.optBool('code') === true;
-    if (code && !item.otp) throw new CommandError(`${itemName(item)} has no verification code`);
+    if (code && !item.otp) return fillTextedCode(passwords, row, site);
     const who = item.username || itemName(item);
     const ok = await allowed(ctx, session, item, [code ? 'fill-code' : 'fill'], {
       title: code ? `Fill in ${itemName(item)}’s verification code on ${site}?` : `Sign in to ${site} as ${who}?`,

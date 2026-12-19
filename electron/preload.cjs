@@ -2480,6 +2480,8 @@ expose('passwords', {
   fillPage: (wcId, id) => ipcRenderer.invoke('passwords:fill-page', wcId, id),
   /** @param {number} wcId @param {string} id */
   fillPageCode: (wcId, id) => ipcRenderer.invoke('passwords:fill-page-code', wcId, id),
+  /** @param {number} wcId @param {number} wait */
+  fillPageRecentCode: (wcId, wait) => ipcRenderer.invoke('passwords:fill-page-recent-code', wcId, wait),
   /** @param {number} requestId @param {unknown} choice */
   choose: (requestId, choice) => ipcRenderer.invoke('passwords:choose', requestId, choice),
   /** @param {number} requestId @param {boolean} highlighted */

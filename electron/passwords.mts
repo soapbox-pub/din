@@ -63,7 +63,7 @@ import type { Kdbx, KdbxEntry, KdbxGroup } from 'kdbxweb';
 import { getDomain } from 'tldts-experimental';
 import type { KdfRequest } from './passwords-kdf.mts';
 import { parseCsvExport, parseJsonExport, type ImportedItem, type ParsedExport } from './passwords-import.mts';
-import { onCode, recentCodes } from './verification-codes.mts';
+import { onCode, recentCodes, type CodeSource, type VerificationCode } from './verification-codes.mts';
 import { CARD_FIELDS, CARD_TAG, cardSummary, digitsOf, formatExpiry, luhn, parseCard, parseExpiry, readCard, type CardDetails, type CardSummary } from './passwords-cards.mts';
 import { sealingMethod, seal, unseal } from './sealing.mts';
 import { deleteSecret, lookupSecret, storeSecret, type SecretLookup } from './secret-service.mts';
@@ -2110,6 +2110,46 @@ function fillPageCode(wcId: unknown, id: unknown): Promise<FillResult> {
   return fillFrames(framesFor(wcId, entry), 'passwords:fill-code', { code: totp(uri) });
 }
 
+/** What filling a code from a text or an email did, and whose code it was. */
+export interface CodeFillResult extends FillResult {
+  /** Who sent it and when, without the code: null when none came. */
+  sent: { source: CodeSource; from: string; time: number } | null;
+}
+
+/**
+ * Fill the newest verification code from the user's texts or mail (those
+ * the autofill offers, verification-codes.mts) into a page's code field,
+ * in its frames of the page's own origin (din browser fill-login --code, on
+ * a page whose code went to the phone or an inbox rather than Passwords).
+ * With none lately, waits up to `wait` ms for one to arrive.
+ */
+async function fillPageRecentCode(wcId: unknown, wait: unknown): Promise<CodeFillResult> {
+  const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
+  if (!contents || contents.isDestroyed() || !options?.isAutofillGuest(contents)) {
+    return { frames: 0, username: false, password: false, code: false, sent: null };
+  }
+  let found: VerificationCode | undefined = recentCodes()[0];
+  if (!found) {
+    const ms = typeof wait === 'number' && wait > 0 ? Math.min(wait, 5 * 60_000) : 0;
+    found = await new Promise<VerificationCode | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        off();
+        resolve(undefined);
+      }, ms);
+      const off = onCode((code) => {
+        clearTimeout(timer);
+        off();
+        resolve(code);
+      });
+    });
+  }
+  if (!found || contents.isDestroyed()) return { frames: 0, username: false, password: false, code: false, sent: null };
+  const origin = originOf(contents.mainFrame.url);
+  const frames = contents.mainFrame.framesInSubtree.filter((frame) => isWebUrl(frame.url) && originOf(frame.url) === origin);
+  const result = await fillFrames(frames, 'passwords:fill-code', { code: found.code });
+  return { ...result, sent: { source: found.source, from: found.from, time: found.time } };
+}
+
 async function answerOffer(offerId: unknown, answer: unknown, username: unknown): Promise<void> {
   const offer = typeof offerId === 'number' ? offers.get(offerId) : undefined;
   if (!offer) return;
@@ -2306,6 +2346,10 @@ export function registerPasswordsHandlers(opts: Options): void {
   ipcMain.handle('passwords:fill-page-code', (event, wcId: unknown, id: unknown) => {
     assertDesktop(event);
     return fillPageCode(wcId, id);
+  });
+  ipcMain.handle('passwords:fill-page-recent-code', (event, wcId: unknown, wait: unknown) => {
+    assertDesktop(event);
+    return fillPageRecentCode(wcId, wait);
   });
   ipcMain.handle('passwords:choose', (event, requestId: unknown, choice: unknown) => {
     assertDesktop(event);
