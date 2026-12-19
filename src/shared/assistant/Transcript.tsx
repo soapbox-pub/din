@@ -178,8 +178,32 @@ function stepsLive(steps: Step[]): boolean {
   return steps.some(toolRunning) || (last?.type === 'reasoning' && !last.time?.completed);
 }
 
+/** Tools that wait on the user: their own panel asks, below the transcript. */
+const ASKS_USER = /^question$|(^|__)ask_secret$/;
+
+/**
+ * The question (or secret) the turn is waiting on the user for: its last
+ * step, still running. Then the turn reads as ended: the prose before it is
+ * the reply, the question itself is in its panel, and the clock stops.
+ */
+function waitingOnUser(list: Block[]): Step | undefined {
+  const tail = list[list.length - 1];
+  const step = tail?.kind === 'steps' ? tail.steps[tail.steps.length - 1] : undefined;
+  return step?.type === 'tool' && ASKS_USER.test(step.name) && toolRunning(step) ? step : undefined;
+}
+
+/** `list` without the step it's waiting on the user in. */
+function withoutAsk(list: Block[], ask: Step): Block[] {
+  const tail = list[list.length - 1];
+  if (tail?.kind !== 'steps') return list;
+  const steps = tail.steps.filter((s) => s !== ask);
+  return steps.length > 0 ? [...list.slice(0, -1), { ...tail, steps }] : list.slice(0, -1);
+}
+
 function workingLabel(turn: TurnEntry, now: number): string {
   const list = blocks(turn.items);
+  const ask = waitingOnUser(list);
+  if (ask?.type === 'tool') return `Worked for ${duration(Math.max(0, ask.time.created - turn.start))} · Waiting for you`;
   const tail = list[list.length - 1];
   const tailSteps = tail?.kind === 'steps' ? tail.steps : [];
   const step = stepsLive(tailSteps) ? activeLabel(tailSteps) : tail?.kind === 'text' ? 'Writing…' : 'Thinking…';
@@ -461,13 +485,20 @@ function Turn({
 }) {
   const [open, setOpen] = useState(false);
   const tasks = useContext(TasksContext);
-  const now = useNow(working);
   const assistants = turn.items.filter((m): m is AssistantMessage => m.type === 'assistant');
   const lastMessage = assistants[assistants.length - 1];
-  const list = blocks(turn.items);
+  const all = blocks(turn.items);
+  // Waiting on the user's answer, the turn reads as ended: what it wrote
+  // before asking is its reply, and the question is in its own panel.
+  const ask = working ? waitingOnUser(all) : undefined;
+  const asked = ask?.type === 'tool' ? ask.time.created : undefined;
+  const list = ask ? withoutAsk(all, ask) : all;
+  // Working, and not just waiting for the user's answer.
+  const busy = working && !ask;
+  const now = useNow(busy);
   const tail = list[list.length - 1];
   // The trailing group narrates the work while a step in it is still going.
-  const live = working && tail?.kind === 'steps' && stepsLive(tail.steps);
+  const live = busy && tail?.kind === 'steps' && stepsLive(tail.steps);
 
   // The reply is the prose after the last step; everything before it is the work.
   const cut = replyCut(list);
@@ -477,22 +508,23 @@ function Turn({
   const reply = replyText(after);
 
   const outcome = turn.idle?.outcome ?? (lastMessage?.error ? 'failed' : 'succeeded');
-  const end = turn.idle?.time.created ?? Math.max(turn.start, ...assistants.map((m) => m.time.completed ?? m.time.created));
+  const end = turn.idle?.time.created ?? asked ?? Math.max(turn.start, ...assistants.map((m) => m.time.completed ?? m.time.created));
   const elapsed = duration(Math.max(0, end - turn.start));
   // While what it's doing shows elsewhere, the line is only the way into the steps.
-  const quiet = working && workElsewhere;
+  const quiet = busy && workElsewhere;
   let label: string;
   if (quiet) label = doneLabel(work.flatMap((block) => (block.kind === 'steps' ? block.steps : [])));
-  else if (working) label = workingLabel(turn, now);
+  else if (busy) label = workingLabel(turn, now);
+  else if (ask) label = `Worked for ${elapsed} · Waiting for you`;
   else if (outcome === 'interrupted') label = `Stopped after ${elapsed}`;
   else if (outcome === 'failed') label = `Failed after ${elapsed}`;
   else label = `Worked for ${elapsed}`;
   // What it left running keeps the line spinning after the turn is over.
-  const leftRunning = working
+  const leftRunning = busy
     ? 0
     : work.reduce((n, block) => n + (block.kind === 'steps' ? block.steps.filter((s) => stillRunning(s, tasks)).length : 0), 0);
   if (leftRunning > 0) label += ` · ${stillRunningLabel(leftRunning)}`;
-  const spinning = (working && !quiet) || leftRunning > 0;
+  const spinning = (busy && !quiet) || leftRunning > 0;
 
   const render = (block: Block) => {
     if (block.kind === 'text') return <Markdown key={block.key} text={block.text} />;
@@ -504,7 +536,7 @@ function Turn({
   const summary = (
     <>
       {spinning && <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />}
-      <Shimmer active={working && !quiet} className="min-w-0 truncate">{label}</Shimmer>
+      <Shimmer active={busy && !quiet} className="min-w-0 truncate">{label}</Shimmer>
     </>
   );
 
@@ -512,7 +544,7 @@ function Turn({
     <div className="flex min-w-0 flex-col gap-4">
       {work.length > 0 ? (
         <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleTrigger className={cn(TRIGGER, 'max-w-full')} title={working ? undefined : `Finished ${fullTime(end)}`}>
+          <CollapsibleTrigger className={cn(TRIGGER, 'max-w-full')} title={busy ? undefined : `Finished ${fullTime(end)}`}>
             {summary}
             <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
           </CollapsibleTrigger>
@@ -521,8 +553,8 @@ function Turn({
           </CollapsibleContent>
         </Collapsible>
       ) : (
-        ((working && !quiet) || (!working && outcome !== 'succeeded')) && (
-          <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground" title={working ? undefined : `Finished ${fullTime(end)}`}>
+        ((busy && !quiet) || !!ask || (!busy && outcome !== 'succeeded')) && (
+          <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground" title={busy ? undefined : `Finished ${fullTime(end)}`}>
             {summary}
           </p>
         )
@@ -539,12 +571,12 @@ function Turn({
       {turn.idle?.outcome === 'failed' && turn.idle.error && (
         <ErrorBanner message={turn.idle.error.message ?? 'The assistant stopped with an error'} />
       )}
-      {working && lastMessage?.retry && (
+      {busy && lastMessage?.retry && (
         <p className="text-xs text-muted-foreground">
           Retrying (attempt {lastMessage.retry.attempt})… {lastMessage.retry.error.message}
         </p>
       )}
-      {!working && reply && (
+      {!busy && reply && (
         <div
           className={cn(
             '-ml-2 -mt-2 flex',
