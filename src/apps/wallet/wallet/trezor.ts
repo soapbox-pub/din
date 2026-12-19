@@ -4,7 +4,7 @@
  * each Trezor account's balance, history, coins and fee rates.
  */
 import { useEffect, useMemo } from 'react';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TrezorAccount, TrezorBridge, TrezorState, TrezorWallet } from '@/lib/trezor';
 import { useDin, useDocumentVisible } from '@/sdk/react';
 import { getAccount, getFeeRates, getUtxos, type AccountTx } from '@/shared/blockbook';
@@ -64,6 +64,47 @@ export function useTrezorAccount(server: string | null, wallet: TrezorWallet, ac
   return { ...query, info: first, transactions };
 }
 
+/** The key `useTrezorBalances` gives an account's balance by. */
+export function balanceKey(wallet: TrezorWallet, account: TrezorAccount): string {
+  return `${wallet.key}/${account.path}`;
+}
+
+/**
+ * Every account's balance in sats (confirmed and on its way), by
+ * `balanceKey`, for the device picker and the sidebar: read from its xpub,
+ * so a wallet whose Trezor isn't connected has one too.
+ */
+export function useTrezorBalances(server: string | null, wallets: TrezorWallet[]): Map<string, number> {
+  const visible = useDocumentVisible();
+  const list = wallets.flatMap((wallet) => wallet.accounts.map((account) => ({ key: balanceKey(wallet, account), descriptor: accountDescriptor(account, wallet.fingerprint) })));
+  return useQueries({
+    queries: list.map(({ descriptor }) => ({
+      queryKey: [...KEY, 'balance', server, descriptor],
+      queryFn: ({ signal }: { signal: AbortSignal }) => getAccount(server, descriptor, { pageSize: 1, signal }).then((info) => info.balance + info.pending),
+      refetchInterval: visible ? REFRESH_MS : (false as const),
+      staleTime: 10_000,
+    })),
+    combine: (results) => {
+      const byAccount = new Map<string, number>();
+      results.forEach((r, i) => {
+        if (r.data !== undefined) byAccount.set(list[i].key, r.data);
+      });
+      return byAccount;
+    },
+  });
+}
+
+/** A wallet's total, once every one of its accounts' balances is known. */
+export function walletTotal(balances: Map<string, number>, wallet: TrezorWallet): number | null {
+  let total = 0;
+  for (const account of wallet.accounts) {
+    const sats = balances.get(balanceKey(wallet, account));
+    if (sats === undefined) return null;
+    total += sats;
+  }
+  return total;
+}
+
 /** An account's unspent coins. */
 export function useTrezorUtxos(server: string | null, wallet: TrezorWallet, account: TrezorAccount) {
   const descriptor = accountDescriptor(account, wallet.fingerprint);
@@ -90,6 +131,7 @@ export function useRefreshTrezor(): () => Promise<void> {
   return () =>
     Promise.all([
       client.invalidateQueries({ queryKey: [...KEY, 'account'] }),
+      client.invalidateQueries({ queryKey: [...KEY, 'balance'] }),
       client.invalidateQueries({ queryKey: [...KEY, 'utxos'] }),
       client.invalidateQueries({ queryKey: [...KEY, 'state'] }),
     ]).then(() => {});

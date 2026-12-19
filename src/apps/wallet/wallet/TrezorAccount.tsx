@@ -11,7 +11,7 @@ import type { TrezorAccount, TrezorDevice, TrezorWallet } from '@/lib/trezor';
 import { cn, middleEllipsis } from '@/lib/utils';
 import { EmptyState, PillButton, SegmentedControl, StatusPill } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
-import { bitcoinUri, formatBtc, formatSats, formatUsd, parseRecipient } from '@/shared/bitcoin';
+import { bitcoinUri, formatBtc, formatUsd, parseRecipient } from '@/shared/bitcoin';
 import { explorerUrl } from '@/shared/esplora';
 import { toast } from '@/shared/toast';
 import {
@@ -28,6 +28,8 @@ import {
 import { ActivityRow, RowsSkeleton } from './Activity';
 import { parseAmount, showAmount, SPEEDS, type Speed, type Unit } from './amounts';
 import { usePrice } from './data';
+import { amountLines, amountLabel } from './amounts';
+import { BalanceHero, Money } from './Money';
 import { useBlockbookFees, useRefreshTrezor, useTrezorAccount, useTrezorBridge, useTrezorUtxos } from './trezor';
 import { TrezorConfirmBar } from './TrezorPrompts';
 
@@ -94,17 +96,11 @@ export function TrezorActivityView({ server, wallet, account, onView }: AccountP
           </h2>
           {info ? (
             <>
-              <p className="mt-1 font-[family-name:var(--font-title)] text-5xl font-semibold tracking-tight tabular-nums text-foreground">
-                {formatBtc(total)} <span className="text-2xl font-medium text-muted-foreground">BTC</span>
-              </p>
-              <p className="mt-1 text-lg text-muted-foreground tabular-nums">
-                {price ? `${formatUsd(total, price)} · ` : ''}
-                {formatSats(total)}
-              </p>
+              <BalanceHero sats={total} price={price} />
               {info.pending !== 0 && (
                 <StatusPill className="mt-3">
                   <Clock className="size-3" aria-hidden />
-                  {info.pending > 0 ? `${formatBtc(info.pending)} BTC on its way` : `${formatBtc(-info.pending)} BTC leaving, waiting to confirm`}
+                  {info.pending > 0 ? `${amountLabel(info.pending, price)} on its way` : `${amountLabel(-info.pending, price)} leaving, waiting to confirm`}
                 </StatusPill>
               )}
             </>
@@ -362,11 +358,12 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-md flex-col items-center px-6 pt-16 pb-8 text-center">
           <CircleCheck className="size-14 text-ink-accent" strokeWidth={1.5} aria-hidden />
-          <h2 className="mt-4 font-[family-name:var(--font-title)] text-2xl font-semibold text-foreground">Sent {formatBtc(sent.plan.amount)} BTC</h2>
+          <h2 className="mt-4 font-[family-name:var(--font-title)] text-2xl font-semibold text-foreground">Sent {amountLines(sent.plan.amount, price).primary}</h2>
+          {price ? <p className="mt-1 text-sm text-muted-foreground tabular-nums">{formatBtc(sent.plan.amount)} BTC</p> : null}
           <p className="mt-2 text-sm text-muted-foreground">
             It’s on its way to <span className="font-mono break-all">{sent.to}</span>, and confirms once a block includes it.
           </p>
-          <p className="mt-1 text-sm text-muted-foreground">Network fee: {formatSats(sent.plan.fee)}</p>
+          <p className="mt-1 text-sm text-muted-foreground">Network fee: {amountLabel(sent.plan.fee, price)}</p>
           <div className="mt-8 flex flex-wrap justify-center gap-2">
             <PillButton variant="primary" onClick={onDone}>
               Done
@@ -477,9 +474,9 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
             <p className="px-1 text-sm text-muted-foreground tabular-nums">
               {(() => {
                 const sats = max ? (preview && 'plan' in preview ? preview.plan.amount : null) : parseAmount(amountText, unit);
-                const worth = sats && price ? `${formatUsd(sats, price)} · ` : '';
+                const worth = sats && price ? `${formatUsd(sats, price)}. ` : '';
                 return utxos.data
-                  ? `${worth}${formatBtc(available)} BTC ${coinControl ? 'in the coins picked' : 'available'}`
+                  ? `${worth}${amountLabel(available, price)} ${coinControl ? 'in the coins picked' : 'available'}`
                   : utxos.isError
                     ? 'The balance couldn’t be loaded'
                     : 'Loading the balance…';
@@ -529,7 +526,7 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
                               <span className="block truncate font-mono text-xs text-foreground">{middleEllipsis(u.address, 26)}</span>
                               <span className="block truncate text-xs text-muted-foreground">{label ?? (u.confirmations ? `${u.confirmations.toLocaleString()} confirmations` : 'Waiting to confirm')}</span>
                             </span>
-                            <span className="shrink-0 text-sm tabular-nums">{formatBtc(u.value)}</span>
+                            <Money sats={u.value} price={price} />
                           </label>
                         </li>
                       );
@@ -545,23 +542,17 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
                 <dl className="space-y-1.5 tabular-nums">
                   <div className="flex justify-between gap-4">
                     <dt className="text-muted-foreground">Network fee</dt>
-                    <dd>
-                      {formatSats(preview.plan.fee)}
-                      {price ? ` · ${formatUsd(preview.plan.fee, price)}` : ''}
-                    </dd>
+                    <dd>{amountLabel(preview.plan.fee, price)}</dd>
                   </div>
                   {preview.plan.change > 0 && (
                     <div className="flex justify-between gap-4">
                       <dt className="text-muted-foreground">Back to the account</dt>
-                      <dd>{formatBtc(preview.plan.change)} BTC</dd>
+                      <dd>{amountLabel(preview.plan.change, price)}</dd>
                     </div>
                   )}
                   <div className="flex justify-between gap-4 font-medium">
                     <dt>Total</dt>
-                    <dd>
-                      {formatBtc(preview.plan.amount + preview.plan.fee)} BTC
-                      {price ? ` · ${formatUsd(preview.plan.amount + preview.plan.fee, price)}` : ''}
-                    </dd>
+                    <dd>{amountLabel(preview.plan.amount + preview.plan.fee, price)}</dd>
                   </div>
                 </dl>
               ) : (

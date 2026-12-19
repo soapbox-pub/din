@@ -4,10 +4,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn, middleEllipsis } from '@/lib/utils';
 import { EmptyState, PillButton, StatusPill } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
-import { formatBtc, formatSats, formatUsd } from '@/shared/bitcoinAmounts';
 import { explorerUrl, type Activity as ActivityItem } from '@/shared/esplora';
 import { toast } from '@/shared/toast';
 import { useActivity, useBalance, usePrice } from './data';
+import { amountLabel } from './amounts';
+import { BalanceHero, Money } from './Money';
 
 const DAY_MS = 86_400_000;
 
@@ -67,8 +68,8 @@ function ActivityMenuItems({ item, onLabel }: { item: ActivityItem; onLabel?: ()
 /** A transaction in a list: what it did, when, with whom, and its own label if it has one. */
 export function ActivityRow({ item, price, label: own, onLabel }: { item: ActivityItem; price: number | null | undefined; label?: string; onLabel?: () => void }) {
   const received = item.net >= 0;
-  const Icon = !item.confirmed ? Clock : received ? ArrowDownLeft : ArrowUpRight;
-  const label = own || (received ? 'Received' : 'Sent');
+  const Icon = received ? ArrowDownLeft : ArrowUpRight;
+  const label = own || (received ? (item.confirmed ? 'Received' : 'Receiving') : item.confirmed ? 'Sent' : 'Sending');
   return (
     <li>
       <ContextMenu>
@@ -79,8 +80,19 @@ export function ActivityRow({ item, price, label: own, onLabel }: { item: Activi
             title="View on mempool.space"
             className={cn('flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-foreground/5', focusRing)}
           >
-            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-ink-accent">
-              <Icon className="size-4.5" strokeWidth={1.75} aria-hidden />
+            {/* Received is green, sent the text's own color; one still waiting has a clock on it. */}
+            <span
+              className={cn(
+                'relative grid size-10 shrink-0 place-items-center rounded-full',
+                received ? 'bg-success/15 text-success' : 'bg-foreground/[0.07] text-foreground/80',
+              )}
+            >
+              <Icon className="size-4.5" strokeWidth={2} aria-hidden />
+              {!item.confirmed && (
+                <span className="absolute -right-0.5 -bottom-0.5 grid size-4.5 place-items-center rounded-full bg-background text-muted-foreground">
+                  <Clock className="size-3.5" strokeWidth={2} aria-label="Waiting to confirm" />
+                </span>
+              )}
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium text-foreground">{label}</span>
@@ -89,15 +101,7 @@ export function ActivityRow({ item, price, label: own, onLabel }: { item: Activi
                 {item.counterparty && <> · {received ? 'from' : 'to'} <span className="font-mono">{middleEllipsis(item.counterparty, 18)}</span></>}
               </span>
             </span>
-            <span className="shrink-0 text-right tabular-nums">
-              <span className="block text-sm font-medium text-foreground">
-                {received ? '+' : '−'}
-                {formatBtc(Math.abs(item.net))} BTC
-              </span>
-              <span className="block text-xs text-muted-foreground">
-                {price ? formatUsd(Math.abs(item.net), price) : formatSats(Math.abs(item.net))}
-              </span>
-            </span>
+            <Money sats={item.net} price={price} sign={received ? '+' : '−'} primaryClassName={cn(received && 'text-success', !item.confirmed && 'opacity-70')} />
           </button>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-60">
@@ -139,19 +143,13 @@ export function ActivityView({ address, onSend, onReceive }: { address: string; 
           <h2 className="text-sm font-medium text-muted-foreground">Balance</h2>
           {balance.data ? (
             <>
-              <p className="mt-1 font-[family-name:var(--font-title)] text-5xl font-semibold tracking-tight tabular-nums text-foreground">
-                {formatBtc(total)} <span className="text-2xl font-medium text-muted-foreground">BTC</span>
-              </p>
-              <p className="mt-1 text-lg text-muted-foreground tabular-nums">
-                {price ? `${formatUsd(total, price)} · ` : ''}
-                {formatSats(total)}
-              </p>
+              <BalanceHero sats={total} price={price} />
               {balance.data.pending !== 0 && (
                 <StatusPill className="mt-3">
                   <Clock className="size-3" aria-hidden />
                   {balance.data.pending > 0
-                    ? `${formatBtc(balance.data.pending)} BTC on its way`
-                    : `${formatBtc(-balance.data.pending)} BTC leaving, waiting to confirm`}
+                    ? `${amountLabel(balance.data.pending, price)} on its way`
+                    : `${amountLabel(-balance.data.pending, price)} leaving, waiting to confirm`}
                 </StatusPill>
               )}
             </>

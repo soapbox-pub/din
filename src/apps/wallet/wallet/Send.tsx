@@ -5,10 +5,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { PillButton, SegmentedControl } from '@/shared/appChrome';
-import { formatBtc, formatSats, formatUsd, parseRecipient, planPayment, type PaymentPlan } from '@/shared/bitcoin';
+import { formatBtc, formatUsd, parseRecipient, planPayment, type PaymentPlan } from '@/shared/bitcoin';
 import { explorerUrl, fetchUtxos } from '@/shared/esplora';
 import { parseAmount, showAmount, SPEEDS, type Speed, type Unit } from './amounts';
 import { useFeeRates, usePrice, useRefresh } from './data';
+import { amountLines, amountLabel } from './amounts';
 import { sendBitcoin, type SendStage } from './send';
 
 const STAGE_LABEL: Record<SendStage, string> = {
@@ -109,11 +110,12 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-md flex-col items-center px-6 pt-16 pb-8 text-center">
           <CircleCheck className="size-14 text-ink-accent" strokeWidth={1.5} aria-hidden />
-          <h2 className="mt-4 font-[family-name:var(--font-title)] text-2xl font-semibold text-foreground">Sent {formatBtc(sent.plan.amount)} BTC</h2>
+          <h2 className="mt-4 font-[family-name:var(--font-title)] text-2xl font-semibold text-foreground">Sent {amountLines(sent.plan.amount, price).primary}</h2>
+          {price ? <p className="mt-1 text-sm text-muted-foreground tabular-nums">{formatBtc(sent.plan.amount)} BTC</p> : null}
           <p className="mt-2 text-sm text-muted-foreground">
             It’s on its way to <span className="font-mono break-all">{sent.to}</span>, and confirms once a block includes it.
           </p>
-          <p className="mt-1 text-sm text-muted-foreground">Network fee: {formatSats(sent.plan.fee)}</p>
+          <p className="mt-1 text-sm text-muted-foreground">Network fee: {amountLabel(sent.plan.fee, price)}</p>
           <div className="mt-8 flex flex-wrap justify-center gap-2">
             <PillButton variant="primary" onClick={onDone}>
               Done
@@ -197,8 +199,8 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
           <p className="px-1 text-sm text-muted-foreground tabular-nums">
             {(() => {
               const sats = max ? (preview && 'plan' in preview ? preview.plan.amount : null) : parseAmount(amountText, unit);
-              const worth = sats && price ? `${formatUsd(sats, price)} · ` : '';
-              return utxos.data ? `${worth}${formatBtc(available)} BTC available` : utxos.isError ? 'Your balance couldn’t be loaded' : 'Loading your balance…';
+              const worth = sats && price ? `${formatUsd(sats, price)}. ` : '';
+              return utxos.data ? `${worth}${amountLabel(available, price)} available` : utxos.isError ? 'Your balance couldn’t be loaded' : 'Loading your balance…';
             })()}
           </p>
         </div>
@@ -230,14 +232,11 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
               <dl className="space-y-1.5 tabular-nums">
                 <div className="flex justify-between gap-4">
                   <dt className="text-muted-foreground">Network fee</dt>
-                  <dd>{formatSats(preview.plan.fee)}{price ? ` · ${formatUsd(preview.plan.fee, price)}` : ''}</dd>
+                  <dd>{amountLabel(preview.plan.fee, price)}</dd>
                 </div>
                 <div className="flex justify-between gap-4 font-medium">
                   <dt>Total</dt>
-                  <dd>
-                    {formatBtc(preview.plan.amount + preview.plan.fee)} BTC
-                    {price ? ` · ${formatUsd(preview.plan.amount + preview.plan.fee, price)}` : ''}
-                  </dd>
+                  <dd>{amountLabel(preview.plan.amount + preview.plan.fee, price)}</dd>
                 </div>
               </dl>
             ) : (
