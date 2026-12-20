@@ -70,6 +70,7 @@ import {
   isUserscriptInstallUrl,
 } from './userscripts.mts';
 import { attachAdblock, ensureAdblockEngine, isAdblockExtension, prepareAdblock, setupAdblock } from './adblock.mts';
+import { stripTrackingParams } from './tracking-params.mts';
 import { sendNavigationClientHints } from './client-hints.mts';
 import { attachSiteLimits, setupSiteLimits } from './site-limits.mts';
 import { setupHttpAuth } from './http-auth.mts';
@@ -9030,8 +9031,12 @@ app.on('web-contents-created', (_event, contents) => {
         });
       }
     };
+    // The link's items ("Copy link address", "Open link in new tab") take
+    // it without its tracking parameters, as the address bar shows a page's
+    // URL and the ad blocker loads it (tracking-params.mts), so a copied
+    // link doesn't carry them on into a message or a post.
     let menu = buildChromeContextMenu({
-      params,
+      params: params.linkURL ? { ...params, linkURL: stripTrackingParams(params.linkURL) } : params,
       webContents: contents,
       extensionMenuItems:
         chromeExtensions && isBrowserTab
