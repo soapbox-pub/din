@@ -767,7 +767,24 @@ impl State {
         if self.toplevels.iter().any(|t| t.id == focused && t.needs_restore) {
             self.restore_x11(focused);
         }
+        let before = self.keyboard_client();
         self.restore_keyboard_focus();
+        // Each time Din gives an app a window's focus (a click on it), the
+        // app is offered the clipboard again, though the keyboard was its
+        // already (a move to another app offers it anyway): one that missed
+        // it would otherwise go on pasting nothing, as Din doesn't send the
+        // same clipboard twice.
+        let client = self.keyboard_client();
+        if client.is_some() && client == before {
+            crate::data_device::reoffer_selection(&self.dh, &self.seat, client);
+        }
+    }
+
+    /// The client with the keyboard.
+    fn keyboard_client(&self) -> Option<smithay::reexports::wayland_server::Client> {
+        use smithay::wayland::seat::WaylandFocus;
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        self.dh.get_client(focus.wl_surface()?.id()).ok()
     }
 
     fn set_geometry(&mut self, id: u32, x: i32, y: i32, width: i32, height: i32) {
