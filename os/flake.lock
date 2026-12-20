@@ -18,11 +18,11 @@
     "deckmon": {
       "flake": false,
       "locked": {
-        "lastModified": 1793489163,
-        "narHash": "sha256-I2jTauj7GnK9XPB2Lpzq75iyS+ts/cqP3DWpt9dshzw=",
+        "lastModified": 1797783449,
+        "narHash": "sha256-8ya8zxtr6joIIkMK1wFUUmUrf0x+NkzAORiTq2d3V+A=",
         "ref": "refs/heads/main",
-        "rev": "26c53d8fb25392cbf1ebb5e6b33f32fa66f21aab",
-        "revCount": 62,
+        "rev": "78f3f20152527aee42f05b27b81c33d391d442c9",
+        "revCount": 63,
         "type": "git",
         "url": "https://git.shakespeare.diy/npub1q3sle0kvfsehgsuexttt3ugjd8xdklxfwwkh559wxckmzddywnws6cd26p/deckmon.git"
       },
