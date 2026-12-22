@@ -5,6 +5,7 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/patch-deps.mjs",
     "dev": "scripts/dev-electron.sh",
     "dev:browser": "npm i --silent && vite",
     "build:adblock": "node scripts/build-adblock-engine.mjs",
@@ -28,8 +29,8 @@
     "os:clean": "rm -f result dinos.qcow2"
   },
   "dependencies": {
-    "@ghostery/adblocker": "^2.20.1",
-    "@ghostery/adblocker-electron-preload": "^2.20.1",
+    "@ghostery/adblocker": "^2.20.3",
+    "@ghostery/adblocker-electron-preload": "^2.20.3",
     "@noble/curves": "^2.5.1",
     "@photostructure/tz-lookup": "^11.7.0",
     "@trezor/protobuf": "^10.0.1",
