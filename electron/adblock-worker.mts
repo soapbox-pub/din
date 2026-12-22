@@ -33,6 +33,7 @@ import './pq-tls.mts';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { CosmeticFilter, FiltersEngine, evaluatePreprocessor } from '@ghostery/adblocker';
+import { ENGINE_BUILD } from './adblock-build.mts';
 import { extractHeaderRules, withoutMisreadFilters } from './adblock-headers.mts';
 
 const CDN = 'https://cdn.ghostery.com/adblocker/resources';
@@ -81,12 +82,6 @@ const ENV: [string, boolean][] = [
   ['cap_user_stylesheet', true],
 ];
 
-/**
- * What else goes into a build besides the lists and ENV: raised when a build
- * starts making something new from the same lists (1: the `header=` rules;
- * 2: leaving out the filters the engine misreads).
- */
-const BUILD = 2;
 
 const out = process.argv[2];
 const revisionsFile = `${out}.revisions`;
@@ -178,7 +173,7 @@ try {
   }
 
   // The environment is part of what was built, so changing it rebuilds.
-  const key = JSON.stringify({ ...revisions, env: ENV, build: BUILD });
+  const key = JSON.stringify({ ...revisions, env: ENV, build: ENGINE_BUILD });
   let previous = '';
   try {
     previous = fs.readFileSync(revisionsFile, 'utf8');
