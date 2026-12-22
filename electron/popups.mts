@@ -184,7 +184,7 @@ export function mayOpenWindow(contents: Electron.WebContents, url: string): bool
   }
   if (allowlist.has(hostnameOf(contents.getURL()))) return true;
   // An empty window is only worth showing once it goes somewhere.
-  if (!/^(https|nsite):/i.test(url)) return false;
+  if (!/^(https?|nsite):/i.test(url)) return false;
 
   const list = blocked.get(contents.id) ?? [];
   if (!list.includes(url)) {
@@ -412,7 +412,7 @@ function originMatches(frame: Electron.WebFrameMain, targetOrigin: unknown, sour
 
 /** A window's new location: web URLs only, resolved by the page. */
 function webUrl(url: unknown): string | null {
-  return typeof url === 'string' && /^(https|nsite):\/\//i.test(url) ? url : null;
+  return typeof url === 'string' && /^(https?|nsite):\/\//i.test(url) ? url : null;
 }
 
 function registerBridge(): void {

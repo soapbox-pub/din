@@ -8874,12 +8874,12 @@ app.on('web-contents-created', (_event, contents) => {
     if (isBrowserTab && isUserscriptInstallUrl(url)) {
       sendToShell('userscripts:installRequested', { url, wcId: contents.id });
     } else if (
-      /^(https|nsite):\/\//i.test(url) ||
+      // Plain http too, as a tab may load it: a site on localhost or the
+      // local network, or an onion service (what a Tor tab opens stays in Tor).
+      /^(https?|nsite):\/\//i.test(url) ||
       // A Blossom link, served by Din (electron/blossom.mts), but not to Tor's
       // tabs, which have no handler for it: its lookups go out directly.
       (/^blossom:/i.test(url) && contents.session !== torBrowserSession()) ||
-      // Onion services are mostly plain http, and Tor encrypts them anyway.
-      (/^http:\/\//i.test(url) && isOnionUrl(url)) ||
       // Extension pages may open their own kind; a web page may not, since the
       // shell's fresh tab would skip Chromium's web_accessible_resources check.
       (/^chrome-extension:\/\//i.test(url) && contents.getURL().startsWith('chrome-extension://'))
