@@ -33,7 +33,7 @@ import './pq-tls.mts';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { CosmeticFilter, FiltersEngine, evaluatePreprocessor } from '@ghostery/adblocker';
-import { extractHeaderRules } from './adblock-headers.mts';
+import { extractHeaderRules, withoutMisreadFilters } from './adblock-headers.mts';
 
 const CDN = 'https://cdn.ghostery.com/adblocker/resources';
 
@@ -83,9 +83,10 @@ const ENV: [string, boolean][] = [
 
 /**
  * What else goes into a build besides the lists and ENV: raised when a build
- * starts making something new from the same lists (1: the `header=` rules).
+ * starts making something new from the same lists (1: the `header=` rules;
+ * 2: leaving out the filters the engine misreads).
  */
-const BUILD = 1;
+const BUILD = 2;
 
 const out = process.argv[2];
 const revisionsFile = `${out}.revisions`;
@@ -194,7 +195,7 @@ try {
     LISTS.filter((name) => revisions[name]).map((name) => download(name, revisions[name])),
   );
   const resources = await download(RESOURCES, revisions[RESOURCES]);
-  const engine = FiltersEngine.parse([...lists, ...upstreamLists].join('\n'), {
+  const engine = FiltersEngine.parse(withoutMisreadFilters([...lists, ...upstreamLists].join('\n')), {
     enableMutationObserver: true,
     loadCosmeticFilters: true,
     loadNetworkFilters: true,

@@ -42,6 +42,39 @@ function optionsStart(line: string): number {
   return -1;
 }
 
+/** A cosmetic filter's separator (`##`, `#@#`, `#?#`, `#$#`, `#%#`, …). */
+const COSMETIC = /#[@?$%]*#/;
+
+/**
+ * Whether Ghostery's engine would misread a network filter: it takes the last
+ * `$` in a line as where the options start, and when that `$` is followed by
+ * `/` it reads the whole line as the pattern, with no options at all. A `$` in
+ * an option's value, as in uBO's `header=etag:/^W\/"…"$/` and
+ * `ipaddress=/^…$/`, so turns a filter meant for one script on a few servers,
+ * from other sites only (`3p`), into a regexp that blocks a script of that
+ * shape anywhere, first-party too: in December 2026 one in uBlock filters –
+ * Privacy blocked YouTube's webcomponents-sd.js, X's bundles and GitHub's
+ * assets, and those sites never finished loading.
+ */
+function misreadByEngine(line: string): boolean {
+  if (line === '' || line.startsWith('!') || line.startsWith('[') || COSMETIC.test(line)) return false;
+  const at = optionsStart(line);
+  return at !== -1 && line.indexOf('$', at + 1) !== -1;
+}
+
+/**
+ * A list without the network filters Ghostery's engine would misread. The
+ * engine doesn't do what makes them need a `$` in an option anyway (it drops
+ * filters with `header=` or `ipaddress=`), and the `header=` ones are matched
+ * apart, from extractHeaderRules.
+ */
+export function withoutMisreadFilters(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !misreadByEngine(line.trim()))
+    .join('\n');
+}
+
 /**
  * The `header=` filters in a list, with its `!#if` directives evaluated
  * against `env` as the engine evaluates them (`evaluate` is Ghostery's
@@ -81,6 +114,9 @@ export function extractHeaderRules(
       .split(',')
       .filter(Boolean)
       .join(',');
+    // What's left must still parse as uBO meant it (see misreadByEngine): an
+    // ipaddress=/…$/ beside the header would make it block everywhere.
+    if (rest.includes('$')) continue;
     rules.push({
       filter: rest ? `${line.slice(0, at)}$${rest}` : line.slice(0, at),
       header: found[2].replace(/\\,/g, ','),
