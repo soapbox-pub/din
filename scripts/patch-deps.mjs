@@ -25,7 +25,8 @@ const root = path.resolve(import.meta.dirname, '..');
 // for a few third-party servers into regexps that blocked YouTube's,
 // X's and GitHub's own scripts in December 2026. With no `$` followed by an
 // option's name, it's the last unescaped `$`, as before.
-// https://github.com/ghostery/adblocker/issues/5878
+// https://github.com/ghostery/adblocker/issues/5878, fixed upstream by
+// https://github.com/ghostery/adblocker/pull/5879: drop this once a release has it.
 const OPTION_NAMES = [
   // uBO's (netOptionTokenDescriptors), and the engine's own.
   '1p', 'first-party', 'strict1p', 'strict-first-party', '3p', 'third-party', 'strict3p',
