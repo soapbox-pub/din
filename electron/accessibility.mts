@@ -25,6 +25,7 @@
 // syntax only, like the rest of electron/.
 
 import fs from 'node:fs/promises';
+import { isGuest } from './guest-kind.mts';
 import path from 'node:path';
 import { app, ipcMain, webContents } from 'electron';
 import { settingsOwner } from './desktop-settings.mts';
@@ -41,9 +42,12 @@ const COLOR_FILTERS = ['none', 'invert', 'grayscale', 'protanopia', 'deuteranopi
 const SLOW_KEYS_MS = 300;
 const BOUNCE_KEYS_MS = 300;
 
+// Keep updates in IPC order, including opening and closing Security Options.
+let pendingShellSettings = Promise.resolve();
+
 async function tellShell(raw: unknown): Promise<void> {
   const s = (raw ?? {}) as Record<string, unknown>;
-  for (const key of ['zoomKeys', 'stickyKeys', 'slowKeys', 'bounceKeys']) {
+  for (const key of ['zoomKeys', 'stickyKeys', 'slowKeys', 'bounceKeys', 'wobblyPip', 'hidePip']) {
     if (typeof s[key] !== 'boolean') throw new Error(`${key} is not a boolean`);
   }
   if (typeof s.colorFilter !== 'string' || !COLOR_FILTERS.includes(s.colorFilter)) throw new Error('Unknown colour filter');
@@ -56,6 +60,8 @@ async function tellShell(raw: unknown): Promise<void> {
     `sticky-keys=${s.stickyKeys ? 1 : 0}`,
     `slow-keys=${s.slowKeys ? SLOW_KEYS_MS : 0}`,
     `bounce-keys=${s.bounceKeys ? BOUNCE_KEYS_MS : 0}`,
+    `wobbly-pip=${s.wobblyPip ? 1 : 0}`,
+    `hide-pip=${s.hidePip ? 1 : 0}`,
   ].join('\n');
   // Renamed into place, so din-shell never reads half of it.
   await fs.writeFile(temp, `${text}\n`);
@@ -73,7 +79,7 @@ async function gsettings(...args: string[]): Promise<void> {
 }
 
 function applyMediaFeatures(contents: Electron.WebContents): void {
-  if (contents.isDestroyed() || contents.getType() !== 'webview') return;
+  if (contents.isDestroyed() || !isGuest(contents)) return;
   const send = () => contents.debugger.sendCommand('Emulation.setEmulatedMedia', { features }).catch(() => {});
   if (features.some((f) => f.value)) {
     if (holdDebugger(contents, HOLDER, () => applyMediaFeatures(contents))) void send();
@@ -90,7 +96,7 @@ export function registerAccessibilityHandlers(options: {
 
   // Every new document (a guest's first, a reload, a crash's recovery) gets them.
   app.on('web-contents-created', (_event, contents) => {
-    if (contents.getType() !== 'webview') return;
+    if (!isGuest(contents)) return;
     contents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument && features.some((f) => f.value)) applyMediaFeatures(contents);
     });
@@ -101,9 +107,11 @@ export function registerAccessibilityHandlers(options: {
     return { screen: onShell };
   });
 
-  ipcMain.handle('accessibility:screen', async (event, settings: unknown) => {
+  ipcMain.handle('accessibility:screen', (event, settings: unknown) => {
     assertShellSender(event);
-    await tellShell(settings);
+    const update = pendingShellSettings.then(() => tellShell(settings));
+    pendingShellSettings = update.catch(() => {});
+    return update;
   });
 
   ipcMain.handle('accessibility:set', async (event, preferences: unknown) => {

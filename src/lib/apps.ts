@@ -4,10 +4,11 @@ import type { ComponentType } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { NATIVE_APP_ICON } from '@/lib/appIcons';
 import { USERSCRIPT_INSTALL_APP_ID, WEB_POPUP_APP_ID } from '@/lib/webPopup';
-import { ASSISTANT_BROWSER_APP_ID } from '@/lib/agentBrowser';
 import { PRINT_WINDOW_APP_ID } from '@/lib/printing';
 import { FILE_PICKER_APP_ID } from '@/lib/filePickerWindows';
+import { getSignatureBridge } from '@/lib/fileSignatures';
 import { PROVIDER_WINDOW_APP_ID } from '@/shared/assistant/providerWindow';
+import { SIGNATURE_WINDOW_APP_ID } from '@/shared/fileSignatures';
 import { ADD_PRINTER_APP_ID, APP_INFO_APP_ID, CONNECT_APP_APP_ID, FOLDER_APP_WINDOW_ID, OPEN_WITH_APP_ID } from '@/lib/settingsWindows';
 import { dinManifest, dinManifests, manifestActions, manifestIcon, manifestProtocols, manifestSize } from '@/lib/dinApps';
 import { FINGERPRINT_SETUP_APP_ID } from '@/lib/lock';
@@ -31,9 +32,6 @@ const WebBrowser = lazy(() =>
 );
 const WebPopup = lazy(() =>
   import('@/components/desktop/apps/WebPopup').then((m) => ({ default: m.WebPopup })),
-);
-const AssistantBrowserWindow = lazy(() =>
-  import('@/components/desktop/apps/AssistantBrowserWindow').then((m) => ({ default: m.AssistantBrowserWindow })),
 );
 const Customize = lazy(() =>
   import('@/components/desktop/apps/Customize').then((m) => ({ default: m.Customize })),
@@ -94,6 +92,9 @@ const PrintWindow = lazy(() =>
 );
 const FilePickerWindow = lazy(() =>
   import('@/components/desktop/apps/FilePickerWindow').then((m) => ({ default: m.FilePickerWindow })),
+);
+const FileSignatureWindow = lazy(() =>
+  import('@/components/desktop/apps/FileSignatureWindow').then((m) => ({ default: m.FileSignatureWindow })),
 );
 const Screenshot = lazy(() =>
   import('@/components/desktop/apps/Screenshot').then((m) => ({ default: m.Screenshot })),
@@ -640,6 +641,16 @@ export const APPS: readonly AppDefinition[] = [
     floating: true,
     hidden: true,
   },
+  ...(getSignatureBridge() ? [{
+    id: SIGNATURE_WINDOW_APP_ID,
+    name: 'File Signatures',
+    icon: '/icons/apps/file-browser.png',
+    component: FileSignatureWindow,
+    defaultSize: { width: 560, height: 420 },
+    floating: true,
+    hidden: true,
+    dockAs: 'file-browser',
+  }] : []),
   {
     // What's running and what it costs, and ending what won't quit.
     // Ctrl+Shift+Escape opens it from anywhere (src/lib/session/services/desktopHotkeys.ts).
@@ -704,18 +715,6 @@ export const APPS: readonly AppDefinition[] = [
     floating: true,
     hidden: true,
     dockAs: 'web-browser',
-  },
-  {
-    // One of the Assistant's hidden browser pages, shown live (`din web show`,
-    // a hand-off, the menu bar). Hidden; one window per page.
-    id: ASSISTANT_BROWSER_APP_ID,
-    name: 'Assistant’s Browser',
-    icon: '/icons/apps/web-browser.png',
-    component: AssistantBrowserWindow,
-    defaultSize: { width: 1100, height: 760 },
-    hidden: true,
-    instanceParam: 'page',
-    dockAs: 'assistant',
   },
   {
     // Reviewing and installing a userscript, beside the browser rather than

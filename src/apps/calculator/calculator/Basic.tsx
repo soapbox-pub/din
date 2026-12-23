@@ -7,13 +7,13 @@ import { formatNumberText } from './latex';
 import { TAPE_LIMIT, type BasicState, type CalculatorView } from './state';
 
 /**
- * The basic calculator: digits, the four operations, percent and a tape,
+ * The basic calculator: digits, the four operations, powers, percent and a tape,
  * like the one on a phone. It works in plain numbers in the window itself,
  * so it never starts the advanced calculator's giac worker.
  */
 
 /** A key's effect on the entry. */
-type Key = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '+' | '-' | '*' | '/' | '(' | ')' | '%' | 'neg' | 'back' | 'clear';
+type Key = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '+' | '-' | '*' | '/' | '^' | '(' | ')' | '%' | 'square' | 'neg' | 'back' | 'clear';
 
 interface Entry {
   /** What's typed, in the entry line's language: 12*(3+4)%. */
@@ -24,7 +24,7 @@ interface Entry {
 }
 
 const EMPTY: Entry = { expr: '', answer: false };
-const OPERATORS = '+-*/';
+const OPERATORS = '+-*/^';
 const FORMAT = { mode: 'float', digits: 12 } as const;
 
 /** The number being typed at the end of an expression ('' if none). */
@@ -52,12 +52,15 @@ function press(entry: Entry, key: Key): Entry {
     case '+':
     case '-':
     case '*':
-    case '/': {
+    case '/':
+    case '^': {
+      // A percent is worked out as /100, which a power would bind tighter than.
+      if (key === '^' && last === '%') return entry;
       if (expr === '' || last === '(') return key === '-' ? next(expr + '-') : entry;
       if (OPERATORS.includes(last)) {
-        // A minus after × or ÷ is a negative number: 5×−3.
-        if (key === '-' && (last === '*' || last === '/')) return next(expr + key);
-        const base = expr.replace(/[+\-*/]+$/, '');
+        // A minus after ×, ÷ or ^ is a negative number: 5×−3, 2^−3.
+        if (key === '-' && (last === '*' || last === '/' || last === '^')) return next(expr + key);
+        const base = expr.replace(/[+\-*/^]+$/, '');
         if (base === '' || base.endsWith('(')) return key === '-' ? next(base + '-') : next(base);
         return next(base + key);
       }
@@ -72,13 +75,15 @@ function press(entry: Entry, key: Key): Entry {
     }
     case '%':
       return /[\d.)]/.test(last) ? next(expr + '%') : entry;
+    case 'square':
+      return /[\d.)]/.test(last) ? next(expr + '^2') : entry;
     case 'neg': {
       const percent = expr.endsWith('%') ? 1 : 0;
       const num = trailingNumber(expr.slice(0, expr.length - percent));
       // Where the last number starts, or the next one will.
       const at = expr.length - percent - num.length;
       // A minus that's a sign (at the start, or after an operator or "(") comes off.
-      if (expr[at - 1] === '-' && (at === 1 || /[+\-*/(]/.test(expr[at - 2]))) {
+      if (expr[at - 1] === '-' && (at === 1 || /[+\-*/^(]/.test(expr[at - 2]))) {
         return { ...entry, expr: expr.slice(0, at - 1) + expr.slice(at) };
       }
       if (!num && last !== '' && !OPERATORS.includes(last) && last !== '(') return entry;
@@ -94,7 +99,7 @@ function press(entry: Entry, key: Key): Entry {
 
 /** The expression ready to work out: trailing operators dropped, parentheses closed. */
 function complete(expr: string): string {
-  const text = expr.replace(/[+\-*/(]+$/, '');
+  const text = expr.replace(/[+\-*/^(]+$/, '');
   const open = (text.match(/\(/g) ?? []).length - (text.match(/\)/g) ?? []).length;
   return text + ')'.repeat(Math.max(open, 0));
 }
@@ -127,7 +132,7 @@ function pretty(expr: string): string {
 function keyFor(e: React.KeyboardEvent): Key | '=' | undefined {
   if (e.ctrlKey || e.metaKey || e.altKey) return undefined;
   const k = e.key;
-  if (/^[\d.+\-*/()%]$/.test(k)) return k as Key;
+  if (/^[\d.+\-*/^()%]$/.test(k)) return k as Key;
   if (k === ',') return '.';
   if (k === 'x' || k === 'X') return '*';
   if (k === 'Enter' || k === '=') return '=';
@@ -145,6 +150,10 @@ interface Button {
 }
 
 const BUTTONS: Button[] = [
+  { key: '(', label: '(', name: 'Open parenthesis', tone: 'fn' },
+  { key: ')', label: ')', name: 'Close parenthesis', tone: 'fn' },
+  { key: 'square', label: <>x<sup>2</sup></>, name: 'Square', tone: 'fn' },
+  { key: '^', label: <>x<sup>y</sup></>, name: 'Power', tone: 'fn' },
   { key: 'clear', label: 'AC', name: 'Clear', tone: 'fn' },
   { key: 'back', label: <Delete className="size-6" aria-hidden />, name: 'Backspace', tone: 'fn' },
   { key: '%', label: '%', name: 'Percent', tone: 'fn' },
@@ -202,7 +211,7 @@ export function Basic({
   }, [flash]);
 
   const preview = useMemo(() => {
-    if (entry.answer || entry.error || !/\d[+\-*/%]/.test(entry.expr)) return undefined;
+    if (entry.answer || entry.error || !/\d[+\-*/^%]/.test(entry.expr)) return undefined;
     const value = calculate(complete(entry.expr));
     return value !== undefined && Number.isFinite(value) ? formatNumberText(value, FORMAT) : undefined;
   }, [entry]);
@@ -235,9 +244,10 @@ export function Basic({
       .replace(/×/g, '*')
       .replace(/÷/g, '/')
       .replace(/[−–]/g, '-')
+    .replace(/\*\*/g, '^')
       .replace(/[\s,]/g, '')
       .replace(/[eE](?=-?\d)/g, 'ᴇ');
-    if (!/^[\d.+\-*/()%ᴇ]+$/.test(chars)) return;
+    if (!/^[\d.+\-*/^()%ᴇ]+$/.test(chars)) return;
     setEntry((e) => {
       let next: Entry = { ...e, error: undefined };
       for (const ch of chars) {

@@ -10,6 +10,7 @@
  */
 
 import type { DockEdge } from '@/lib/genie';
+import { screenRect } from '@/lib/monitors';
 
 const tiles = new Map<string, HTMLElement>();
 
@@ -37,7 +38,7 @@ export function getDockTileRect(
   if (edge !== 'bottom') return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
   return {
     x: rect.left,
-    y: window.innerHeight - el.offsetHeight,
+    y: screenRect().y + screenRect().height - el.offsetHeight,
     width: rect.width,
     height: el.offsetHeight,
   };

@@ -1,10 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { AppConfigSchema } from '@/lib/appConfigSchema';
+import { DEFAULT_MENU_BAR_LAYOUT, DEFAULT_TASKBAR_LAYOUT } from '@/lib/taskbarItems';
 import type { AppConfig } from '@/contexts/AppContext';
 import { AREAS, SECTION_AREAS, runCommandLine, runStructured } from './index';
 import { CONFIG_FIELDS_ELSEWHERE, SETTING_FIELDS } from './settings';
 import type { CommandContext } from './types';
+
+/** What Din reads back from local storage. */
+const stored = (value: unknown) => AppConfigSchema.partial().parse(value);
 
 function context(config: Partial<AppConfig> = {}): CommandContext & { config: AppConfig } {
   const ctx = {
@@ -15,6 +19,7 @@ function context(config: Partial<AppConfig> = {}): CommandContext & { config: Ap
     windows: [],
     actions: {} as CommandContext['actions'],
     apps: {} as CommandContext['apps'],
+    setAppPinned: vi.fn(),
     widgets: {} as CommandContext['widgets'],
     desktopIcons: {} as CommandContext['desktopIcons'],
     workspaces: {},
@@ -72,6 +77,89 @@ describe('runCommandLine', () => {
     expect(await runCommandLine(['settings', 'get', 'windows.tiling'], context({ tilingEnabled: true }))).toMatchObject({ ok: true, text: 'on' });
     expect(await runCommandLine(['settings', 'set', 'windows.tiling', 'off'], ctx)).toMatchObject({ ok: true });
     expect(ctx.config.tilingEnabled).toBe(false);
+  });
+
+  it('moves, hides, and resets taskbar items independently', async () => {
+    const ctx = context(stored({ taskbarLayout: { start: ['start', 'workspaces', 'apps'], hidden: ['wifi'] } }));
+    expect(ctx.config.taskbarLayout.start).toEqual(['start', 'workspaces', 'apps']);
+    expect(ctx.config.taskbarLayout.hidden).toEqual(['wifi']);
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
+    expect(await runCommandLine(['settings', 'set', 'taskbar.items.clock', 'center'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'apps', 'center', '--before', 'clock'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'clock', 'center', '--before', 'apps'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items'], ctx)).toMatchObject({ ok: true, data: { center: ['clock', 'apps'] } });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'clock', 'center', '--before', 'workspaces'], ctx)).toMatchObject({ ok: false, usage: true });
+    expect(await runCommandLine(['settings', 'set', 'taskbar.items.clock', 'hidden'], ctx)).toMatchObject({ ok: true });
+    const persisted = stored(JSON.parse(JSON.stringify(ctx.config)));
+    expect(persisted.taskbarLayout).toMatchObject({ start: ['start', 'workspaces'], center: ['apps'], hidden: ['wifi', 'clock'] });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'hidden' });
+    expect(await runCommandLine(['settings', 'reset', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true });
+    expect(ctx.config.taskbarLayout.hidden).toEqual(['wifi']);
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
+    expect(await runCommandLine(['settings', 'reset', 'taskbar.items'], ctx)).toMatchObject({ ok: true });
+    expect(ctx.config.taskbarLayout).toBeUndefined();
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.workspaces'], ctx)).toMatchObject({ ok: true, data: 'end' });
+  });
+
+  it('keeps a saved layout when items come and go', () => {
+    const { taskbarLayout, menuBarLayout } = stored({
+      // Saved before an item was dropped (an unknown id) and with one twice;
+      // the clock and the battery came after it was saved.
+      taskbarLayout: {
+        start: ['start', 'clock-old', 'apps'],
+        center: ['workspaces'],
+        end: ['recording', 'studio', 'screen-share', 'tray', 'assistant', 'keyboard', 'airplay', 'brightness', 'volume', 'bluetooth', 'wifi', 'account', 'workspaces'],
+        hidden: ['wifi'],
+      },
+      menuBarLayout: { ...DEFAULT_MENU_BAR_LAYOUT, end: DEFAULT_MENU_BAR_LAYOUT.end.filter((item) => item !== 'account'), hidden: ['account'] },
+    });
+    expect(taskbarLayout).toEqual({
+      start: ['start', 'apps'],
+      center: ['workspaces'],
+      end: ['recording', 'studio', 'screen-share', 'tray', 'assistant', 'keyboard', 'airplay', 'brightness', 'volume', 'battery', 'bluetooth', 'wifi', 'account', 'clock'],
+      hidden: [],
+    });
+    // The menu bar never hides its account menu, and the taskbar its buttons.
+    expect(menuBarLayout).toEqual(DEFAULT_MENU_BAR_LAYOUT);
+    expect(stored({ taskbarLayout: { ...DEFAULT_TASKBAR_LAYOUT, start: ['start'], hidden: ['apps'] } }).taskbarLayout).toEqual(DEFAULT_TASKBAR_LAYOUT);
+    expect(stored({ taskbarLayout: 'nonsense' }).taskbarLayout).toEqual(DEFAULT_TASKBAR_LAYOUT);
+  });
+
+  it('won’t hide what a bar always shows', async () => {
+    const ctx = context();
+    expect(await runCommandLine(['settings', 'set', 'taskbar.items.apps', 'hidden'], ctx)).toMatchObject({ ok: false, usage: true });
+    expect(await runCommandLine(['settings', 'move-taskbar-item', 'apps', 'hidden'], ctx)).toMatchObject({ ok: false, usage: true });
+    expect(await runCommandLine(['settings', 'set', 'menu-bar.items.account', 'hidden'], ctx)).toMatchObject({ ok: false, usage: true });
+    expect(await runCommandLine(['settings', 'set', 'taskbar.items.account', 'hidden'], ctx)).toMatchObject({ ok: true });
+    expect(ctx.updateConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('customizes the menu bar and Dock without changing the taskbar layout', async () => {
+    const ctx = context();
+    expect(await runCommandLine(['settings', 'set', 'desktop.layout', 'menu-bar'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'dock.alignment', 'end'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'dock.show-running-apps', 'off'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'move-menu-bar-item', 'clock', 'start', '--before', 'launcher'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'set', 'menu-bar.items.wifi', 'hidden'], ctx)).toMatchObject({ ok: true });
+    expect(stored(ctx.config)).toMatchObject({
+      desktopLayout: 'menu-bar',
+      dockAlignment: 'end',
+      dockShowRunningApps: false,
+      menuBarLayout: { start: ['clock', 'launcher', 'app-menus'], center: [], hidden: ['wifi'] },
+    });
+    expect(await runCommandLine(['settings', 'get', 'taskbar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'end' });
+    expect(await runCommandLine(['settings', 'reset', 'menu-bar.items'], ctx)).toMatchObject({ ok: true });
+    expect(await runCommandLine(['settings', 'get', 'menu-bar.items.clock'], ctx)).toMatchObject({ ok: true, data: 'center' });
+  });
+
+  it('pins and unpins the same tile used by the app launcher', async () => {
+    const base = context();
+    const app = { id: 'editor', name: 'Editor', icon: '', component: () => null, dockAs: 'suite' };
+    const ctx = { ...base, apps: { ...base.apps, apps: [app] } };
+    expect(await runCommandLine(['apps', 'pin', 'Editor'], ctx)).toMatchObject({ ok: true });
+    expect(base.setAppPinned).toHaveBeenLastCalledWith('suite', true);
+    expect(await runCommandLine(['apps', 'unpin', 'editor'], ctx)).toMatchObject({ ok: true });
+    expect(base.setAppPinned).toHaveBeenLastCalledWith('suite', false);
   });
 
   it('turns away values a setting doesn’t take', async () => {

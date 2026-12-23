@@ -303,14 +303,20 @@ impl State {
         };
         let pointer =
             self.pointer_visible().then(|| self.seat.get_pointer().map(|p| p.current_location())).flatten();
+        let input_popup = self.input_popup();
+        let pip_wobble = self.pip_wobble_frame();
         let renderer = &mut self.backend.renderer;
         let mut scene = Scene {
             space: &self.space,
+            pip: self.pip.as_ref(),
+            hide_pip: self.accessibility.settings.hide_pip,
+            pip_wobble,
             pointer,
             cursor_status: &self.cursor_status,
             cursors: &mut self.cursor,
             magnify: self.shake.scale(),
             dnd_icon: self.dnd_icon.as_ref(),
+            input_popup,
             // Screenshots and recordings are of the screen as it is, unmagnified.
             zoom: 1.0,
             direct: self.direct.element(),

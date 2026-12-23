@@ -113,6 +113,24 @@ export default defineConfig(
     },
   },
   {
+    // The desktop's window isn't the screen: din-shell runs it on past the
+    // displays into the Assistant's area, where nothing is seen. What's about
+    // the screen goes by screenRect() or useMonitors().screen (src/lib/monitors.ts).
+    // Exempt: what's about the window itself (tracking the monitors in it, a
+    // fullscreen page's fit into it), and useIsMobile, for apps' sidebars,
+    // where the viewport is their own window.
+    name: "app/screen-not-window",
+    files: ["src/components/**/*.{ts,tsx}", "src/lib/**/*.{ts,tsx}", "src/hooks/**/*.{ts,tsx}", "src/contexts/**/*.{ts,tsx}", "src/platform/**/*.{ts,tsx}"],
+    ignores: ["src/lib/monitors.ts", "src/components/desktop/MonitorsProvider.tsx", "src/components/desktop/PageFullscreenHost.tsx", "src/hooks/useIsMobile.tsx", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": ["error", ...["innerWidth", "innerHeight"].map((property) => ({
+        object: "window",
+        property,
+        message: "Din's window runs past the screen into the Assistant's area: use screenRect() or useMonitors().screen (src/lib/monitors.ts).",
+      }))],
+    },
+  },
+  {
     // The one place that knows the guest engine (docs/guest-surfaces.md).
     name: "app/platform",
     files: ["src/platform/**/*.{ts,tsx}"],
@@ -157,7 +175,7 @@ export default defineConfig(
     // directly (window/document/Element/requestAnimationFrame), so they need
     // browser globals on top of the electron block's node globals.
     name: "app/electron-dom-preload",
-    files: ["electron/notification-preload.cjs", "electron/geolocation-preload.cjs", "electron/permissions-preload.cjs", "electron/connection-preload.cjs", "electron/chrome-app-preload.cjs", "electron/nostr-preload.cjs", "electron/adblock-preload.cjs", "electron/adblock-scriptlets-preload.cjs", "electron/popup-preload.cjs", "electron/print-preload.cjs", "electron/screen-share-preload.cjs", "electron/eyedropper-preload.cjs", "electron/media-preload.cjs", "electron/passwords-preload.cjs", "electron/grammar-preload.cjs", "electron/passkeys-preload.cjs", "electron/power-mode-preload.cjs", "electron/pointer-lock-preload.cjs", "electron/napp-preload.cjs", "electron/web-push-preload.cjs", "electron/din-app-preload.cjs", "electron/din-app-worker-preload.cjs", "electron/widget-preload.cjs", "electron/preload.cjs", "electron/chrome-extensions-preload.cjs", "electron/browser-action-preload.cjs", "electron/chrome-web-store-preload.cjs"],
+    files: ["electron/notification-preload.cjs", "electron/geolocation-preload.cjs", "electron/permissions-preload.cjs", "electron/connection-preload.cjs", "electron/chrome-app-preload.cjs", "electron/nostr-preload.cjs", "electron/adblock-preload.cjs", "electron/adblock-scriptlets-preload.cjs", "electron/popup-preload.cjs", "electron/print-preload.cjs", "electron/page-dialogs-preload.cjs", "electron/screen-share-preload.cjs", "electron/eyedropper-preload.cjs", "electron/media-preload.cjs", "electron/passwords-preload.cjs", "electron/grammar-preload.cjs", "electron/passkeys-preload.cjs", "electron/power-mode-preload.cjs", "electron/pointer-lock-preload.cjs", "electron/napp-preload.cjs", "electron/web-push-preload.cjs", "electron/din-app-preload.cjs", "electron/din-app-worker-preload.cjs", "electron/widget-preload.cjs", "electron/preload.cjs", "electron/chrome-extensions-preload.cjs", "electron/browser-action-preload.cjs", "electron/chrome-web-store-preload.cjs"],
     languageOptions: {
       globals: globals.browser,
     },

@@ -1,5 +1,6 @@
 import { useState, type ComponentType, type FormEvent, type ReactNode } from 'react';
-import { Loader2, MoreHorizontal, Plus, Shield, ShieldOff } from 'lucide-react';
+import { Loader2, MoreHorizontal, Plus, Shield, ShieldOff, SquareTerminal } from 'lucide-react';
+import { SettingSwitchRow } from '@/components/desktop/apps/appearanceControls';
 import { Button } from '@/components/ui/button';
 import {
   ContextMenu,
@@ -21,6 +22,7 @@ import { useFirewallStatus } from '@/hooks/useFirewall';
 import { useToast } from '@/hooks/useToast';
 import {
   cleanFirewallError,
+  describeRemoteLogin,
   describeRule,
   featurePortsAllowed,
   FIREWALL_PROTOCOLS,
@@ -29,6 +31,7 @@ import {
   PROTOCOL_LABELS,
   type FirewallProtocol,
   type FirewallRule,
+  type RemoteLogin,
 } from '@/lib/firewall';
 import { cn } from '@/lib/utils';
 import { settingsCard, settingsGroup } from '@/shared/settingsChromeStyles';
@@ -39,7 +42,8 @@ import { SettingsSection, SettingsSubHeading } from '@/shared/settingsSection';
  * those Din's own features use, and letting more in for an app Din doesn't
  * know about (a game server, a file-sharing program). On DinOS the rules are
  * os/din-firewall.sh's; where firewalld runs they're firewalld's, and Din's
- * own features' ports are let in with the rest (electron/firewall.mts).
+ * own features' ports are let in with the rest (electron/firewall.mts). On
+ * DinOS it also turns Remote Login, the SSH server, on and off.
  */
 export function FirewallSettingsSection() {
   const bridge = getFirewallBridge();
@@ -124,6 +128,8 @@ export function FirewallSettingsSection() {
             </div>
           </div>
 
+          {status.remoteLogin && <RemoteLoginRow login={status.remoteLogin} />}
+
           <div>
             <SettingsSubHeading>Allowed ports</SettingsSubHeading>
             {status.rules.length === 0 ? (
@@ -152,6 +158,42 @@ function Fallback({ children }: { children: ReactNode }) {
       <Shield className="mx-auto mb-4 size-8 text-muted-foreground/80" aria-hidden />
       <p className="mx-auto max-w-sm text-sm text-muted-foreground">{children}</p>
     </div>
+  );
+}
+
+/** Remote Login: DinOS's SSH server, keys only (os/din-ssh.sh). */
+function RemoteLoginRow({ login }: { login: RemoteLogin }) {
+  const { toast } = useToast();
+  const [pending, setPending] = useState(false);
+  const setEnabled = (on: boolean) => {
+    const bridge = getFirewallBridge();
+    if (!bridge) return;
+    setPending(true);
+    bridge
+      .setRemoteLogin(on)
+      .catch((error: unknown) =>
+        toast({
+          title: on ? 'Couldn’t turn Remote Login on' : 'Couldn’t turn Remote Login off',
+          description: cleanFirewallError(error),
+          variant: 'destructive',
+        }),
+      )
+      .finally(() => setPending(false));
+  };
+  return (
+    <SettingSwitchRow
+      id="remote-login"
+      icon={SquareTerminal}
+      label="Remote Login"
+      description={
+        login.enabled
+          ? describeRemoteLogin(login)
+          : 'Let other devices log in to this computer over SSH, with a key in ~/.ssh/authorized_keys. Passwords aren’t accepted.'
+      }
+      checked={login.enabled}
+      disabled={pending}
+      onCheckedChange={setEnabled}
+    />
   );
 }
 

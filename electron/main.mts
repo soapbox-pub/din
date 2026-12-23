@@ -14,6 +14,8 @@
 // First: post-quantum key exchange for every TLS connection main makes,
 // before any module can open one.
 import './pq-tls.mts';
+import { guestHost, isGuest, isOffscreenGuest, setGuestShell } from './guest-kind.mts';
+import { registerOffscreenPages } from './offscreen-pages.mts';
 // Then: it records every IPC handler as it's registered, for apps' bridge
 // ports (electron/din-apps.mts).
 import './ipc-registry.mts';
@@ -30,6 +32,7 @@ import {
   backgroundGrant,
   isAppGuest as isDinAppGuest,
   isBridgeEvent,
+  ownsZoomKeys,
   registerDinApps,
 } from './din-apps.mts';
 import { registerDinAppWorkers } from './din-app-workers.mts';
@@ -54,23 +57,27 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import netSocket from 'node:net';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, ipcMain, protocol, net, session, webContents, screen, globalShortcut, Menu, MenuItem, nativeImage, nativeTheme } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, protocol, net, session, webContents, screen, globalShortcut, Menu, MenuItem, nativeImage, nativeTheme } from 'electron';
 import { BROWSER_ACTION_PRELOAD, ElectronChromeExtensions } from './chrome-extensions.mts';
 import { setupChromeWebStore } from './chrome-web-store.mts';
 import { registerBrowserExtensionHandlers } from './browser-extensions.mts';
 import { DevtoolsBridge } from './devtools-bridge.mts';
 import { allowLocalFile, allowLocalFileNavigation, serveLocalFile } from './local-files.mts';
+import { setTabPictureInPicture } from './picture-in-picture.mts';
 import {
   registerUserscriptHandlers,
   attachUserscripts,
   isUserscriptInstallUrl,
 } from './userscripts.mts';
 import { attachAdblock, ensureAdblockEngine, isAdblockExtension, prepareAdblock, setupAdblock } from './adblock.mts';
+import { stripTrackingParams } from './tracking-params.mts';
 import { sendNavigationClientHints } from './client-hints.mts';
 import { attachSiteLimits, setupSiteLimits } from './site-limits.mts';
 import { setupHttpAuth } from './http-auth.mts';
+import { setupPageDialogs } from './page-dialogs.mts';
 import {
   attachPopups,
+  notePress,
   justPressed,
   mayOpenWindow,
   popupAttached,
@@ -91,10 +98,11 @@ import { BLOSSOM_SCHEME, registerBlossomProtocol } from './blossom.mts';
 import { isProgram, registerNativeAppHandlers, rescanNativeApps, runProgram, terminalAppCommand, terminalEnvironment } from './native-apps.mts';
 import { registerNostrFlatpakHandlers } from './nostr-flatpaks.mts';
 import { registerNativeDisplayHandlers, sessionBusAddress } from './native-display.mts';
-import { attachLayoutKeys, registerKeyboardHandlers } from './keyboard.mts';
+import { attachLayoutKeys, handleLayoutHotkey, registerKeyboardHandlers } from './keyboard.mts';
 import { registerDateTimeHandlers } from './datetime.mts';
 import { captivePortalNetworkChanged, registerCaptivePortal } from './captive-portal.mts';
-import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers } from './network.mts';
+import { registerHostnameHandlers } from './hostname.mts';
+import { refreshWifiProxy, registerVpnHandlers, registerWifiHandlers, watchNetworkManager } from './network.mts';
 import { isOnionProxyCertificate } from './onion-proxy.mts';
 import { registerFirewallHandlers } from './firewall.mts';
 import {
@@ -121,6 +129,7 @@ import { registerMailHandlers } from './mail.mts';
 import { registerPhoneHandlers } from './phone.mts';
 import { registerQuickShareHandlers } from './quickshare.mts';
 import { registerVmsHandlers } from './vms.mts';
+import { AGENT_SCREEN_SINK, registerAgentScreenHandlers } from './agent-screen.mts';
 import { registerGamesHandlers } from './games.mts';
 import {
   ensureNightLightTool,
@@ -159,9 +168,12 @@ import { registerBluetoothHandlers } from './bluetooth.mts';
 import { registerFeaturesHandlers } from './features.mts';
 import { registerVolumesHandlers } from './volumes.mts';
 import { isWritingDrive, registerUsbFlasherHandlers } from './usb-flasher.mts';
+import { registerTrezorHandlers } from './trezor.mts';
 import { registerTorrentsHandlers } from './torrents.mts';
 import { registerServersHandlers } from './servers.mts';
-import { isAgentBrowserContents, PAGE_PERMISSIONS as AGENT_PAGE_PERMISSIONS, registerAgentBrowserHandlers } from './agent-browser.mts';
+import { claimFileChooser, isAssistantDownload, isAssistantInput, isOutOfSight, isTabReported, registerAgentBrowserHandlers, trackDownload, whenTabReported } from './agent-browser.mts';
+import { fullscreenGuestFrame } from './guest-fullscreen.mts';
+import { registerSignatureHandlers } from './file-signatures.mts';
 import { registerDriveHandlers } from './drive.mts';
 import { cleanUpPrinting, printingNetworkChanged, registerPrintingHandlers, requestPagePrint } from './printing.mts';
 import { registerSystemMonitorHandlers } from './system-monitor.mts';
@@ -186,9 +198,11 @@ import { registerSystemPackageHandlers } from './system-packages.mts';
 import { registerLoginSessionHandlers } from './login-session.mts';
 import { registerAssistantHandlers } from './assistant.mts';
 import { registerDictationHandlers } from './dictation.mts';
+import { emojiMenuItem, registerEmojiPickerHandlers } from './emoji-picker.mts';
 import { registerLocalModelsHandlers } from './local-models.mts';
 import { registerSpeechHandlers } from './speech.mts';
-import { allowScreenSharing, registerScreenShareHandlers } from './screen-share.mts';
+import { allowScreenSharing, registerScreenShareHandlers, type ShareableScreen } from './screen-share.mts';
+import { onShellCapture, shellCaptured } from './shell-capture.mts';
 import { registerEyeDropperHandlers } from './eyedropper.mts';
 import { registerScreenRecorderHandlers, stopScreenRecording } from './screen-recorder.mts';
 import { attachSelectionColor, setSelectionColor } from './selection-color.mts';
@@ -200,7 +214,8 @@ import {
   cancelVideoDownload, isVideoPage, registerVideoDownloads, startVideoDownload, VIDEO_DOWNLOAD_FORMATS, type VideoDownloadFormat,
 } from './video-download.mts';
 import { registerPowerModeHandlers } from './power-mode.mts';
-import { CommandError, runCommand, watchCommand } from './system.mts';
+import { CommandError, runCommand } from './system.mts';
+import { watchSoundServer } from './pulse-events.mts';
 import { becomeWindowsDesktop, isWindows, isWindowsShell, windowsPower } from './windows-shell.mts';
 import { argsForDin, drives, isComputerRoot, isWindowsHidden } from './windows-paths.mts';
 import { LOCAL_FILE_SCHEME, registerFileOpsHandlers, registerLocalFileProtocol } from './files.mts';
@@ -405,6 +420,25 @@ protocol.registerSchemesAsPrivileged([
 // DIN_GPU_BLOCKLIST=1 keeps Chromium's blocklist.
 if (process.env.DIN_GPU_BLOCKLIST !== '1') app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
+// Chromium features turned off, appended as one --disable-features (a
+// second would replace the first), after any given on the command line.
+const disabledFeatures = (app.commandLine.getSwitchValue('disable-features') || '').split(',').filter(Boolean);
+
+// With FontDataServiceLinux, the browser process hands each renderer the
+// font files it falls back to as a copy in shared memory: Noto Color Emoji
+// alone is 10.7 MB, read whole into the main process once per renderer that
+// draws any emoji or symbol (the desktop does), four copies, 43 MB, on a
+// desktop with two apps open. Without it, renderers get the font file
+// itself to map, through the sandbox's font IPC, as Chromium did before:
+// the page cache's one copy, of which a process holds the pages it reads.
+disabledFeatures.push('FontDataServiceLinux');
+
+// PartitionAllocLargeThreadCacheSize lets each thread keep more freed
+// memory to hand back out without going to the allocator: in the desktop's
+// renderer, settled, 7-8 MB of it (140 -> 132.5 MB). The allocator's own
+// buckets serve those sizes nearly as fast.
+disabledFeatures.push('PartitionAllocLargeThreadCacheSize');
+
 // With ANGLE on Vulkan (DinOS on AMD), a 10-bit video (AV1 Main 10, VP9
 // profile 2, HEVC Main 10) never showed a frame: VA-API decodes it into P010
 // buffers, which Chromium hands straight to ANGLE, and ANGLE's Vulkan backend
@@ -414,17 +448,18 @@ if (process.env.DIN_GPU_BLOCKLIST !== '1') app.commandLine.appendSwitch('ignore-
 // still decodes, and Chromium's VaapiImageProcessor converts each frame on
 // the GPU into a buffer ANGLE takes, 8-bit video included, which played as
 // before. ANGLE on OpenGL imports P010 itself, so it keeps zero-copy.
-if (app.commandLine.getSwitchValue('use-angle') === 'vulkan') {
-  app.commandLine.appendSwitch('disable-features', 'AcceleratedVideoDecodeLinuxZeroCopyGL');
-}
+if (app.commandLine.getSwitchValue('use-angle') === 'vulkan') disabledFeatures.push('AcceleratedVideoDecodeLinuxZeroCopyGL');
+app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','));
+
+// Chromium features turned on, likewise one --enable-features.
+const enabledFeatures = (app.commandLine.getSwitchValue('enable-features') || '').split(',').filter(Boolean);
 
 // Where Din is the desktop, cameras come from PipeWire (camera-portal.mts).
 // That goes through the session bus: without one, Chromium would wait on it
 // forever, and enumerateDevices with it, microphones included.
 const hasSessionBus = !!process.env.DBUS_SESSION_BUS_ADDRESS && !process.env.DBUS_SESSION_BUS_ADDRESS.startsWith('disabled:');
-if (process.env.DIN_DESKTOP_SESSION === '1' && hasSessionBus) {
-  app.commandLine.appendSwitch('enable-features', PIPEWIRE_CAMERA_FEATURE);
-}
+if (process.env.DIN_DESKTOP_SESSION === '1' && hasSessionBus) enabledFeatures.push(PIPEWIRE_CAMERA_FEATURE);
+if (enabledFeatures.length) app.commandLine.appendSwitch('enable-features', enabledFeatures.join(','));
 
 // safeStorage (Chromium's cookies, and Din's own secrets where dindaemon
 // isn't there to seal them: electron/sealing.mts) picks
@@ -1641,8 +1676,8 @@ function registerDisplayHandlers(): void {
 function shellGuestFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
-  if (!contents || contents.isDestroyed() || contents.getType() !== 'webview') return null;
-  return contents.hostWebContents?.id === shellContentsId ? contents : null;
+  if (!contents || contents.isDestroyed() || !isGuest(contents)) return null;
+  return guestHost(contents)?.id === shellContentsId ? contents : null;
 }
 
 /** Guests laid out at a monitor's size, waiting to leave fullscreen. */
@@ -1863,6 +1898,9 @@ function registerGuestVisibilityHandlers(): void {
     if (!isShellSender(event)) return;
     const guest = shellGuestFromId(wcId);
     if (!guest || typeof hidden !== 'boolean') return;
+    // An offscreen page isn't Electron's guest: it stops painting instead
+    // (offscreen-pages.mts, offscreen:visible).
+    if (isOffscreenGuest(guest)) return;
     const id = guest.id;
     if (hidden === hiddenGuests.has(id)) return;
     if (hidden) {
@@ -2028,7 +2066,23 @@ function dispatchGuestDrag(
 // X11 it's sized to their union below - so positions are relative to the
 // union's top-left. Reports null for a single display, or in the windowed dev
 // shell, where the viewport is the one monitor.
+//
+// din-shell's window also covers the Assistant's area, past the displays'
+// right edge, where no screen shows it (native/din-compositor/src/session/
+// shell.rs): its size comes in DIN_ASSISTANT_AREA, and the desktop puts it
+// beside the displays the way din-shell does. With one, even a single
+// display is reported, since the window is more than it.
 // ---------------------------------------------------------------------------
+
+/** The Assistant's area's size, in DIPs, where din-shell gives Din's window one. */
+const ASSISTANT_AREA: { width: number; height: number } | null = (() => {
+  if (DEV_URL) return null;
+  const match = /^(\d+)x(\d+)$/.exec(process.env.DIN_ASSISTANT_AREA ?? '');
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? { width, height } : null;
+})();
 
 /** One display, in DIPs relative to the shell window's top-left. */
 interface ShellMonitor {
@@ -2066,7 +2120,7 @@ async function primaryDisplay(displays: Electron.Display[]): Promise<Electron.Di
 async function shellMonitors(): Promise<ShellMonitor[] | null> {
   if (DEV_URL) return null;
   const displays = screen.getAllDisplays();
-  if (displays.length < 2) return null;
+  if (displays.length < 2 && !ASSISTANT_AREA) return null;
   const origin = screenBounds();
   const primary = await primaryDisplay(displays);
   return displays.map((d, i) => ({
@@ -2078,6 +2132,31 @@ async function shellMonitors(): Promise<ShellMonitor[] | null> {
     height: d.bounds.height,
     primary: d.id === primary.id,
   }));
+}
+
+/**
+ * The displays a page may share: each output's name (for din-shell's
+ * screencast portal, screen-source.mts), what the picker calls it, and
+ * where it is in the shell window, for its thumbnail. None in the windowed
+ * dev shell, whose window is no display.
+ */
+async function shareableScreens(): Promise<ShareableScreen[]> {
+  if (DEV_URL) return [];
+  const displays = screen.getAllDisplays();
+  const origin = screenBounds();
+  const outputs = DISPLAY_TOOL === 'xrandr' ? [] : await queryOutputs().catch(() => []);
+  const primary = await primaryDisplay(displays);
+  return displays.map((d, i) => {
+    const output = outputs.find((o) => o.enabled && o.position.x === d.bounds.x && o.position.y === d.bounds.y);
+    const name = output?.name ?? `display-${d.id}`;
+    const builtIn = /^(eDP|LVDS|DSI)/.test(name);
+    return {
+      name,
+      label: builtIn ? 'Built-in display' : d.label || output?.name || `Display ${i + 1}`,
+      primary: d.id === primary.id,
+      rect: { x: d.bounds.x - origin.x, y: d.bounds.y - origin.y, width: d.bounds.width, height: d.bounds.height },
+    };
+  });
 }
 
 let monitorsTimer: NodeJS.Timeout | null = null;
@@ -2099,6 +2178,17 @@ function registerMonitorsHandlers(): void {
     assertShellSender(event);
     return shellMonitors();
   });
+  ipcMain.handle('monitors:assistant-area', (event) => {
+    assertShellSender(event);
+    return ASSISTANT_AREA;
+  });
+  // While the whole window is captured as the screen, the desktop covers
+  // the Assistant's area (shell-capture.mts).
+  ipcMain.handle('monitors:captured', (event) => {
+    assertShellSender(event);
+    return shellCaptured();
+  });
+  onShellCapture((captured) => sendToShell('monitors:captured', captured));
 }
 
 // ---------------------------------------------------------------------------
@@ -2138,24 +2228,66 @@ async function readLidState(): Promise<'open' | 'closed' | null> {
 }
 
 /**
+ * The mode the user last chose for OUTPUT: in the arrangement saved for
+ * these OUTPUTS, else in any other it's on in. Null where they never chose
+ * one, or it's one the output no longer offers.
+ */
+function rememberedMode(outputs: DisplayOutput[], output: DisplayOutput): { width: number; height: number; refresh?: number } | null {
+  const layouts = readSavedLayouts();
+  const own = layouts[outputSetKey(outputs)];
+  for (const layout of [own, ...Object.values(layouts).filter((l) => l !== own)]) {
+    const placed = layout?.enabled?.find((e) => e.name === output.name);
+    if (!placed) continue;
+    const offered = output.modes.find((m) =>
+      m.width === placed.width && m.height === placed.height && (!placed.refresh || sameRefresh(m.refresh, placed.refresh)));
+    if (offered) return { width: placed.width, height: placed.height, ...(placed.refresh && { refresh: offered.refresh }) };
+  }
+  return null;
+}
+
+/**
+ * The arrangement the user saved for these OUTPUTS, if it lights exactly the
+ * ones in ON (as the lid hand-off wants), re-validated like a fresh request.
+ */
+function savedLayoutLighting(
+  outputs: DisplayOutput[],
+  on: DisplayOutput[],
+): { enabled: OutputPlacement[]; disabled: string[] } | null {
+  const saved = readSavedLayouts()[outputSetKey(outputs)];
+  if (!saved) return null;
+  const lit = new Set(saved.enabled.map((e) => e.name));
+  if (lit.size !== on.length || !on.every((o) => lit.has(o.name))) return null;
+  try {
+    return placementsFor(outputs, [
+      ...saved.enabled.map((e) => ({ output: e.name, enabled: true, ...e })),
+      ...saved.disabled.map((name) => ({ output: name, enabled: false })),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Lay a set of outputs left-to-right starting at the origin, first one primary,
- * each at its preferred mode. Returns the { enabled, disabled } pair for
+ * each at the mode and rate the user last chose for it, else its preferred
+ * mode at its fastest. Returns the { enabled, disabled } pair for
  * applyOutputLayout, or null if none can be driven.
  */
 function packLeftToRight(
+  outputs: DisplayOutput[],
   on: DisplayOutput[],
   off: DisplayOutput[],
 ): { enabled: OutputPlacement[]; disabled: string[] } | null {
   const enabled: OutputPlacement[] = [];
   let x = 0;
   for (const output of on) {
-    const mode = preferredMode(output);
+    const mode = rememberedMode(outputs, output) ?? preferredMode(output);
     if (!mode) continue;
     enabled.push({
       name: output.name,
       width: mode.width,
       height: mode.height,
-      refresh: fastestRefresh(output, mode.width, mode.height) || undefined,
+      refresh: mode.refresh || fastestRefresh(output, mode.width, mode.height) || undefined,
       x,
       y: 0,
       primary: enabled.length === 0,
@@ -2191,7 +2323,9 @@ async function onLidClosed(): Promise<void> {
   // Don't blank the only screen: only act when there's somewhere to hand off to.
   if (internal.length === 0) return;
 
-  const layout = packLeftToRight(external, internal);
+  // The user's own arrangement for docked with the lid shut, if they've made
+  // one; else the externals side by side, each at its mode and rate.
+  const layout = savedLayoutLighting(outputs, external) ?? packLeftToRight(outputs, external, internal);
   if (!layout) return;
   try {
     await applyOutputLayout(outputs, layout.enabled, layout.disabled);
@@ -2215,8 +2349,10 @@ async function onLidOpened(): Promise<void> {
   const external = outputs.filter((o) => !INTERNAL_OUTPUT.test(o.name));
   if (internal.length === 0) return;
 
-  // Built-in panel back as primary at the origin, externals to its right.
-  const layout = packLeftToRight([...internal, ...external], []);
+  // The user's arrangement with every display on, else the built-in panel
+  // back as primary at the origin, externals to its right.
+  const all = [...internal, ...external];
+  const layout = savedLayoutLighting(outputs, all) ?? packLeftToRight(outputs, all, []);
   if (!layout) return;
   try {
     await applyOutputLayout(outputs, layout.enabled, layout.disabled);
@@ -2843,22 +2979,6 @@ function stepWithDetent(current: number, delta: number, range: DetentRange, knoc
 
 const volumeKnock = { at: 0 };
 
-async function audioAdjust(deltaPct: number): Promise<AudioState> {
-  const status = await audioStatus();
-  if (status.volume === null) throw new Error('no-volume');
-  // Turning it up while muted unmutes, as on other desktops; turning it down leaves it muted.
-  const unmute = deltaPct > 0 && status.muted;
-  if (unmute) await wpctl(['set-mute', DEFAULT_SINK, '0']);
-  const next = stepWithDetent(status.volume, deltaPct, { min: 0, max: 100, overMax: MAX_VOLUME }, volumeKnock);
-  if (next === status.volume) return unmute ? audioStatus() : status;
-  return audioSetVolume(next);
-}
-
-async function audioToggleMute(): Promise<AudioState> {
-  await wpctl(['set-mute', DEFAULT_SINK, 'toggle']);
-  return audioStatus();
-}
-
 // --- The default source (microphone): volume, mute, and the mic-mute LED. ---
 
 const DEFAULT_SOURCE = '@DEFAULT_AUDIO_SOURCE@';
@@ -3218,9 +3338,13 @@ async function audioDevices(): Promise<AudioDevices> {
     const unplugged = unpluggedNodeIds([...pactlSinks, ...pactlSources]);
     // The default stays listed even unplugged, so the panel shows what's in use.
     const plugged = (device: AudioDevice) => device.isDefault || !unplugged.has(device.id);
+    // The Assistant's screen's sink plays nowhere, and isn't the user's to choose.
+    const assistants = new Set(
+      pactlSinks.filter((n) => n.name === AGENT_SCREEN_SINK).map((n) => Number(n.properties?.['object.id'])),
+    );
     return {
       available: true,
-      sinks: sinks.filter(plugged),
+      sinks: sinks.filter((device) => plugged(device) && !assistants.has(device.id)),
       sources: sources.filter(plugged),
       inactiveSinks: inactive.output,
       inactiveSources: inactive.input,
@@ -3451,6 +3575,8 @@ function registerSystemEvents(): void {
         // A mute or default-source change made anywhere (Settings, an app,
         // pactl in the Terminal) moves the mic-mute LED with it.
         if (topic === 'audio') void syncMicMuteLed();
+        // The volume keys step from the sink as it is now.
+        if (topic === 'audio') void refreshSinkState();
         // Headphones that just came or went: switch to them, or pause.
         if (topic === 'audio') followAudioDevices();
         // A network with a proxy of its own may have come up or gone down.
@@ -3467,9 +3593,10 @@ function registerSystemEvents(): void {
     );
   };
   void syncMicMuteLed();
+  void refreshSinkState();
   followAudioDevices();
-  watchCommand('network', 'nmcli', ['monitor'], () => changed('network'));
-  watchCommand('audio', 'pactl', ['subscribe'], (line) => {
+  watchNetworkManager(() => changed('network'));
+  watchSoundServer((line) => {
     if (AUDIO_EVENT.test(line)) changed('audio', AUDIO_CARD_REMOVED.test(line));
   });
 }
@@ -3618,15 +3745,149 @@ async function outputIsHeadphones(): Promise<boolean> {
   );
 }
 
+// --- The volume keys -------------------------------------------------------
+// A press shows and sounds at once: the keys work from the default sink as
+// Din last knew it, kept current by `pactl subscribe` (registerSystemEvents),
+// push the OSD straight away, and then write the change with pactl. They
+// never wait on wpctl: every libpipewire client (wpctl, pw-play) asks
+// xdg-desktop-portal's Realtime interface for its limits as it starts, so a
+// slow portal held up each of a press's three wpctl calls (one that had run
+// for a day took a fifth of a second a call, then stopped answering), while
+// pactl only talks to pipewire-pulse. Where pactl is missing, a press reads
+// the sink afresh and writes with wpctl.
+
+interface SinkState {
+  volume: number;
+  muted: boolean;
+  /** Whether it plays through headphones, for the OSD's icon. */
+  headphones: boolean;
+}
+
+/** The default sink with the keys' own presses applied, before they're written. */
+let sinkState: SinkState | null = null;
+/** What the sink was last read or written as. */
+let sinkApplied: { volume: number; muted: boolean } | null = null;
+/** Whether `pactl subscribe` keeps sinkState current (pactl works). */
+let sinkWatched = false;
+/** What the keys want written next, or null when it's all written. */
+let sinkWanted: { volume: number; muted: boolean } | null = null;
+let sinkWriting = false;
+/** Counts presses, so a read begun before one doesn't overwrite it. */
+let sinkGeneration = 0;
+let sinkReading: Promise<SinkState | null> | null = null;
+
+async function readSink(): Promise<SinkState | null> {
+  const headphones = outputIsHeadphones().catch(() => false);
+  try {
+    const [volume, mute] = await Promise.all([
+      pactl(['get-sink-volume', '@DEFAULT_SINK@']),
+      pactl(['get-sink-mute', '@DEFAULT_SINK@']),
+    ]);
+    // "Volume: front-left: 32768 /  50% / -18.06 dB, ..." and "Mute: no"
+    const match = volume.match(/(\d+)%/);
+    if (!match) return null;
+    sinkWatched = true;
+    return { volume: Number(match[1]), muted: /Mute:\s*yes/.test(mute), headphones: await headphones };
+  } catch (error) {
+    if (messageOf(error) !== 'pactl-missing') throw error;
+    sinkWatched = false;
+    const status = await audioStatus();
+    if (status.volume === null) return null;
+    return { volume: status.volume, muted: status.muted, headphones: await headphones };
+  }
+}
+
+/** Read the default sink again, after a change made anywhere. */
+function refreshSinkState(): Promise<SinkState | null> {
+  if (sinkReading) return sinkReading;
+  const generation = sinkGeneration;
+  const reading = readSink()
+    .catch(() => null)
+    .then((state) => {
+      if (sinkReading === reading) sinkReading = null;
+      // A press since, or one still being written, is newer than this.
+      if (state && generation === sinkGeneration && !sinkWriting && !sinkWanted) {
+        sinkState = state;
+        sinkApplied = { volume: state.volume, muted: state.muted };
+      }
+      return state;
+    });
+  sinkReading = reading;
+  return reading;
+}
+
+async function setSinkMuted(muted: boolean): Promise<void> {
+  try {
+    await pactl(['set-sink-mute', '@DEFAULT_SINK@', muted ? '1' : '0']);
+  } catch (error) {
+    if (messageOf(error) !== 'pactl-missing') throw error;
+    await wpctl(['set-mute', DEFAULT_SINK, muted ? '1' : '0']);
+  }
+}
+
+async function setSinkVolume(volume: number): Promise<void> {
+  try {
+    await pactl(['set-sink-volume', '@DEFAULT_SINK@', `${volume}%`]);
+  } catch (error) {
+    if (messageOf(error) !== 'pactl-missing') throw error;
+    await wpctl(['set-volume', '-l', WPCTL_LIMIT, DEFAULT_SINK, `${volume}%`]);
+  }
+}
+
+/** Write what the keys want, the latest only: presses made while writing coalesce. */
+async function writeSink(): Promise<void> {
+  if (sinkWriting) return;
+  sinkWriting = true;
+  try {
+    while (sinkWanted) {
+      const want = sinkWanted;
+      sinkWanted = null;
+      const had = sinkApplied;
+      try {
+        // Unmuting first, so turning it up from muted isn't heard at the old level.
+        if (!had || had.muted !== want.muted) await setSinkMuted(want.muted);
+        if (!had || had.volume !== want.volume) await setSinkVolume(want.volume);
+        sinkApplied = want;
+      } catch (error) {
+        sinkApplied = null;
+        console.error('volume key:', messageOf(error));
+      }
+    }
+  } finally {
+    sinkWriting = false;
+  }
+  // Settle on what the sink really has now.
+  void refreshSinkState();
+}
+
 /**
- * Adjust the default sink and push the new state to the shell for the OSD,
- * with whether it plays through headphones (for its icon) and, for a step up
- * or down (not mute), `step`, which plays the feedback tick.
+ * A volume key: step the default sink up or down, or toggle its mute, and
+ * push the new state to the shell for the OSD, with `step` for a step up or
+ * down (not mute), which plays the feedback tick.
  */
-function pushAudioOsd(statusPromise: Promise<AudioState>, step = false): void {
-  Promise.all([statusPromise, outputIsHeadphones().catch(() => false)])
-    .then(([s, headphones]) => sendToShell('audio:osd', { ...s, headphones, ...(step ? { step } : {}) }))
-    .catch(() => {});
+async function volumeKey(action: 'up' | 'down' | 'mute'): Promise<void> {
+  const known = sinkWatched && sinkState ? sinkState : await refreshSinkState();
+  if (!known) return;
+  const next = { ...known };
+  if (action === 'mute') {
+    next.muted = !known.muted;
+  } else {
+    const delta = action === 'up' ? 5 : -5;
+    // Turning it up while muted unmutes, as on other desktops; turning it down leaves it muted.
+    if (delta > 0) next.muted = false;
+    next.volume = stepWithDetent(known.volume, delta, { min: 0, max: 100, overMax: MAX_VOLUME }, volumeKnock);
+  }
+  sinkGeneration += 1;
+  sinkState = next;
+  sendToShell('audio:osd', {
+    available: true,
+    volume: next.volume,
+    muted: next.muted,
+    headphones: next.headphones,
+    ...(action === 'mute' ? {} : { step: true }),
+  });
+  sinkWanted = { volume: next.volume, muted: next.muted };
+  void writeSink();
 }
 
 /** Push the default source's new state to the shell for the microphone OSD. */
@@ -3638,14 +3899,14 @@ function pushInputOsd(statusPromise: Promise<AudioState>): void {
  * Global volume keys (VolumeUp/Down/Mute) under X11. Wayland has no global
  * key grabs (din-shell offers no GlobalShortcuts portal), so there these calls
  * would silently fail; the keys reach Din as ordinary input instead and
- * attachMediaKeys handles them. Harmless when wpctl is absent (the adjust
- * rejects and no OSD is shown).
+ * attachMediaKeys handles them. Harmless with neither pactl nor wpctl (the
+ * sink can't be read, and no OSD is shown).
  */
 function registerMediaKeys(): void {
   if (process.env.WAYLAND_DISPLAY) return;
-  globalShortcut.register('VolumeUp', () => pushAudioOsd(audioAdjust(5), true));
-  globalShortcut.register('VolumeDown', () => pushAudioOsd(audioAdjust(-5), true));
-  globalShortcut.register('VolumeMute', () => pushAudioOsd(audioToggleMute()));
+  globalShortcut.register('VolumeUp', () => void volumeKey('up'));
+  globalShortcut.register('VolumeDown', () => void volumeKey('down'));
+  globalShortcut.register('VolumeMute', () => void volumeKey('mute'));
   for (const [accelerator, key] of [
     ['MediaPlayPause', 'playpause'],
     ['MediaNextTrack', 'nexttrack'],
@@ -3944,9 +4205,7 @@ function attachMediaKeys(contents: Electron.WebContents): void {
     const key = input.key === 'Unidentified' ? input.code : input.key;
     if (key === 'AudioVolumeUp' || key === 'AudioVolumeDown' || key === 'AudioVolumeMute') {
       event.preventDefault();
-      if (key === 'AudioVolumeUp') pushAudioOsd(audioAdjust(5), true);
-      else if (key === 'AudioVolumeDown') pushAudioOsd(audioAdjust(-5), true);
-      else pushAudioOsd(audioToggleMute());
+      void volumeKey(key === 'AudioVolumeUp' ? 'up' : key === 'AudioVolumeDown' ? 'down' : 'mute');
       return;
     }
     const mediaKey = MEDIA_KEYS[key];
@@ -4009,7 +4268,13 @@ function registerScreenshotHandlers(): void {
     if (!shellWindow || shellWindow.webContents.isDestroyed()) {
       throw new Error('Shell window unavailable');
     }
-    const image = undimCapture(await shellWindow.webContents.capturePage());
+    // What the displays show: din-shell's window runs on past them, where
+    // the Assistant's windows are drawn out of the user's sight (see the
+    // monitors bridge), and that's no part of the user's screen.
+    const displays = screenBounds();
+    const image = undimCapture(await shellWindow.webContents.capturePage(
+      ASSISTANT_AREA ? { x: 0, y: 0, width: displays.width, height: displays.height } : undefined,
+    ));
     const { width, height } = image.getSize();
     if (width === 0 || height === 0) {
       throw new Error('Captured an empty image');
@@ -4079,14 +4344,15 @@ function registerScreenshotHandlers(): void {
   // navigator.clipboard in the renderer, which refuses unless the shell
   // document has focus - and a Print Screen pressed inside a <webview> guest
   // leaves the focus in the guest.
-  ipcMain.handle('screenshot:copy', (event, dataUrl) => {
+  ipcMain.handle('screenshot:copy', async (event, dataUrl) => {
     assertShellSender(event);
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) {
       throw new Error('Invalid image');
     }
     const image = nativeImage.createFromDataURL(dataUrl);
     if (image.isEmpty()) throw new Error('Invalid image');
-    clipboard.writeImage(image);
+    const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' });
+    await clipboard.write([new ClipboardItem({ 'image/png': png })]);
   });
 }
 
@@ -4108,6 +4374,10 @@ function registerScreenshotHandlers(): void {
 //   XF86TouchpadOff, or XF86Assistant with Shift and Super. It's Super+A's
 //   assistant prompt, a hold sending what was said, so its release is told
 //   too.
+// - Alt's release, which ends an Alt+Tab. Chromium names it, but a page
+//   never gets it after an Alt+Tab claimed here on Wayland (none of 158
+//   switches opened from a page on DinOS ended on the page's keyup), and
+//   the desktop only when it took the keyboard before Alt came up.
 //
 // Chromium has no DOM key for these keysyms, and its code for KEY_MICMUTE
 // has no name, so before-input-event reports them as key "Unidentified",
@@ -4150,6 +4420,10 @@ function watchShellHotkeys(): void {
     else if (line === 'display-switch') switchAirPlayMode();
     else if (line === 'copilot') sendToShell('shortcut', { action: 'assistant', send: true } satisfies ShellShortcut);
     else if (line === 'copilot-released') sendToShell('shortcut', { action: 'assistant-released' } satisfies ShellShortcut);
+    // Wherever the keyboard is: a page's own Alt keyup never comes after an
+    // Alt+Tab main claimed on Wayland, so this is what ends the switcher.
+    else if (line === 'alt-released') sendToShell('shortcut', { action: 'alt-released' } satisfies ShellShortcut);
+    else handleLayoutHotkey(line);
   });
 }
 
@@ -4250,12 +4524,20 @@ const CHROME_APP_PRELOAD = path.join(import.meta.dirname, 'chrome-app-preload.cj
 const PRINT_PRELOAD = path.join(import.meta.dirname, 'print-preload.cjs');
 
 /**
+ * Absolute path to the session preload that has web pages' alert(),
+ * confirm() and prompt() asked over the tab, not in a native message box
+ * (see electron/page-dialogs.mts). Every page gets it, in every frame.
+ */
+const PAGE_DIALOGS_PRELOAD = path.join(import.meta.dirname, 'page-dialogs-preload.cjs');
+
+/**
  * Absolute path to the session preload that tells main when a frame takes
  * or lets go of the pointer (DOM Pointer Lock), so forwardGuestInput stops
  * forwarding its made-up position. Pages and built-in apps get it, in every
  * frame.
  */
 const POINTER_LOCK_PRELOAD = path.join(import.meta.dirname, 'pointer-lock-preload.cjs');
+const PICTURE_IN_PICTURE_PRELOAD = path.join(import.meta.dirname, 'picture-in-picture-preload.cjs');
 
 /**
  * Absolute path to the session preload that tells Din when a web page is
@@ -4283,6 +4565,8 @@ const MEDIA_PRELOAD = path.join(import.meta.dirname, 'media-preload.cjs');
  * (see electron/passwords.mts). Every page gets it, in every frame.
  */
 const PASSWORDS_PRELOAD = path.join(import.meta.dirname, 'passwords-preload.cjs');
+/** Where a page's frames are typing, for the input method of a page Din draws itself (ime-preload.cjs). */
+const IME_PRELOAD = path.join(import.meta.dirname, 'ime-preload.cjs');
 
 /**
  * Absolute path to the session preload that answers pages' WebAuthn requests
@@ -4418,10 +4702,15 @@ const GUEST_WHEEL_INTERVAL_MS = 250;
  * but it never fires for <webview> guests (also verified), so the shell
  * treats a press as focusing the page instead.
  */
-/** The shell's own shortcuts, pressed in a built-in app or a widget, go to the shell. */
-function forwardShellShortcuts(contents: Electron.WebContents): void {
+/**
+ * The shell's own shortcuts, pressed in a built-in app or a widget, go to the
+ * shell, and in an app (`zoom`) Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0
+ * zoom it, unless its manifest keeps them (`din.ownsZoomKeys`).
+ */
+function forwardShellShortcuts(contents: Electron.WebContents, zoom: boolean): void {
   contents.on('before-input-event', (event, input) => {
     const shortcut = shellShortcutForInput(input);
+    if (zoom && !ownsZoomKeys(contents) && forwardAppZoom(contents, event, input, shortcut)) return;
     if (
       shortcut?.action === 'cycle-windows' ||
       shortcut?.action === 'assistant' ||
@@ -4438,6 +4727,26 @@ function forwardShellShortcuts(contents: Electron.WebContents): void {
       sendToShell('shortcut', shortcut);
     }
   });
+}
+
+/**
+ * Ctrl+Shift+=, Ctrl+Shift+- or Ctrl+Shift+0 in a page: the desktop zooms
+ * the window it's in (an app's, a pop-up's) in, out or back to 100%, or in
+ * the Web Browser the tab. An app keeps Ctrl+=, Ctrl+- and Ctrl+0 for
+ * itself (a canvas's zoom). Returns whether it was one.
+ */
+function forwardAppZoom(
+  contents: Electron.WebContents,
+  event: Electron.Event,
+  input: Electron.Input,
+  shortcut: ShellShortcut | null,
+): boolean {
+  if (!input.shift) return false;
+  const step = shortcut?.action === 'zoom-in' ? 1 : shortcut?.action === 'zoom-out' ? -1 : shortcut?.action === 'zoom-reset' ? 0 : null;
+  if (step === null) return false;
+  claimGuestKey(contents, event, input);
+  sendToShell('shortcut', { action: 'app-zoom', step, wcId: contents.id } satisfies ShellShortcut);
+  return true;
 }
 
 /**
@@ -4463,6 +4772,11 @@ function popupEditMenu(contents: Electron.WebContents, params: Electron.ContextM
         click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
       }),
     );
+    menu.append(new MenuItem({ type: 'separator' }));
+  }
+  const emoji = emojiMenuItem(contents, params);
+  if (emoji) {
+    menu.append(emoji);
     menu.append(new MenuItem({ type: 'separator' }));
   }
   if (editFlags.canCut) menu.append(new MenuItem({ role: 'cut' }));
@@ -4500,7 +4814,7 @@ function registerPointerLockReports(): void {
   ipcMain.on('guest:pointer-lock', (event, locked) => {
     const contents = event.sender;
     const frame = event.senderFrame;
-    if (contents.getType() !== 'webview' || !frame) return;
+    if (!isGuest(contents) || !frame) return;
     const key = frameKey(frame.processId, frame.routingId);
     if (locked === true) {
       pointerLockFrames.set(contents.id, { frame, key });
@@ -4542,6 +4856,9 @@ function forwardGuestInput(contents: Electron.WebContents): void {
     pendingMove = null;
   };
   contents.on('before-mouse-event', (_event, mouse) => {
+    // The Assistant's own clicks and scrolling (agent-browser.mts) aren't
+    // the user's: they raise no window and close no menu.
+    if (isAssistantInput(contents)) return;
     // Super's state rides along: the shell reads it off pointer events to
     // keep its Super+drag grab layer in sync (src/lib/superKey.ts), and a
     // replayed move without it would read as Super released.
@@ -4599,7 +4916,7 @@ function browserTabFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
   if (!contents || contents.isDestroyed()) return null;
-  if (contents.getType() !== 'webview') return null;
+  if (!isGuest(contents)) return null;
   if (contents.session !== browserSession() || isAppGuest(contents)) return null;
   return contents;
 }
@@ -4614,7 +4931,7 @@ function anyBrowserTabFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
   if (!contents || contents.isDestroyed()) return null;
-  if (contents.getType() !== 'webview') return null;
+  if (!isGuest(contents)) return null;
   if (!isBrowserTabSession(contents.session) || isAppGuest(contents)) return null;
   return contents;
 }
@@ -4634,7 +4951,7 @@ function isAppGuest(contents: Electron.WebContents | null | undefined): boolean 
   return (
     !!contents &&
     !contents.isDestroyed() &&
-    contents.getType() === 'webview' &&
+    isGuest(contents) &&
     contents.session === browserSession() &&
     appGuests.has(contents.id)
   );
@@ -5031,6 +5348,39 @@ interface PendingFilePick {
   timer: NodeJS.Timeout;
 }
 const pendingFilePicks = new Map<number, PendingFilePick>();
+/** Save pickers asked for by main itself (a download's), by request id. */
+const pendingSavePicks = new Map<number, (path: string | null) => void>();
+
+/**
+ * Ask the user in Din's picker where to save `currentName`, starting in
+ * `initialPath`. `path` resolves with the chosen path, or null if they
+ * cancelled (or there's no desktop to ask); `close` withdraws the picker.
+ */
+function askSavePath(title: string, currentName: string, initialPath: string): { path: Promise<string | null>; close: () => void } {
+  if (!shellWindow || shellWindow.webContents.isDestroyed()) return { path: Promise.resolve(null), close: () => {} };
+  const requestId = nextFilePickerRequestId++;
+  const answer = new Promise<string | null>((resolve) => pendingSavePicks.set(requestId, resolve));
+  const options: PickRequest = {
+    title,
+    confirmLabel: 'Save',
+    mode: 'save',
+    multiple: false,
+    directory: false,
+    filters: [],
+    currentFilter: null,
+    currentName,
+    initialPath,
+  };
+  sendToShell('filepicker:request', { requestId, origin: '', options });
+  const close = () => {
+    const resolve = pendingSavePicks.get(requestId);
+    if (!resolve) return;
+    pendingSavePicks.delete(requestId);
+    sendToShell('filepicker:cancel', { requestId });
+    resolve(null);
+  };
+  return { path: answer, close };
+}
 
 function registerFilePickerBridge(): void {
   // The shell's answer to a relayed file-chooser request. Only the shell may
@@ -5045,6 +5395,12 @@ function registerFilePickerBridge(): void {
     // A native app's, through the desktop portal (file-chooser.mts).
     const filter = (response as { filter?: unknown }).filter;
     if (answerFileChooser(requestId, chosen.length > 0 ? chosen : null, typeof filter === 'number' ? filter : null)) {
+      return;
+    }
+    const save = pendingSavePicks.get(requestId);
+    if (save) {
+      pendingSavePicks.delete(requestId);
+      save(chosen[0] ?? null);
       return;
     }
     const pending = pendingFilePicks.get(requestId);
@@ -5068,9 +5424,12 @@ function registerFilePickerBridge(): void {
   });
 
   // A shell that just (re)loaded has no picker open: any it was showing for
-  // native apps are cancelled.
+  // native apps or downloads are cancelled.
   ipcMain.on('filepicker:ready', (event) => {
-    if (isShellSender(event)) cancelFileChoosers();
+    if (!isShellSender(event)) return;
+    cancelFileChoosers();
+    for (const resolve of pendingSavePicks.values()) resolve(null);
+    pendingSavePicks.clear();
   });
   registerFileChooserPortal({ sendToShell, nextRequestId: () => nextFilePickerRequestId++, answerOwn: answerOwnFileDialog });
 }
@@ -5095,6 +5454,27 @@ function answerOwnFileDialog(request: PickRequest): string[] | null {
     request.title ? `“${request.title}” was cancelled: Din can’t show its picker for it.` : 'A request for a file was cancelled: Din can’t show its picker for it.',
   );
   return null;
+}
+
+/**
+ * Ask the user, in Din's file picker, for files for the intercepted
+ * <input type=file> `backendNodeId` of `contents` (in the frame of
+ * `sessionId`, if one): the answer is set on it in filepicker:response.
+ */
+function requestFilePick(
+  contents: Electron.WebContents,
+  backendNodeId: number,
+  origin: string,
+  multiple: boolean,
+  sessionId?: string,
+): void {
+  if (!shellWindow || shellWindow.webContents.isDestroyed()) return;
+  const requestId = nextFilePickerRequestId++;
+  const timer = setTimeout(() => {
+    pendingFilePicks.delete(requestId);
+  }, FILE_PICKER_REQUEST_TIMEOUT_MS);
+  pendingFilePicks.set(requestId, { contents, backendNodeId, sessionId, timer });
+  sendToShell('filepicker:request', { requestId, origin, multiple });
 }
 
 /**
@@ -5151,15 +5531,11 @@ function attachFileChooserInterception(
       return;
     }
     if (method !== 'Page.fileChooserOpened') return;
-    if (!shellWindow || shellWindow.webContents.isDestroyed()) return;
     const { backendNodeId, mode } = params as { backendNodeId?: unknown; mode?: unknown };
     if (typeof backendNodeId !== 'number') return;
 
-    const requestId = nextFilePickerRequestId++;
-    const timer = setTimeout(() => {
-      pendingFilePicks.delete(requestId);
-    }, FILE_PICKER_REQUEST_TIMEOUT_MS);
-    pendingFilePicks.set(requestId, { contents, backendNodeId, sessionId: sessionId || undefined, timer });
+    // The Assistant's own click asked for it (agent-browser.mts): it answers.
+    if (claimFileChooser(contents, backendNodeId, mode === 'selectMultiple', sessionId || undefined)) return;
 
     let origin = '';
     try {
@@ -5167,7 +5543,7 @@ function attachFileChooserInterception(
     } catch {
       // Opaque/blank URL - the picker just omits the origin in its title.
     }
-    sendToShell('filepicker:request', { requestId, origin, multiple: mode === 'selectMultiple' });
+    requestFilePick(contents, backendNodeId, origin, mode === 'selectMultiple', sessionId || undefined);
   };
 
   // Detached from outside (a crash's recovery), every hold went with it:
@@ -5321,21 +5697,35 @@ const SITE_CAPABILITIES: readonly SiteCapability[] = [
   'clipboard',
 ];
 
+/** The kinds of device a page can ask for in a chooser (WebHID, WebUSB, Web Serial). */
+type DeviceType = 'hid' | 'usb' | 'serial';
+
+/** A device as a chooser lists it: `id` is what Chromium picks it by. */
+interface ChooserDevice {
+  id: string;
+  name: string;
+  detail: string;
+}
+
 type ShellPrompt =
   | { kind: 'permission'; origin: string; capabilities: SiteCapability[]; remembered: boolean }
   | { kind: 'extension-install'; name: string; permissions: string[]; hostPermissions: string[]; more?: boolean }
-  | { kind: 'extension-remove'; name: string };
+  | { kind: 'extension-remove'; name: string }
+  | { kind: 'device'; origin: string; deviceType: DeviceType; devices: ChooserDevice[] };
 
 let nextPromptId = 1;
-const pendingPrompts = new Map<number, { resolve: (allow: boolean | null) => void; timer: NodeJS.Timeout }>();
+const pendingPrompts = new Map<
+  number,
+  { resolve: (answer: { allow: boolean; choice?: string } | null) => void; timer: NodeJS.Timeout }
+>();
 const PROMPT_TIMEOUT_MS = 2 * 60_000;
 
 /**
- * Ask the user a yes/no question in the shell. Resolves null when nobody
- * answered (no shell, or it timed out), which callers treat as "no" without
- * remembering it as one.
+ * Ask the user a question in the shell. Resolves null when nobody answered
+ * (no shell, it timed out, or it was dismissed), which callers treat as "no"
+ * without remembering it as one; a chooser's answer names what was chosen.
  */
-function askShell(prompt: ShellPrompt): Promise<boolean | null> {
+function askShellFor(prompt: ShellPrompt, onAsked?: (requestId: number) => void): Promise<{ allow: boolean; choice?: string } | null> {
   return new Promise((resolve) => {
     if (!shellWindow || shellWindow.webContents.isDestroyed()) {
       resolve(null);
@@ -5349,7 +5739,14 @@ function askShell(prompt: ShellPrompt): Promise<boolean | null> {
     }, PROMPT_TIMEOUT_MS);
     pendingPrompts.set(requestId, { resolve, timer });
     sendToShell('prompt:request', { requestId, ...prompt });
+    onAsked?.(requestId);
   });
+}
+
+/** Ask the user a yes/no question in the shell (null: nobody answered). */
+async function askShell(prompt: ShellPrompt): Promise<boolean | null> {
+  const answer = await askShellFor(prompt);
+  return answer ? answer.allow : null;
 }
 
 function registerPromptBridge(): void {
@@ -5360,7 +5757,12 @@ function registerPromptBridge(): void {
     clearTimeout(pending.timer);
     pendingPrompts.delete(response.requestId);
     // A dismissed prompt (Escape, a click outside) is "not now", not "never".
-    pending.resolve(response.allow === true ? true : response.dismissed === true ? null : false);
+    if (response.allow !== true && response.dismissed === true) {
+      pending.resolve(null);
+      return;
+    }
+    const choice = typeof response.choice === 'string' ? response.choice : undefined;
+    pending.resolve({ allow: response.allow === true, ...(choice !== undefined ? { choice } : {}) });
   });
 }
 
@@ -5380,8 +5782,11 @@ function registerPromptBridge(): void {
 //     and installed apps; private windows forget with their session). The
 //     address bar's site info changes or forgets it. Tor windows never read
 //     the clipboard: what's copied could name who's browsing.
+//   - devices (WebHID, WebUSB, Web Serial) are chosen in the shell's device
+//     chooser, one at a time, and the site keeps what it was given until Din
+//     quits (handleDeviceChoosers); never in Tor windows
 //   - everything else is denied: keyboard lock, external protocol handlers,
-//     device pickers (HID/serial/USB/Bluetooth), ...
+//     Web Bluetooth, ...
 // Guest sessions also refuse file://: an extension could otherwise point a tab
 // at Din's own profile directory (chrome.tabs.update skips the address bar's
 // checks). The browser's normal and private sessions serve the folders the
@@ -5564,6 +5969,174 @@ function siteCapabilityAllowed(s: Electron.Session, origin: string, capability: 
   return decisionsFor(s).get(decisionKey(origin, capability)) === true;
 }
 
+type GuestDevice = Electron.HIDDevice | Electron.USBDevice | Electron.SerialPort;
+
+/** A device as the chooser and the site info show it, and the key a grant is kept under. */
+interface DescribedDevice {
+  key: string;
+  name: string;
+  detail: string;
+}
+
+/** A USB id as lsusb writes it (2dc8): numbers from WebHID and WebUSB, decimal strings from Web Serial. */
+function usbId(id: number | string | undefined): string {
+  if (id === undefined || id === '') return '';
+  const n = typeof id === 'number' ? id : Number(id);
+  return Number.isInteger(n) && n >= 0 && n <= 0xffff ? n.toString(16).padStart(4, '0') : String(id);
+}
+
+function describeDevice(type: DeviceType, device: GuestDevice): DescribedDevice {
+  let name: string;
+  let vendor: string;
+  let product: string;
+  let extra = '';
+  if (type === 'serial') {
+    const port = device as Electron.SerialPort;
+    name = port.displayName || port.portName;
+    vendor = usbId(port.vendorId);
+    product = usbId(port.productId);
+    extra = port.portName;
+  } else if (type === 'usb') {
+    const usb = device as Electron.USBDevice;
+    vendor = usbId(usb.vendorId);
+    product = usbId(usb.productId);
+    name = [usb.manufacturerName, usb.productName].filter(Boolean).join(' ') || `USB device ${vendor}:${product}`;
+  } else {
+    const hid = device as Electron.HIDDevice;
+    vendor = usbId(hid.vendorId);
+    product = usbId(hid.productId);
+    name = hid.name || `HID device ${vendor}:${product}`;
+  }
+  const serial = 'serialNumber' in device ? device.serialNumber ?? '' : '';
+  const ids = vendor && product ? `${vendor}:${product}` : '';
+  return {
+    // The same device after it's unplugged and plugged back in, where it
+    // gets a new deviceId; a built-in serial port is known by its name.
+    key: [type, ids || extra, serial, ids ? name : ''].join('\u0000'),
+    name: name.slice(0, 200),
+    // A HID device may be on Bluetooth or I2C (a touchpad) as well as USB.
+    detail: [ids && (type === 'hid' ? ids : `USB ${ids}`), extra].filter(Boolean).join(' · '),
+  };
+}
+
+/**
+ * The devices the user chose for each site in a device chooser, per session:
+ * origin, then device key. Kept until Din quits (Chrome keeps only some
+ * devices across restarts), or until forgotten from the site info.
+ */
+const deviceGrants = new WeakMap<Electron.Session, Map<string, Map<string, DescribedDevice & { type: DeviceType }>>>();
+
+function deviceGrantsFor(s: Electron.Session, origin: string): Map<string, DescribedDevice & { type: DeviceType }> {
+  let byOrigin = deviceGrants.get(s);
+  if (!byOrigin) {
+    byOrigin = new Map();
+    deviceGrants.set(s, byOrigin);
+  }
+  let grants = byOrigin.get(origin);
+  if (!grants) {
+    grants = new Map();
+    byOrigin.set(origin, grants);
+  }
+  return grants;
+}
+
+/**
+ * WebHID, WebUSB and Web Serial, as Chrome has them: a page's requestDevice()
+ * opens a chooser in the shell listing the devices it may have, kept up to
+ * date as they're plugged in and out, and the one the user picks is the
+ * site's until Din quits or it's forgotten from the site info. Not in Tor's
+ * session, whose pages mustn't learn what's plugged into the computer.
+ */
+function handleDeviceChoosers(s: Electron.Session, allowed: boolean): void {
+  let chooser: { requestId: number; type: DeviceType; devices: Map<string, DescribedDevice> } | null = null;
+
+  const listOf = (devices: Map<string, DescribedDevice>): ChooserDevice[] =>
+    [...devices].map(([id, d]) => ({ id, name: d.name, detail: d.detail }));
+
+  const choose = (
+    type: DeviceType,
+    origin: string | null,
+    list: { id: string; device: GuestDevice }[],
+    done: (id: string | null) => void,
+  ): void => {
+    // One chooser at a time, as Chrome has it.
+    if (!allowed || !origin || chooser) {
+      done(null);
+      return;
+    }
+    const devices = new Map(list.map(({ id, device }) => [id, describeDevice(type, device)]));
+    const current = { requestId: 0, type, devices };
+    chooser = current;
+    void askShellFor({ kind: 'device', origin, deviceType: type, devices: listOf(devices) }, (requestId) => {
+      current.requestId = requestId;
+    }).then((answer) => {
+      if (chooser === current) chooser = null;
+      const id = answer?.allow ? answer.choice : undefined;
+      const picked = id !== undefined ? devices.get(id) : undefined;
+      if (!id || !picked) {
+        done(null);
+        return;
+      }
+      deviceGrantsFor(s, origin).set(picked.key, { ...picked, type });
+      sendToShell('site-permissions:changed');
+      done(id);
+    });
+  };
+
+  const changed = (type: DeviceType, id: string, device: GuestDevice | null): void => {
+    if (!chooser || chooser.type !== type) return;
+    if (device) chooser.devices.set(id, describeDevice(type, device));
+    else chooser.devices.delete(id);
+    if (chooser.requestId) sendToShell('prompt:update', { requestId: chooser.requestId, devices: listOf(chooser.devices) });
+  };
+
+  const frameOrigin = (frame: Electron.WebFrameMain | null): string | null => {
+    try {
+      return frame ? siteOriginOf(frame.url) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  s.setDevicePermissionHandler((details) => {
+    if (!allowed) return false;
+    const origin = siteOriginOf(details.origin) ?? details.origin;
+    const grants = deviceGrants.get(s)?.get(origin);
+    return !!grants?.has(describeDevice(details.deviceType, details.device).key);
+  });
+
+  s.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    choose('hid', frameOrigin(details.frame), details.deviceList.map((d) => ({ id: d.deviceId, device: d })), (id) =>
+      callback(id),
+    );
+  });
+  s.on('hid-device-added', (_event, details) => changed('hid', details.device.deviceId, details.device));
+  s.on('hid-device-removed', (_event, details) => changed('hid', details.device.deviceId, null));
+
+  s.on('select-usb-device', (event, details, callback) => {
+    event.preventDefault();
+    choose('usb', frameOrigin(details.frame), details.deviceList.map((d) => ({ id: d.deviceId, device: d })), (id) =>
+      callback(id ?? undefined),
+    );
+  });
+  s.on('usb-device-added', (_event, device) => changed('usb', device.deviceId, device));
+  s.on('usb-device-removed', (_event, device) => changed('usb', device.deviceId, null));
+
+  s.on('select-serial-port', (event, ports, contents, callback) => {
+    event.preventDefault();
+    let origin: string | null = null;
+    try {
+      origin = siteOriginOf(contents.getURL());
+    } catch {
+      // A page already gone picks nothing.
+    }
+    choose('serial', origin, ports.map((p) => ({ id: p.portId, device: p })), (id) => callback(id ?? ''));
+  });
+  s.on('serial-port-added', (_event, port) => changed('serial', port.portId, port));
+  s.on('serial-port-removed', (_event, port) => changed('serial', port.portId, null));
+}
+
 function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean }): void {
   const decisions = decisionsFor(s);
   const dismissed = dismissedFor(s);
@@ -5596,12 +6169,6 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
   if (prompts) siteAskers.set(s, ask);
 
   s.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    // The Assistant's own pages (agent-browser.mts) ask the user nothing and
-    // open nothing outside themselves.
-    if (isAgentBrowserContents(_contents)) {
-      callback(AGENT_PAGE_PERMISSIONS.has(permission));
-      return;
-    }
     // A nostrconnect:// link is an app asking to use the user's account
     // through Din (electron/bunker.mts). The shell shows what it asks for and
     // connects nothing until the user says so.
@@ -5639,6 +6206,10 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
       callback(false);
       return;
     }
+    if (permission === 'fullscreen') {
+      void fullscreenGuestFrame(webContents.fromId(shellContentsId), _contents, details).then(() => callback(true));
+      return;
+    }
     if (ALWAYS_ALLOWED_PERMISSIONS.has(permission)) {
       callback(true);
       return;
@@ -5670,9 +6241,13 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
     ask(origin, capabilities).then(callback, () => callback(false));
   });
 
+  const devices = prompts && s !== torBrowserSession();
   s.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-    if (isAgentBrowserContents(_contents)) return AGENT_PAGE_PERMISSIONS.has(permission);
     if (ALWAYS_ALLOWED_PERMISSIONS.has(permission)) return true;
+    // A site may ask for a device; which ones it gets is the chooser's.
+    if (permission === 'hid' || permission === 'usb' || permission === 'serial') {
+      return devices && siteOriginOf(requestingOrigin) !== null;
+    }
     let capability: SiteCapability | null = null;
     if (permission === 'geolocation' || permission === 'notifications') capability = permission;
     else if (permission === 'clipboard-read') capability = s === torBrowserSession() ? null : 'clipboard';
@@ -5683,19 +6258,7 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
     return capability !== null && decisions.get(key(origin, capability)) === true;
   });
 
-  s.setDevicePermissionHandler(() => false);
-  s.on('select-hid-device', (event, _details, callback) => {
-    event.preventDefault();
-    callback();
-  });
-  s.on('select-serial-port', (event, _ports, _contents, callback) => {
-    event.preventDefault();
-    callback('');
-  });
-  s.on('select-usb-device', (event, _details, callback) => {
-    event.preventDefault();
-    callback();
-  });
+  handleDeviceChoosers(s, devices);
 
   const localFiles = s === browserSession() || s === privateBrowserSession();
   s.protocol.handle('file', (request) => localFiles ? serveLocalFile(s, request) : new Response('Local files cannot be opened here.', {
@@ -5730,7 +6293,26 @@ function registerSitePermissionHandlers(): void {
     const host = hostOf(origin);
     const pinned = isEphemeralBrowserSession(s) ? privateTrustedCerts : trustedCerts;
     const certificateException = !!host && [...pinned].some((k) => k.startsWith(`${host}\u0000`));
-    return { permissions, certificateException };
+    const devices = [...(deviceGrants.get(s)?.get(origin)?.values() ?? [])].map(({ key, type, name, detail }) => ({
+      key,
+      type,
+      name,
+      detail,
+    }));
+    return { permissions, certificateException, devices };
+  });
+
+  // The site info's Forget beside a device the user chose for a site: the
+  // page keeps a device it has open until it reloads, as in Chrome.
+  ipcMain.handle('site-permissions:forget-device', (event, rawOrigin, key, isPrivate) => {
+    assertShellSender(event);
+    const { origin, s } = resolve(rawOrigin, isPrivate);
+    if (typeof key !== 'string') throw new Error('Invalid device');
+    const grants = deviceGrants.get(s)?.get(origin);
+    if (!grants?.delete(key)) return false;
+    if (grants.size === 0) deviceGrants.get(s)?.delete(origin);
+    sendToShell('site-permissions:changed');
+    return true;
   });
 
   ipcMain.handle('site-permissions:set', (event, rawOrigin, capability, allow, isPrivate) => {
@@ -5996,11 +6578,17 @@ function registerCertificateHandling(): void {
 // ---------------------------------------------------------------------------
 // Downloads for the Web Browser app.
 //
-// There is no desktop environment to host a native save dialog, so every
-// download is written straight to ~/Downloads. The browser sessions also
-// report the download to the Web Browser app so it can show a download shelf
-// with progress and open / show-in-folder actions - otherwise a file link
-// would save silently and leave a blank tab, with no sign anything happened.
+// A download asks where to save it in Din's own picker (never a native
+// dialog: see the session-created handler below), starting in the folder the
+// last one went to, ~/Downloads at first. The file comes down while the
+// picker is open, into a folder of its own under Din's data, and moves where
+// it was asked to go once both are done; a page has one picker at a time.
+// With Browser Settings → Ask where to save each download off, and for the
+// Assistant's own downloads (agent-browser.mts), it goes straight to
+// ~/Downloads instead, without asking. The browser sessions report each
+// download to the Web Browser app so it can show a download shelf with
+// progress and open / show-in-folder actions - otherwise a file link would
+// save silently and leave a blank tab, with no sign anything happened.
 // ---------------------------------------------------------------------------
 
 let nextDownloadId = 1;
@@ -6052,54 +6640,400 @@ app.on('session-created', (s) => {
   });
 });
 
-/** Whether `p` is a real path inside ~/Downloads (guards the open/show IPC). */
-function isDownloadsPath(p: unknown): p is string {
+/**
+ * Files the shelf may run that downloads were saved to outside ~/Downloads,
+ * by download id. Dropped once the shelf no longer shows the download
+ * (browser:forgetDownloads), so a file put at the same path later isn't
+ * runnable on a stale say-so.
+ */
+const savedDownloads = new Map<number, string>();
+
+/** Whether `p` is a file a download was saved to (guards the open IPC). */
+function isDownloadedPath(p: unknown): p is string {
   if (typeof p !== 'string' || !p) return false;
   const dir = path.resolve(app.getPath('downloads'));
   const resolved = path.resolve(p);
-  return resolved === dir || resolved.startsWith(dir + path.sep);
+  if (resolved.startsWith(dir + path.sep)) return true;
+  for (const saved of savedDownloads.values()) if (saved === resolved) return true;
+  return false;
 }
 
 /**
- * Attach the reporting `will-download` handler to both browser sessions and
- * register the open / show-in-folder IPC the download shelf calls. Each
- * download is tagged with the initiating guest's WebContents id so the app can
- * route it to the window/tab that started it (matches Tab.wcId).
+ * This run's folder, under Din's data, where browser downloads come down
+ * while the user picks where they go. Each run has its own, so clearing what
+ * an earlier one left can't race a download starting now.
+ */
+const stagingRun = String(Date.now());
+function pendingDownloadsRoot(): string {
+  return path.join(app.getPath('userData'), 'pending-downloads');
+}
+function pendingDownloadsDir(): string {
+  return path.join(pendingDownloadsRoot(), stagingRun);
+}
+
+// The Web Browser's download preferences, kept in Din's data: whether a
+// download asks where it goes (Browser Settings → Ask where to save each
+// download; `din browser ask-where-to-save`), and the folder the last one
+// went to, where the next one's picker opens.
+interface DownloadPrefs {
+  ask: boolean;
+  lastFolder: string | null;
+}
+const downloadPrefs: DownloadPrefs = { ask: true, lastFolder: null };
+let downloadPrefsLoaded: Promise<void> = Promise.resolve();
+let downloadPrefsWrite: Promise<void> = Promise.resolve();
+
+function downloadPrefsFile(): string {
+  return path.join(app.getPath('userData'), 'downloads.json');
+}
+
+async function loadDownloadPrefs(): Promise<void> {
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(downloadPrefsFile(), 'utf8')) as Partial<DownloadPrefs> | null;
+    if (typeof raw?.ask === 'boolean') downloadPrefs.ask = raw.ask;
+    if (typeof raw?.lastFolder === 'string' && path.isAbsolute(raw.lastFolder)) downloadPrefs.lastFolder = raw.lastFolder;
+  } catch {
+    // None saved yet: it asks, starting in ~/Downloads.
+  }
+}
+
+function saveDownloadPrefs(): void {
+  const data = JSON.stringify(downloadPrefs);
+  downloadPrefsWrite = downloadPrefsWrite
+    .then(async () => {
+      const file = downloadPrefsFile();
+      await fs.promises.writeFile(`${file}.tmp`, data);
+      await fs.promises.rename(`${file}.tmp`, file);
+    })
+    .catch((err: unknown) => console.warn('[downloads] Couldn’t save the download settings:', err));
+}
+
+const BLOB_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The name a download's picker suggests: the one Chromium chose, unless it
+ * had nothing to go on and named it after a blob's id (a file a page made
+ * itself, without a name), or "download"; then the page's title. Never "."
+ * or "..", or one with dots or spaces at its ends.
+ */
+function suggestedDownloadName(filename: string, contents: Electron.WebContents | undefined): string {
+  const name = path.basename(filename).replace(/^[\s.]+|[\s.]+$/g, '') || 'download';
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  if (stem && stem !== 'download' && !BLOB_NAME.test(stem)) return name;
+  const title = contents && !contents.isDestroyed() ? contents.getTitle() : '';
+  // eslint-disable-next-line no-control-regex
+  const clean = title.replace(/[/\\:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').slice(0, 120).replace(/^[\s.]+|[\s.]+$/g, '');
+  return (clean || 'download') + ext;
+}
+
+/**
+ * Move a finished download where it was asked to go, copying it there across
+ * disks. A copy that fails partway is removed, not left looking like the file.
+ */
+async function moveDownload(from: string, to: string): Promise<void> {
+  try {
+    await fs.promises.rename(from, to);
+    return;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
+  }
+  try {
+    await fs.promises.copyFile(from, to);
+  } catch (err) {
+    await fs.promises.rm(to, { force: true });
+    throw err;
+  }
+  await fs.promises.rm(from, { force: true });
+}
+
+/**
+ * Why a download couldn't be put where the user chose, for its chip on the
+ * shelf, short enough that the chip's line shows it whole after "Failed:".
+ */
+function saveFailure(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code === 'EACCES' || code === 'EPERM') return 'No permission there';
+  if (code === 'ENOSPC' || code === 'EDQUOT') return 'The disk is full';
+  if (code === 'EROFS') return 'The disk is read-only';
+  if (code === 'ENOENT') return 'The folder is gone';
+  return `Couldn’t be saved there (${code ?? (err instanceof Error ? err.message : String(err))})`;
+}
+
+/**
+ * A name in ~/Downloads for a download that comes down elsewhere first and
+ * moves there when it's done: kept for it with an empty file, so another
+ * download meanwhile doesn't take the same one.
+ */
+function reserveDownloadPath(filename: string): string {
+  for (;;) {
+    const candidate = uniqueDownloadPath(filename);
+    try {
+      fs.writeFileSync(candidate, '', { flag: 'wx' });
+      return candidate;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return candidate;
+    }
+  }
+}
+
+/** How long a download from a tab the desktop hasn't placed yet waits for its word. */
+const TAB_REPORT_WAIT_MS = 3000;
+
+/** A download waiting its turn at its page's picker. */
+interface QueuedDownload {
+  /** Its turn: open its picker. */
+  start: () => void;
+  /** Stop it without asking: its page is gone, or the user cancelled one before it. */
+  cancel: () => void;
+}
+
+/**
+ * Each page's downloads waiting for the picker it has open to be answered,
+ * by its WebContents id (-1 for none): a page gets one picker at a time, and
+ * what it downloads meanwhile waits here, paused, so it can't put up a
+ * stack of pickers, or fill the disk with files nobody asked for.
+ */
+const pickerQueues = new Map<number, { asking: boolean; waiting: QueuedDownload[] }>();
+/** How many downloads a page may have waiting; more are cancelled. */
+const MAX_WAITING_DOWNLOADS = 20;
+
+/** Ask now if the page has no picker open, or wait (paused) until it hasn't. */
+function queueForPicker(wcId: number, page: Electron.WebContents | undefined, item: Electron.DownloadItem, entry: QueuedDownload): void {
+  let queue = pickerQueues.get(wcId);
+  if (!queue) {
+    queue = { asking: false, waiting: [] };
+    pickerQueues.set(wcId, queue);
+    // A closed page's waiting downloads go with it; its open picker stays.
+    page?.once('destroyed', () => {
+      const gone = pickerQueues.get(wcId);
+      pickerQueues.delete(wcId);
+      for (const waiting of gone?.waiting.splice(0) ?? []) waiting.cancel();
+    });
+  }
+  if (!queue.asking) {
+    queue.asking = true;
+    entry.start();
+    return;
+  }
+  if (queue.waiting.length >= MAX_WAITING_DOWNLOADS) {
+    entry.cancel();
+    return;
+  }
+  item.pause();
+  queue.waiting.push(entry);
+}
+
+/**
+ * A page's picker was answered or withdrawn: the next download waiting asks.
+ * When the user cancelled it (`cancelRest`), the rest waiting are cancelled
+ * too: a page doesn't get to ask again and again.
+ */
+function nextPicker(wcId: number, cancelRest: boolean): void {
+  const queue = pickerQueues.get(wcId);
+  if (!queue) return;
+  if (cancelRest) for (const waiting of queue.waiting.splice(0)) waiting.cancel();
+  const next = queue.waiting.shift();
+  if (next) next.start();
+  else queue.asking = false;
+}
+
+/**
+ * Attach the `will-download` handler to the browser sessions and register
+ * the IPC the download shelf calls. Each download is tagged with the
+ * initiating guest's WebContents id so the app can route it to the
+ * window/tab that started it (matches Tab.wcId); the shelf hears of one
+ * that asks where it goes once the user has said.
  */
 function registerBrowserDownloadHandlers(): void {
+  downloadPrefsLoaded = loadDownloadPrefs();
+  // What an earlier run left mid-download, or never placed.
+  void fs.promises
+    .readdir(pendingDownloadsRoot())
+    .then((runs) =>
+      Promise.all(
+        runs
+          .filter((run) => run !== stagingRun)
+          .map((run) => fs.promises.rm(path.join(pendingDownloadsRoot(), run), { recursive: true, force: true })),
+      ),
+    )
+    .catch(() => {});
   const onWillDownload = (
     _event: Electron.Event,
     item: Electron.DownloadItem,
     contents: Electron.WebContents,
   ) => {
-    const savePath = uniqueDownloadPath(item.getFilename());
-    item.setSavePath(savePath);
     const id = nextDownloadId++;
-    const wcId = contents && !contents.isDestroyed() ? contents.id : -1;
+    const page = contents && !contents.isDestroyed() ? contents : undefined;
+    const wcId = page ? page.id : -1;
     const url = item.getURL();
-    const filename = path.basename(savePath);
-    const report = (state: string) => {
+    const name = suggestedDownloadName(item.getFilename(), page);
+    // The Assistant's `din browser downloads`, for a tab it has worked in.
+    const track = trackDownload(page, url);
+    activeDownloads.set(id, item);
+
+    const report = (savePath: string, state: string, error?: string) => {
       sendToShell('browser:download', {
         id,
         wcId,
         url,
-        filename,
+        filename: path.basename(savePath),
         savePath,
         state,
         paused: item.isPaused(),
         receivedBytes: item.getReceivedBytes(),
         totalBytes: item.getTotalBytes(),
+        ...(error ? { error } : {}),
       });
     };
-    activeDownloads.set(id, item);
-    report('progressing');
-    item.on('updated', (_e, state) =>
-      report(state === 'interrupted' ? 'interrupted' : 'progressing'),
-    );
+
+    // Straight to ~/Downloads, without asking: when the user said not to
+    // ask, and for the Assistant's own downloads, whose picker would pop up
+    // on the user's screen for a page they can't see.
+    const quietly = () => !downloadPrefs.ask || (page !== undefined && !page.isDestroyed() && isAssistantDownload(page));
+    // Whose a tab is, the desktop says once it's set up (isTabReported); one
+    // that downloads before then (the Assistant's `din browser open` straight
+    // onto a file) waits a moment for its word, paused, before either.
+    const known = !downloadPrefs.ask || !page || isTabReported(page);
+    if (known && quietly()) {
+      const savePath = uniqueDownloadPath(name);
+      item.setSavePath(savePath);
+      report(savePath, 'progressing');
+      track?.({ state: 'progressing', file: savePath });
+      item.on('updated', (_e, state) => report(savePath, state === 'interrupted' ? 'interrupted' : 'progressing'));
+      item.once('done', (_e, state) => {
+        activeDownloads.delete(id);
+        report(savePath, state);
+        track?.({ state, file: savePath });
+      });
+      return;
+    }
+
+    const staging = path.join(pendingDownloadsDir(), String(id));
+    fs.mkdirSync(staging, { recursive: true });
+    const stagedPath = path.join(staging, name);
+    item.setSavePath(stagedPath);
+
+    /** Its picker, once it's had its turn. */
+    let ask: { path: Promise<string | null>; close: () => void } | null = null;
+    /** The picker went because the download ended, not by the user's Cancel. */
+    let withdrawn = false;
+    /** Its picker has been answered or withdrawn, and the page's next one may ask. */
+    let asked = false;
+    /** Where it goes: the user's choice, or a name kept for it in ~/Downloads; null until then. */
+    let target: string | null = null;
+    /** It goes to ~/Downloads without asking (`target` is a name kept for it there). */
+    let quiet = false;
+    /** How the download itself ended, once it has. */
+    let ended: 'completed' | 'cancelled' | 'interrupted' | null = null;
+
+    const reportHere = (state: string, error?: string) =>
+      report(target ?? path.join(app.getPath('downloads'), name), state, error);
+    const discard = () => fs.rm(staging, { recursive: true, force: true }, () => {});
+    const doneAsking = (cancelRest: boolean) => {
+      if (asked) return;
+      asked = true;
+      nextPicker(wcId, cancelRest);
+    };
+    const place = (to: string) => {
+      moveDownload(stagedPath, to).then(
+        () => {
+          savedDownloads.set(id, path.resolve(to));
+          if (!quiet) {
+            // The next picker opens here, where a file could be saved.
+            downloadPrefs.lastFolder = path.dirname(to);
+            saveDownloadPrefs();
+          }
+          reportHere('completed');
+          track?.({ state: 'completed', file: to });
+        },
+        (err: unknown) => {
+          if (quiet) fs.rm(to, { force: true }, () => {});
+          reportHere('interrupted', saveFailure(err));
+          track?.({ state: 'interrupted' });
+        },
+      ).finally(discard);
+    };
+
+    const start = () => {
+      // It failed or was stopped while it waited: nothing to ask about.
+      if (ended === 'cancelled' || ended === 'interrupted') {
+        doneAsking(false);
+        return;
+      }
+      if (item.isPaused()) item.resume();
+      let host = '';
+      try {
+        host = new URL((page && !page.isDestroyed() && page.getURL()) || url).host;
+      } catch {
+        // No address to name: the picker's title leaves it out.
+      }
+      const last = downloadPrefs.lastFolder;
+      const folder = last && fs.existsSync(last) ? last : app.getPath('downloads');
+      fs.mkdirSync(folder, { recursive: true });
+      const picker = askSavePath(host ? `Save a file from ${host}` : 'Save a file', name, folder);
+      ask = picker;
+      void picker.path.then((chosen) => {
+        doneAsking(!chosen && !withdrawn);
+        if (ended === 'cancelled' || ended === 'interrupted') return;
+        if (!chosen) {
+          if (ended === 'completed') discard();
+          else item.cancel();
+          return;
+        }
+        target = chosen;
+        reportHere('progressing');
+        track?.({ state: 'progressing' });
+        if (ended === 'completed') place(chosen);
+      });
+    };
+
+    item.on('updated', (_e, state) => {
+      if (target) reportHere(state === 'interrupted' ? 'interrupted' : 'progressing');
+    });
     item.once('done', (_e, state) => {
       activeDownloads.delete(id);
-      report(state);
+      ended = state;
+      if (state === 'completed') {
+        if (target) place(target);
+        return;
+      }
+      discard();
+      track?.({ state });
+      if (target) {
+        if (quiet) fs.rm(target, { force: true }, () => {});
+        reportHere(state);
+        return;
+      }
+      // It ended before the user said where it goes: there's nothing left to
+      // save, so its picker goes (one still waiting its turn leaves the queue
+      // when it comes), and a failure shows on the shelf.
+      if (ask) {
+        withdrawn = true;
+        ask.close();
+      }
+      if (state === 'interrupted') reportHere(state);
     });
+
+    const decide = () => {
+      if (ended === 'cancelled' || ended === 'interrupted') return;
+      if (!quietly()) {
+        queueForPicker(wcId, page, item, { start, cancel: () => item.cancel() });
+        return;
+      }
+      quiet = true;
+      target = reserveDownloadPath(name);
+      if (item.isPaused()) item.resume();
+      reportHere('progressing');
+      track?.({ state: 'progressing', file: target });
+      if (ended === 'completed') place(target);
+    };
+    if (known || !page) {
+      decide();
+      return;
+    }
+    item.pause();
+    void whenTabReported(page, TAB_REPORT_WAIT_MS).then(decide);
   };
   browserSession().on('will-download', onWillDownload);
   privateBrowserSession().on('will-download', onWillDownload);
@@ -6111,6 +7045,27 @@ function registerBrowserDownloadHandlers(): void {
     assertShellSender(event);
     if (typeof id !== 'number') return;
     if (!cancelVideoDownload(id)) activeDownloads.get(id)?.cancel();
+  });
+
+  // The shelf stopped showing these (dismissed, cleared, its window closed):
+  // their files are no longer the shelf's to run.
+  ipcMain.on('browser:forgetDownloads', (event, ids: unknown) => {
+    if (!isShellSender(event) || !Array.isArray(ids)) return;
+    for (const id of ids) if (typeof id === 'number') savedDownloads.delete(id);
+  });
+
+  // Browser Settings → Ask where to save each download.
+  ipcMain.handle('browser:getAskWhereToSave', async (event) => {
+    assertShellSender(event);
+    await downloadPrefsLoaded;
+    return downloadPrefs.ask;
+  });
+  ipcMain.handle('browser:setAskWhereToSave', async (event, ask: unknown) => {
+    assertShellSender(event);
+    if (typeof ask !== 'boolean') throw new Error('Ask is on or off');
+    await downloadPrefsLoaded;
+    downloadPrefs.ask = ask;
+    saveDownloadPrefs();
   });
 
   // Download Video (video-download.mts): a tab's page (`wcId`), or any
@@ -6149,11 +7104,11 @@ function registerBrowserDownloadHandlers(): void {
   // Run a downloaded setup.exe, the way it would on Windows, or an AppImage. Everything else
   // opens in Din's own apps from the renderer; the OS default handler isn't
   // Din's (it picked whatever desktop app was installed, VSCodium for
-  // folders). Restricted to files under ~/Downloads so the shell can't be
-  // coaxed into running an arbitrary path.
+  // folders). Restricted to files under ~/Downloads, or that a download was
+  // saved to, so the shell can't be coaxed into running an arbitrary path.
   ipcMain.handle('browser:openDownload', async (event, filePath) => {
     assertShellSender(event);
-    if (!isDownloadsPath(filePath) || !fs.existsSync(filePath)) return;
+    if (!isDownloadedPath(filePath) || !fs.existsSync(filePath)) return;
     if (isProgram(filePath)) return runProgram(filePath);
   });
 }
@@ -6242,7 +7197,18 @@ function registerBrowserDataHandlers(): void {
 // connecting before the user commits to a site would leave a trace of what
 // they typed (Tor would also be slow to bother with).
 // ---------------------------------------------------------------------------
-function registerBrowserPreconnectHandler(): void {
+// The Web Browser's search engine, for a page's right-click "Search … for":
+// the one the user chose (src/lib/searchEngine.ts), which the shell tells us
+// as it starts and whenever it changes.
+let searchEngine = { name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q=%s' };
+
+function registerBrowserAddressBarHandlers(): void {
+  ipcMain.on('browser:setSearchEngine', (event, name: unknown, url: unknown) => {
+    if (!isShellSender(event) || typeof name !== 'string' || typeof url !== 'string') return;
+    if (!name || name.length > 64 || !/^https:\/\/\S+$/i.test(url) || !url.includes('%s')) return;
+    searchEngine = { name, url };
+  });
+
   ipcMain.on('browser:preconnect', (event, url: unknown) => {
     if (!isShellSender(event) || typeof url !== 'string') return;
     let origin: string;
@@ -6423,7 +7389,7 @@ function devtoolsHostFromId(wcId: unknown): Electron.WebContents | null {
   if (typeof wcId !== 'number') return null;
   const contents = webContents.fromId(wcId);
   if (!contents || contents.isDestroyed()) return null;
-  if (contents.getType() !== 'webview') return null;
+  if (!isGuest(contents)) return null;
   if (contents.session !== devtoolsSession()) return null;
   return contents;
 }
@@ -6460,9 +7426,11 @@ function isPrintInput(input: Electron.Input): boolean {
  * only arrived after Alt was pressed again, and the switcher hung open until
  * then. Replaying the held modifier as an autorepeat keydown ends the
  * suppression at once; a held key repeating is something pages already see.
- * The replay waits a task: sent from inside this handler, it ended the
- * suppression before the claimed key's own char event, so Super+H typed an
- * "h" into the page.
+ * The replay waits a task for most keys: sent from inside this handler, it
+ * ends the suppression before the claimed key's own char event, so Super+H
+ * typed an "h" into the page. Tab's doesn't: a quick Alt+Tab lets go of Tab
+ * and Alt within a millisecond or two of pressing Tab, ahead of the task, and
+ * those releases were dropped too.
  */
 function claimGuestKey(
   contents: Electron.WebContents,
@@ -6477,9 +7445,12 @@ function claimGuestKey(
   if (input.meta) modifiers.push('meta');
   if (input.control) modifiers.push('control');
   if (input.shift) modifiers.push('shift');
-  setTimeout(() => {
+  const replay = () => {
     if (!contents.isDestroyed()) contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
-  }, 0);
+  };
+  // Tab's char is a control character no page inserts, so it can go through.
+  if (input.key === 'Tab') replay();
+  else setTimeout(replay, 0);
 }
 
 /** A shell-level shortcut forwarded from a guest (see window.dinos.shellShortcuts). */
@@ -6524,7 +7495,8 @@ type ShellShortcut =
     }
   | { action: 'reload'; force: boolean }
   | { action: 'cycle-tab'; backward: boolean }
-  | { action: 'goto-tab'; digit: number };
+  | { action: 'goto-tab'; digit: number }
+  | { action: 'app-zoom'; step: 1 | -1 | 0; wcId: number };
 
 // The desktop supplies the active chords, not just their physical keys, so
 // unbound combinations still reach the focused app.
@@ -6642,12 +7614,16 @@ function shellShortcutForInput(input: Electron.Input): ShellShortcut | null {
   ) {
     return { action: 'cycle-tab', backward: input.key === 'PageUp' };
   }
-  // Page zoom: Ctrl+= or Ctrl++ (the latter usually needs Shift), Ctrl+-,
-  // and Ctrl+0.
+  // Page zoom: Ctrl+= or Ctrl++, Ctrl+-, and Ctrl+0. With Shift (Ctrl+Shift+=
+  // is Ctrl++ on most keyboards, Ctrl+Shift+- is Ctrl+_, and Ctrl+Shift+0 is
+  // known by its key's place, since what it types varies) they zoom an app's
+  // window too (forwardAppZoom). Keep in step with zoomStepFor in
+  // src/lib/session/services/desktopHotkeys.ts.
   if (input.control && !input.alt && !input.meta) {
+    // The 0 key first, with Shift: on some layouts (German) it types "=".
+    if (input.shift ? input.code === 'Digit0' : input.key === '0') return { action: 'zoom-reset' };
     if (input.key === '=' || input.key === '+') return { action: 'zoom-in' };
-    if (input.key === '-' && !input.shift) return { action: 'zoom-out' };
-    if (input.key === '0' && !input.shift) return { action: 'zoom-reset' };
+    if (input.key === '-' || input.key === '_') return { action: 'zoom-out' };
   }
   if (input.control && input.shift && !input.alt && !input.meta) {
     const key = input.key.toLowerCase();
@@ -6776,9 +7752,9 @@ app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
   }
 
-  // Save downloads straight to ~/Downloads instead of popping a native
-  // GTK save dialog (there is no desktop environment to host one). The shell's
-  // own session saves silently; the browser sessions additionally report
+  // Save the shell's own downloads straight to ~/Downloads instead of popping
+  // a native GTK save dialog (there is no desktop environment to host one).
+  // The browser sessions ask where in Din's picker instead and report
   // progress to the Web Browser app (see registerBrowserDownloadHandlers).
   const downloadToHome = (_event: Electron.Event, item: Electron.DownloadItem) => {
     item.setSavePath(uniqueDownloadPath(item.getFilename()));
@@ -6807,6 +7783,7 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-permissions', type: 'frame', filePath: PERMISSIONS_PRELOAD });
     s.registerPreloadScript({ id: 'din-chrome-app', type: 'frame', filePath: CHROME_APP_PRELOAD });
     s.registerPreloadScript({ id: 'din-print', type: 'frame', filePath: PRINT_PRELOAD });
+    s.registerPreloadScript({ id: 'din-page-dialogs', type: 'frame', filePath: PAGE_DIALOGS_PRELOAD });
     s.registerPreloadScript({ id: 'din-screen-share', type: 'frame', filePath: SCREEN_SHARE_PRELOAD });
     s.registerPreloadScript({ id: 'din-eyedropper', type: 'frame', filePath: EYEDROPPER_PRELOAD });
     s.registerPreloadScript({ id: 'din-media', type: 'frame', filePath: MEDIA_PRELOAD });
@@ -6814,8 +7791,15 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-passkeys', type: 'frame', filePath: PASSKEYS_PRELOAD });
     s.registerPreloadScript({ id: 'din-power-mode', type: 'frame', filePath: POWER_MODE_PRELOAD });
     s.registerPreloadScript({ id: 'din-pointer-lock', type: 'frame', filePath: POINTER_LOCK_PRELOAD });
+    s.registerPreloadScript({ id: 'din-picture-in-picture', type: 'frame', filePath: PICTURE_IN_PICTURE_PRELOAD });
+    s.registerPreloadScript({ id: 'din-ime', type: 'frame', filePath: IME_PRELOAD });
     allowScreenSharing(s);
   }
+  ipcMain.handle('browser:setPictureInPicture', (event, wcId: unknown, exit: unknown) => {
+    assertShellSender(event);
+    const tab = anyBrowserTabFromId(wcId);
+    return tab && typeof exit === 'boolean' ? setTabPictureInPicture(tab, exit) : false;
+  });
   registerScreenShareHandlers({
     assertShellSender,
     isShellSender,
@@ -6825,6 +7809,7 @@ app.whenReady().then(async () => {
       shellGuestFromId(contents.id) !== null && isBrowserTabSession(contents.session),
     isPrivate: isEphemeralBrowserSession,
     undim: undimCapture,
+    screens: shareableScreens,
   });
   registerEyeDropperHandlers({
     isShellSender,
@@ -6906,6 +7891,9 @@ app.whenReady().then(async () => {
 
   registerFsHandlers();
   registerFileOpsHandlers({ assertShellSender, sendToShell });
+  if (process.platform === 'linux') {
+    registerSignatureHandlers({ assertShellSender, sendToShell, profilePath: app.getPath('userData') });
+  }
   registerProjectHandlers({ assertShellSender });
   registerLocalFileProtocol(SHELL_ORIGIN);
   registerPtyHandlers();
@@ -6953,7 +7941,7 @@ app.whenReady().then(async () => {
   registerCrxHandlers();
   registerCertificateHandling();
   registerBrowserDataHandlers();
-  registerBrowserPreconnectHandler();
+  registerBrowserAddressBarHandlers();
   registerFindHandlers();
   registerThemeHandler();
   registerUserscriptHandlers({ assertShellSender, sendToShell });
@@ -6971,6 +7959,7 @@ app.whenReady().then(async () => {
   });
   registerKeyboardHandlers({ assertShellSender, send: sendToShell });
   registerDateTimeHandlers({ assertShellSender });
+  registerHostnameHandlers({ assertShellSender });
   registerCursorHandlers({ assertShellSender });
   registerMouseHandlers({ assertShellSender, sendToShell });
   registerAccessibilityHandlers({ assertShellSender });
@@ -6983,6 +7972,7 @@ app.whenReady().then(async () => {
   registerPhoneHandlers({ assertShellSender, sendToShell });
   registerQuickShareHandlers({ assertShellSender, sendToShell });
   registerVmsHandlers({ assertShellSender, sendToShell });
+  registerAgentScreenHandlers({ assertShellSender });
   registerGamesHandlers({ assertShellSender, sendToShell });
   registerTrayHandlers({ assertShellSender, sendToShell });
   registerMenuHandlers({ assertShellSender, sendToShell, shellWindow: () => shellWindow });
@@ -6999,7 +7989,7 @@ app.whenReady().then(async () => {
     session: browserSession,
     sendToShell,
     assertShellSender,
-    isSiteGuest: (contents) => contents.getType() === 'webview' && contents.session === browserSession(),
+    isSiteGuest: (contents) => isGuest(contents) && contents.session === browserSession(),
     permission: (origin, capability) => {
       const allowed = decisionsFor(browserSession()).get(decisionKey(origin, capability));
       return allowed === undefined ? 'default' : allowed ? 'granted' : 'denied';
@@ -7040,6 +8030,7 @@ app.whenReady().then(async () => {
   // Nothing new is mounted while a disk is being written: the Installer's, or USB Flasher's.
   registerVolumesHandlers({ assertShellSender, sendToShell, isInstalling: () => isInstalling() || isWritingDrive() });
   registerUsbFlasherHandlers({ assertShellSender, sendToShell });
+  registerTrezorHandlers({ assertShellSender, sendToShell });
   registerTorrentsHandlers({ assertShellSender, sendToShell });
   registerServersHandlers({ assertShellSender, sendToShell });
   // `din nsite publish` (src/lib/commands/nsite.ts): the folder's files are
@@ -7083,7 +8074,18 @@ app.whenReady().then(async () => {
     const result = acceptSite({ manifest: manifest as NsiteEvents['manifest'], serverList: null, servers: Array.isArray(servers) ? servers.filter((s): s is string => typeof s === 'string') : [] }, storedSite(host, true) !== null);
     return 'site' in result;
   });
-  registerAgentBrowserHandlers({ assertShellSender, sendToShell, browserSession, torSession: torBrowserSession });
+  registerAgentBrowserHandlers({
+    assertShellSender,
+    sendToShell,
+    // A browser tab: a <webview> in one of the browser's sessions that's
+    // neither an installed app's window nor an extension's page.
+    profileOf: (contents) => {
+      if (!isGuest(contents) || isAppGuest(contents) || /^chrome-extension:/i.test(contents.getURL())) return null;
+      const s = contents.session;
+      return s === browserSession() ? 'you' : s === privateBrowserSession() ? 'private' : s === torBrowserSession() ? 'tor' : null;
+    },
+    pressed: notePress,
+  });
   registerDriveHandlers({ assertShellSender });
   registerGrammarHandlers({ assertShellSender });
   registerPrintingHandlers({
@@ -7096,7 +8098,7 @@ app.whenReady().then(async () => {
   app.on('will-quit', cleanUpPrinting);
   registerResourceAlertHandlers({ assertShellSender, sendToShell });
   const monitorPageKind = (contents: Electron.WebContents) => {
-    if (contents.getType() !== 'webview') return 'page';
+    if (!isGuest(contents)) return 'page';
     if (isAppGuest(contents)) return 'web-app';
     if (contents.session === browserSession()) return 'browser-tab';
     if (isEphemeralBrowserSession(contents.session)) return 'private-tab';
@@ -7123,6 +8125,12 @@ app.whenReady().then(async () => {
   registerNostrdHandlers({ assertShellSender, sendToShell });
   registerAssistantHandlers({ assertShellSender, sendToShell });
   registerDictationHandlers({ assertShellSender, guestFromId: shellGuestFromId });
+  registerEmojiPickerHandlers({
+    assertShellSender,
+    sendToShell,
+    shellContentsId: () => (shellContentsId === -1 ? null : shellContentsId),
+    guestFromId: shellGuestFromId,
+  });
   registerLocalModelsHandlers({ assertShellSender, sendToShell });
   registerSpeechHandlers({ assertShellSender });
   registerBootScreenHandlers({ assertShellSender });
@@ -7136,6 +8144,7 @@ app.whenReady().then(async () => {
     sendToShell,
     isAutofillGuest: (contents) =>
       shellGuestFromId(contents.id) !== null && isBrowserTabSession(contents.session),
+    isOutOfSight,
   });
   registerPasskeyHandlers({
     assertShellSender,
@@ -7225,7 +8234,7 @@ app.whenReady().then(async () => {
   setupPopups({
     sessions: [browserSession(), privateBrowserSession(), torBrowserSession()],
     extensionSessions: [browserSession()],
-    isWebGuest: (contents) => contents.getType() === 'webview' && isBrowserTabSession(contents.session),
+    isWebGuest: (contents) => isGuest(contents) && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
     onTopLevelResponse: (_s, url, headers) => {
@@ -7244,7 +8253,16 @@ app.whenReady().then(async () => {
   // in the tab or web app's window it's for (electron/http-auth.mts).
   setupHttpAuth({
     isGuest: (contents) =>
-      contents.getType() === 'webview' && isBrowserTabSession(contents.session) && !isAgentBrowserContents(contents),
+      isGuest(contents) && isBrowserTabSession(contents.session),
+    assertShellSender,
+    sendToShell,
+  });
+
+  // A page's alert(), confirm() and prompt(), asked over the tab or web app
+  // window it's in (electron/page-dialogs.mts).
+  setupPageDialogs({
+    isGuest: (contents) =>
+      isGuest(contents) && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
   });
@@ -7294,6 +8312,10 @@ app.whenReady().then(async () => {
 
   shellContentsId = win.webContents.id;
   shellWindow = win;
+  // Pages drawn by the desktop, out of any window (offscreen-pages.mts).
+  const shellContents = () => (shellWindow && !shellWindow.isDestroyed() ? shellWindow.webContents : null);
+  setGuestShell(shellContents);
+  registerOffscreenPages({ shell: shellContents, isShellSender, sendToShell, harden: hardenGuest, guest: shellGuestFromId });
   // The desktop's own uploads (an avatar, a key file to sign in with) go to
   // its picker too: a native dialog for this window would leave it taking no
   // input, picker and all.
@@ -7337,110 +8359,7 @@ app.whenReady().then(async () => {
   // Keep every guest locked down (sandboxed, no Node), and give browser tabs
   // their highlight preload.
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    // Every guest must live in one of Din's own partitions. A guest in the
-    // default session would share the shell's app:// origin - and with it the
-    // shell's storage, including any locally stored nsec.
-    if (!GUEST_PARTITIONS.has(params.partition)) {
-      event.preventDefault();
-      return;
-    }
-    // A built-in app's window: din:// (or din+file://) only, sandboxed, no extra preloads, and
-    // transparent, so an app can draw its own window's shape.
-    if (params.partition === DIN_APPS_PARTITION) {
-      if (!appIdOf(typeof params.src === 'string' ? params.src : '')) {
-        event.preventDefault();
-        return;
-      }
-      attachingGuestSrc = params.src;
-      attachingGuestIsApp = false;
-      webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      delete webPreferences.preload;
-      return;
-    }
-    // A widget: widget://, napplet:// or widget+file:// only, sandboxed, no extra preloads.
-    if (params.partition === WIDGETS_PARTITION) {
-      if (!widgetOf(typeof params.src === 'string' ? params.src : '')) {
-        event.preventDefault();
-        return;
-      }
-      attachingGuestSrc = params.src;
-      attachingGuestIsApp = false;
-      webPreferences.nodeIntegration = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.sandbox = true;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      delete webPreferences.preload;
-      return;
-    }
-    // Electron spreads the element's `webpreferences` into these, so the
-    // shell's mark would reach the guest's own preferences: take it out.
-    const isApp = typeof params.webpreferences === 'string' &&
-      params.webpreferences.split(',').some((entry) => entry.trim() === APP_GUEST_MARK);
-    delete (webPreferences as Record<string, unknown>)[APP_GUEST_MARK.split('=')[0]];
-    // An installed app's window is a page in the browser's profile, nowhere else.
-    if (isApp && params.partition !== WEBBROWSER_PARTITION) {
-      event.preventDefault();
-      return;
-    }
-    // Handed to the web-contents-created hook, which Electron runs next.
-    attachingGuestSrc = typeof params.src === 'string' ? params.src : '';
-    attachingGuestIsApp = isApp;
-    popupAttaching(attachingGuestSrc);
-    webPreferences.nodeIntegration = false;
-    webPreferences.contextIsolation = true;
-    webPreferences.sandbox = true;
-    // Guests are transparent by default, so a page that leaves its canvas to
-    // the color scheme (a dark-scheme page with no background, a page-source
-    // view in dark mode) shows the host's white through it under dark text.
-    // Opaque, Chromium paints the canvas to match the scheme as Chrome does.
-    // Extension popups keep transparency for their own shapes.
-    if (!attachingGuestSrc.startsWith('chrome-extension://')) {
-      webPreferences.transparent = false;
-      // Web pages' uploads go to Din's file picker by intercepting the file
-      // chooser (attachFileChooserInterception), and with that on, Chromium
-      // fails every showOpenFilePicker, showSaveFilePicker and
-      // showDirectoryPicker with an AbortError, so a site's Open button did
-      // nothing. Without them, sites do as they do in Firefox and Safari: an
-      // <input type=file> to open, which reaches the picker, and a download to save.
-      webPreferences.disableBlinkFeatures = [webPreferences.disableBlinkFeatures, 'FileSystemAccessLocal']
-        .filter(Boolean)
-        .join(',');
-    }
-    // The ad blocker's engine, before the tab's first request.
-    const ephemeralTab =
-      params.partition === WEBBROWSER_PRIVATE_PARTITION || params.partition === WEBBROWSER_TOR_PARTITION;
-    if (params.partition === WEBBROWSER_PARTITION || ephemeralTab) {
-      ensureAdblockEngine();
-    }
-    // Every frame of a web page needs PRINT_PRELOAD: a frame from another
-    // origin calling its own print() would otherwise open Chromium's GTK
-    // print dialog, which takes over the whole screen under din-shell. The other
-    // session preloads guard themselves to the top document.
-    if (ephemeralTab) {
-      webPreferences.nodeIntegrationInSubFrames = true;
-    }
-    // Onion sites run as https (electron/onion-proxy.mts) but still name
-    // http:// and ws:// onion addresses, which Tor already encrypts and
-    // authenticates; Tor Browser lets them load. Plain http to anywhere else
-    // goes to https or nowhere (onionRequest in tor.mts).
-    if (params.partition === WEBBROWSER_TOR_PARTITION) {
-      webPreferences.allowRunningInsecureContent = true;
-    }
-    if (params.partition === WEBBROWSER_PARTITION) {
-      // Load frame preloads into sub-frames, not just the top document, so the
-      // chrome.* API preload (session-registered by chrome-extensions.mts
-      // as type:'frame') reaches extension web_accessible_resource iframes -
-      // e.g. Bitwarden's inline-autofill overlay, a chrome-extension:// iframe
-      // the content script embeds in the page. Without this the overlay's own
-      // bundle has no chrome.runtime and the fill prompt never renders. The
-      // guest stays sandboxed with no Node, so this only widens preload reach.
-      // The NIP-07 preload (NOSTR_PRELOAD) stays inert in iframes, and main
-      // refuses calls from anything but a top document either way.
-      webPreferences.nodeIntegrationInSubFrames = true;
-    }
+    if (!hardenGuest(webPreferences, params)) event.preventDefault();
   });
 
   // With no window manager, the shell won't follow a resolution change on its
@@ -7534,6 +8453,116 @@ app.on('will-quit', () => {
   stopCapture();
 });
 
+/**
+ * Lock a guest down (sandboxed, no Node, in one of Din's own partitions) and
+ * hand its src on to web-contents-created, which Electron runs next: a
+ * <webview>'s, from will-attach-webview, or an offscreen page's
+ * (offscreen-pages.mts). False refuses it.
+ */
+function hardenGuest(webPreferences: Electron.WebPreferences, params: Record<string, string>): boolean {
+  // Every guest must live in one of Din's own partitions. A guest in the
+  // default session would share the shell's app:// origin - and with it the
+  // shell's storage, including any locally stored nsec.
+  if (!GUEST_PARTITIONS.has(params.partition)) {
+    return false;
+  }
+  // A built-in app's window: din:// (or din+file://) only, sandboxed, no extra preloads, and
+  // transparent, so an app can draw its own window's shape.
+  if (params.partition === DIN_APPS_PARTITION) {
+    if (!appIdOf(typeof params.src === 'string' ? params.src : '')) {
+      return false;
+    }
+    attachingGuestSrc = params.src;
+    attachingGuestIsApp = false;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    delete webPreferences.preload;
+    return true;
+  }
+  // A widget: widget://, napplet:// or widget+file:// only, sandboxed, no extra preloads.
+  if (params.partition === WIDGETS_PARTITION) {
+    if (!widgetOf(typeof params.src === 'string' ? params.src : '')) {
+      return false;
+    }
+    attachingGuestSrc = params.src;
+    attachingGuestIsApp = false;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    delete webPreferences.preload;
+    return true;
+  }
+  // Electron spreads the element's `webpreferences` into these, so the
+  // shell's mark would reach the guest's own preferences: take it out.
+  const isApp = typeof params.webpreferences === 'string' &&
+    params.webpreferences.split(',').some((entry) => entry.trim() === APP_GUEST_MARK);
+  delete (webPreferences as Record<string, unknown>)[APP_GUEST_MARK.split('=')[0]];
+  // An installed app's window is a page in the browser's profile, nowhere else.
+  if (isApp && params.partition !== WEBBROWSER_PARTITION) {
+    return false;
+  }
+  // Handed to the web-contents-created hook, which Electron runs next.
+  attachingGuestSrc = typeof params.src === 'string' ? params.src : '';
+  attachingGuestIsApp = isApp;
+  popupAttaching(attachingGuestSrc);
+  webPreferences.nodeIntegration = false;
+  webPreferences.contextIsolation = true;
+  webPreferences.sandbox = true;
+  // Guests are transparent by default, so a page that leaves its canvas to
+  // the color scheme (a dark-scheme page with no background, a page-source
+  // view in dark mode) shows the host's white through it under dark text.
+  // Opaque, Chromium paints the canvas to match the scheme as Chrome does.
+  // Extension popups keep transparency for their own shapes.
+  if (!attachingGuestSrc.startsWith('chrome-extension://')) {
+    webPreferences.transparent = false;
+    // Web pages' uploads go to Din's file picker by intercepting the file
+    // chooser (attachFileChooserInterception), and with that on, Chromium
+    // fails every showOpenFilePicker, showSaveFilePicker and
+    // showDirectoryPicker with an AbortError, so a site's Open button did
+    // nothing. Without them, sites do as they do in Firefox and Safari: an
+    // <input type=file> to open, which reaches the picker, and a download to save.
+    webPreferences.disableBlinkFeatures = [webPreferences.disableBlinkFeatures, 'FileSystemAccessLocal']
+      .filter(Boolean)
+      .join(',');
+  }
+  // The ad blocker's engine, before the tab's first request.
+  const ephemeralTab =
+    params.partition === WEBBROWSER_PRIVATE_PARTITION || params.partition === WEBBROWSER_TOR_PARTITION;
+  if (params.partition === WEBBROWSER_PARTITION || ephemeralTab) {
+    ensureAdblockEngine();
+  }
+  // Every frame of a web page needs PRINT_PRELOAD: a frame from another
+  // origin calling its own print() would otherwise open Chromium's GTK
+  // print dialog, which takes over the whole screen under din-shell. The other
+  // session preloads guard themselves to the top document.
+  if (ephemeralTab) {
+    webPreferences.nodeIntegrationInSubFrames = true;
+  }
+  // Onion sites run as https (electron/onion-proxy.mts) but still name
+  // http:// and ws:// onion addresses, which Tor already encrypts and
+  // authenticates; Tor Browser lets them load. Plain http to anywhere else
+  // goes to https or nowhere (onionRequest in tor.mts).
+  if (params.partition === WEBBROWSER_TOR_PARTITION) {
+    webPreferences.allowRunningInsecureContent = true;
+  }
+  if (params.partition === WEBBROWSER_PARTITION) {
+    // Load frame preloads into sub-frames, not just the top document, so the
+    // chrome.* API preload (session-registered by chrome-extensions.mts
+    // as type:'frame') reaches extension web_accessible_resource iframes -
+    // e.g. Bitwarden's inline-autofill overlay, a chrome-extension:// iframe
+    // the content script embeds in the page. Without this the overlay's own
+    // bundle has no chrome.runtime and the fill prompt never renders. The
+    // guest stays sandboxed with no Node, so this only widens preload reach.
+    // The NIP-07 preload (NOSTR_PRELOAD) stays inert in iframes, and main
+    // refuses calls from anything but a top document either way.
+    webPreferences.nodeIntegrationInSubFrames = true;
+  }
+  return true;
+}
+
 const VIEW_SOURCE_LINE_WRAP_CSS = `
   form:has(.line-wrap-control input:checked) ~ table {
     width: 100%;
@@ -7606,11 +8635,20 @@ app.on('web-contents-created', (_event, contents) => {
   contents.setMaxListeners(30);
   if (isWindows) translateSends(contents);
 
+  // A page Din draws itself gets its keys from the desktop, whose own
+  // handlers (and the shell's, below) have seen each one already: none of
+  // the shortcuts taken from a page's keys here is taken again from its
+  // (offscreen-pages.mts). The Assistant's keys in a page of its own reach
+  // that page alone, too, as the user's would on another computer.
+  const keysFromDesktop = isOffscreenGuest(contents);
+
   // Brightness and volume keys arrive as ordinary keyboard input to whichever
   // contents holds focus (shell or any guest), so hook them everywhere.
-  attachMediaKeys(contents);
-  // Ctrl+Space and Ctrl+Alt+Space switch keyboard layouts, wherever focus is.
-  attachLayoutKeys(contents);
+  if (!keysFromDesktop) {
+    attachMediaKeys(contents);
+    // Ctrl+Space and Ctrl+Alt+Space switch keyboard layouts, wherever focus is.
+    attachLayoutKeys(contents);
+  }
 
   // Holding Super lets the shell drag windows from anywhere, but it can't
   // see the key while focus is inside a guest, so forward its presses (not
@@ -7619,6 +8657,7 @@ app.on('web-contents-created', (_event, contents) => {
   // comes up.
   // Super+A's release is forwarded too, when it was pressed here: holding it
   // dictates into the assistant's prompt until it comes up.
+  // An offscreen page's keys come from the desktop, which has seen them first.
   if (contents.getType() === 'webview') {
     attachPageFullscreen(contents);
     let assistantKeyDown = false;
@@ -7661,14 +8700,15 @@ app.on('web-contents-created', (_event, contents) => {
     });
   }
 
-  if (contents.getType() !== 'webview') {
+  if (!isGuest(contents)) {
     // The shell renderer (address bar, inputs, etc.) gets no context menu by
     // default: editable fields get spelling and Cut/Copy/Paste/Select All.
     contents.on('context-menu', (_e, params) => popupEditMenu(contents, params));
     return;
   }
 
-  forwardGuestInput(contents);
+  // An offscreen page's input is the desktop's own, which it saw first.
+  if (contents.getType() === 'webview') forwardGuestInput(contents);
 
   // A built-in app's window (electron/din-apps.mts): none of what follows,
   // which is for web pages.
@@ -7676,7 +8716,7 @@ app.on('web-contents-created', (_event, contents) => {
     attachAppGuest(contents, attachingGuestSrc, sendToShell);
     attachLaunchedGuest(contents, attachingGuestSrc);
     attachingGuestSrc = '';
-    forwardShellShortcuts(contents);
+    forwardShellShortcuts(contents, true);
     // Its uploads, and those of pages framed in it (the Assistant's side pane).
     attachFileChooserInterception(contents, { origin: false });
     // Apps draw their own menus; text fields keep cut, copy and paste.
@@ -7688,7 +8728,7 @@ app.on('web-contents-created', (_event, contents) => {
   if (isWidgetGuest(contents)) {
     attachWidgetGuest(contents, attachingGuestSrc, sendToShell);
     attachingGuestSrc = '';
-    forwardShellShortcuts(contents);
+    forwardShellShortcuts(contents, false);
     attachFileChooserInterception(contents, { origin: false });
     contents.on('context-menu', (_e, params) => popupEditMenu(contents, params));
     return;
@@ -7834,12 +8874,12 @@ app.on('web-contents-created', (_event, contents) => {
     if (isBrowserTab && isUserscriptInstallUrl(url)) {
       sendToShell('userscripts:installRequested', { url, wcId: contents.id });
     } else if (
-      /^(https|nsite):\/\//i.test(url) ||
+      // Plain http too, as a tab may load it: a site on localhost or the
+      // local network, or an onion service (what a Tor tab opens stays in Tor).
+      /^(https?|nsite):\/\//i.test(url) ||
       // A Blossom link, served by Din (electron/blossom.mts), but not to Tor's
       // tabs, which have no handler for it: its lookups go out directly.
       (/^blossom:/i.test(url) && contents.session !== torBrowserSession()) ||
-      // Onion services are mostly plain http, and Tor encrypts them anyway.
-      (/^http:\/\//i.test(url) && isOnionUrl(url)) ||
       // Extension pages may open their own kind; a web page may not, since the
       // shell's fresh tab would skip Chromium's web_accessible_resources check.
       (/^chrome-extension:\/\//i.test(url) && contents.getURL().startsWith('chrome-extension://'))
@@ -7907,7 +8947,7 @@ app.on('web-contents-created', (_event, contents) => {
   // too: left to Chromium, the devtools toggle opens DevTools in a window of
   // its own, which din-shell can't show next to Din.
   if (isAnyBrowserTab) {
-    contents.on('before-input-event', (event, input) => {
+    if (!keysFromDesktop) contents.on('before-input-event', (event, input) => {
       if (isDevtoolsToggleInput(input)) {
         claimGuestKey(contents, event, input);
         sendToShell('devtools:toggleRequested', { wcId: contents.id });
@@ -7919,6 +8959,7 @@ app.on('web-contents-created', (_event, contents) => {
         return;
       }
       const shortcut = shellShortcutForInput(input);
+      if (forwardAppZoom(contents, event, input, shortcut)) return;
       if (!shortcut) return;
       claimGuestKey(contents, event, input);
       sendToShell('shortcut', { ...shortcut, wcId: contents.id });
@@ -7946,7 +8987,7 @@ app.on('web-contents-created', (_event, contents) => {
   // Installed apps' windows aren't browser tabs, but focus still lands inside
   // them, so the shell's window management, assistant, System Monitor
   // and screenshot shortcuts must be forwarded too.
-  if (isAppWindow) {
+  if (isAppWindow && !keysFromDesktop) {
     contents.on('before-input-event', (event, input) => {
       if (isPrintInput(input)) {
         claimGuestKey(contents, event, input);
@@ -7954,6 +8995,7 @@ app.on('web-contents-created', (_event, contents) => {
         return;
       }
       const shortcut = shellShortcutForInput(input);
+      if (forwardAppZoom(contents, event, input, shortcut)) return;
       if (
         shortcut?.action === 'cycle-windows' ||
         shortcut?.action === 'assistant' ||
@@ -7989,8 +9031,12 @@ app.on('web-contents-created', (_event, contents) => {
         });
       }
     };
+    // The link's items ("Copy link address", "Open link in new tab") take
+    // it without its tracking parameters, as the address bar shows a page's
+    // URL and the ad blocker loads it (tracking-params.mts), so a copied
+    // link doesn't carry them on into a message or a post.
     let menu = buildChromeContextMenu({
-      params,
+      params: params.linkURL ? { ...params, linkURL: stripTrackingParams(params.linkURL) } : params,
       webContents: contents,
       extensionMenuItems:
         chromeExtensions && isBrowserTab
@@ -8003,8 +9049,8 @@ app.on('web-contents-created', (_event, contents) => {
     // nothing at all for an image inside a link, where it gives the link's
     // items alone. Add Chrome's "Save Image" / "Copy Image" after "Open image
     // in new tab", and for a linked image the whole image group after the
-    // link's. Saving reuses downloadURL(), which the will-download handler
-    // routes straight to ~/Downloads.
+    // link's. Saving reuses downloadURL(), whose will-download handler asks
+    // where to save it in a browser tab, or saves to ~/Downloads elsewhere.
     if (params.mediaType === 'image' && params.srcURL) {
       const src = params.srcURL;
       const linked = Boolean(params.linkURL);
@@ -8013,11 +9059,14 @@ app.on('web-contents-created', (_event, contents) => {
         items.push(new MenuItem({ label: 'Open image in new tab', click: () => openLink(src, 'default') }));
       }
       items.push(
-        new MenuItem({ label: 'Save Image', click: () => contents.downloadURL(src) }),
+        new MenuItem({
+          label: isBrowserTabSession(contents.session) ? 'Save Image As…' : 'Save Image',
+          click: () => contents.downloadURL(src),
+        }),
         new MenuItem({ label: 'Copy Image', click: () => contents.copyImageAt(params.x, params.y) }),
       );
       if (linked) {
-        items.push(new MenuItem({ label: 'Copy image address', click: () => clipboard.writeText(src) }));
+        items.push(new MenuItem({ label: 'Copy image address', click: () => void clipboard.writeText(src) }));
       }
       // https only: the URL may go into the user's profile theme as is.
       if (/^https:\/\//i.test(src)) {
@@ -8064,9 +9113,24 @@ app.on('web-contents-created', (_event, contents) => {
       items.forEach((item, index) => menu.insert(index, item));
       menu.insert(items.length, new MenuItem({ type: 'separator' }));
     }
+    if (isAnyBrowserTab && params.mediaType === 'video') {
+      const { canShowPictureInPicture, isShowingPictureInPicture } = params.mediaFlags;
+      const frame = params.frame;
+      if (frame && (canShowPictureInPicture || isShowingPictureInPicture)) {
+        menu.insert(0, new MenuItem({
+          label: isShowingPictureInPicture ? 'Exit Picture-in-Picture' : 'Picture-in-Picture',
+          click: () => {
+            if (!contents.isDestroyed() && !frame.detached) {
+              frame.send('browser:picture-in-picture', isShowingPictureInPicture, params.srcURL);
+            }
+          },
+        }));
+        menu.insert(1, new MenuItem({ type: 'separator' }));
+      }
+    }
     // Chrome's "Search Google for “…”" on selected text, after "Copy". The
-    // search opens in a new foreground tab with the same engine the address
-    // bar uses.
+    // search opens in a new foreground tab with the engine the address bar
+    // uses (browser:setSearchEngine).
     const selection = params.selectionText.trim().replace(/\s+/g, ' ');
     const copyIndex = menu.items.findIndex((item) => item.label === 'Copy');
     if (selection && copyIndex !== -1) {
@@ -8075,10 +9139,10 @@ app.on('web-contents-created', (_event, contents) => {
         copyIndex + 1,
         new MenuItem({
           // A lone "&" would be taken as a mnemonic marker.
-          label: `Search DuckDuckGo for “${shown.replace(/&/g, '&&')}”`,
+          label: `Search ${searchEngine.name.replace(/&/g, '&&')} for “${shown.replace(/&/g, '&&')}”`,
           click: () => {
             sendToShell('crx:openTab', {
-              url: `https://duckduckgo.com/?q=${encodeURIComponent(selection)}`,
+              url: searchEngine.url.replace('%s', encodeURIComponent(selection)),
               openerWcId: contents.id,
               background: false,
             });
@@ -8111,6 +9175,16 @@ app.on('web-contents-created', (_event, contents) => {
         }),
       );
       menu = replaced;
+    }
+    // "Emoji…" heading a text field's own items (Undo, Cut, Copy…), under
+    // any spelling suggestions, as macOS has it.
+    const emoji = emojiMenuItem(contents, params);
+    if (emoji) {
+      const redo = menu.items.findIndex((item) => item.label === 'Redo');
+      const cut = menu.items.findIndex((item) => item.label === 'Cut');
+      const at = redo !== -1 ? redo : cut !== -1 ? cut : menu.items.length;
+      menu.insert(at, new MenuItem({ type: 'separator' }));
+      menu.insert(at, emoji);
     }
     // The fixes for a grammar issue right-clicked in a field, first, as
     // spelling's are.

@@ -1,6 +1,7 @@
 import type { AppDefinition } from '@/lib/apps';
 import type { Permission } from '@/sdk/din';
 import { PROVIDER_WINDOW_APP_ID } from '@/shared/assistant/providerWindow';
+import { SIGNATURE_WINDOW_APP_ID } from '@/shared/fileSignatures';
 
 /**
  * What an app may open with `window.open(appLink(id, params))` or
@@ -48,7 +49,7 @@ const DESKTOP_PARAMS = new Set([
 ]);
 
 /** The desktop's own windows an app may open, the params each takes from one, and the permission it needs, if any. */
-const DESKTOP_WINDOWS: Record<string, { params: readonly string[]; needs?: Permission }> = {
+const DESKTOP_WINDOWS: Record<string, { params: readonly string[]; needs?: Permission; opener?: string }> = {
   // A new browser window (links open through window.open, not here).
   'web-browser': { params: ['private'] },
   // A section of Settings: Messages' Phone, Games' Optional Features.
@@ -57,6 +58,7 @@ const DESKTOP_WINDOWS: Record<string, { params: readonly string[]; needs?: Permi
   screenshot: { params: [] },
   // Adding or reconnecting an AI provider, from the Assistant and apps that talk to it.
   [PROVIDER_WINDOW_APP_ID]: { params: ['provider', 'at'], needs: 'assistant' },
+  [SIGNATURE_WINDOW_APP_ID]: { params: ['operation'], opener: 'file-browser' },
 };
 
 /**
@@ -67,6 +69,7 @@ export function appLaunchParams(
   target: AppDefinition | undefined,
   params: Record<string, unknown>,
   permissions: readonly Permission[],
+  opener: string,
 ): Record<string, unknown> | null {
   if (!target || target.native) return null;
   if (target.sandboxed) {
@@ -74,6 +77,6 @@ export function appLaunchParams(
   }
   if (target.web) return {};
   const allowed = DESKTOP_WINDOWS[target.id];
-  if (!allowed || (allowed.needs && !permissions.includes(allowed.needs))) return null;
+  if (!allowed || (allowed.needs && !permissions.includes(allowed.needs)) || (allowed.opener && allowed.opener !== opener)) return null;
   return Object.fromEntries(Object.entries(params).filter(([key]) => allowed.params.includes(key)));
 }

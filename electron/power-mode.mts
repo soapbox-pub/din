@@ -6,6 +6,7 @@
 // desktop themselves, over window.din.
 
 import { ipcMain, webContents, type WebContents } from 'electron';
+import { isGuest } from './guest-kind.mts';
 
 interface Options {
   assertShellSender: (event: Electron.IpcMainInvokeEvent) => void;
@@ -22,7 +23,7 @@ export function registerPowerModeHandlers(opts: Options): void {
     if ((value === true) === on) return;
     on = value === true;
     for (const contents of webContents.getAllWebContents()) {
-      if (!contents.isDestroyed() && contents.getType() === 'webview' && opts.isPageGuest(contents)) {
+      if (!contents.isDestroyed() && isGuest(contents) && opts.isPageGuest(contents)) {
         contents.send('power-mode:on', on);
       }
     }

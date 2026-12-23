@@ -54,10 +54,12 @@ import type { MailBridge } from '@/lib/mail';
 import type { VolumesBridge } from '@/lib/volumes';
 import type { DriveSetupBridge } from '@/lib/drive';
 import type { PasswordsBridge } from '@/lib/passwords';
+import type { GpgBridge } from '@/shared/fileSignatures';
 import type { PhoneAppBridge } from '@/lib/phone';
 import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
 import type { FlasherBridge } from '@/lib/flasher';
+import { TREZOR_METHODS, type TrezorBridge } from '@/lib/trezor';
 import type { TorrentsBridge } from '@/lib/torrents';
 import type { ServersBridge } from '@/lib/servers';
 import type { CaptureBridge } from '@/lib/capture';
@@ -1474,13 +1476,23 @@ export function installDin(transport: Transport): void {
         const p: Record<string, unknown> = {};
         for (const m of [
           'state', 'create', 'createWithComputerPassword', 'unlock', 'lock', 'setAutoUnlock', 'forgetNever',
-          'changePassword', 'list', 'get', 'save', 'setFavorite', 'move', 'trash', 'restore', 'removePasskey', 'deleteForever', 'emptyTrash', 'createGroup', 'renameGroup',
+          'changePassword', 'list', 'get', 'save', 'batch', 'setFavorite', 'move', 'trash', 'restore', 'removePasskey', 'deleteForever', 'emptyTrash', 'createGroup', 'renameGroup',
           'deleteGroup', 'import', 'generate', 'copy',
         ]) {
           p[m] = (...args: unknown[]) => sys.call('passwords', `passwords:${m}`, args);
         }
         p.onChanged = (cb: (state: unknown) => void) => sys.on('passwords', 'passwords:changed', (s) => cb(s));
         system.passwords = p as unknown as PasswordsBridge;
+      }
+      if (permissions.has('gpg')) {
+        await sys.ready('gpg');
+        const g: Record<string, unknown> = {};
+        const channels = { keyring: 'keyring', createKey: 'create-key', previewKeyData: 'preview-key-data', importKeyData: 'import-key-data', publicKey: 'public-key', removeKey: 'remove-key' };
+        for (const [m, channel] of Object.entries(channels)) {
+          g[m] = (...args: unknown[]) => sys.call('gpg', `file-signatures:${channel}`, args);
+        }
+        g.onChanged = (cb: () => void) => sys.on('gpg', 'file-signatures:changed', () => cb());
+        system.gpg = g as unknown as GpgBridge;
       }
       if (permissions.has('vms')) {
         await sys.ready('vms');
@@ -1516,6 +1528,15 @@ export function installDin(transport: Transport): void {
         }
         f.onChanged = (cb: (change: unknown) => void) => sys.on('flasher', 'flasher:changed', (change) => cb(change));
         system.flasher = f as unknown as FlasherBridge;
+      }
+      if (permissions.has('trezor')) {
+        await sys.ready('trezor');
+        const t: Record<string, unknown> = {};
+        for (const m of TREZOR_METHODS) {
+          t[m] = (...args: unknown[]) => sys.call('trezor', `trezor:${m}`, args);
+        }
+        t.onChanged = (cb: (state: unknown) => void) => sys.on('trezor', 'trezor:changed', (state) => cb(state));
+        system.trezor = t as unknown as TrezorBridge;
       }
       if (permissions.has('torrents')) {
         await sys.ready('torrents');

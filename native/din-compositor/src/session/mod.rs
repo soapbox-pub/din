@@ -3,9 +3,9 @@
 //! It drives the GPU's displays through DRM/KMS (drm.rs) and the keyboard,
 //! pointer and touchscreen through libinput (input.rs), from a seat session
 //! (libseat, through logind), and runs one program: Din. Din's one window
-//! spans every display, at the top-left of their layout, and anything else
-//! that opens a window is asked to close (shell.rs); its menus and the like
-//! show as popups over it.
+//! spans every display, at the top-left of their layout. Menus and the
+//! browser's Picture-in-Picture window float above it. Other toplevels
+//! are asked to close (shell.rs).
 //!
 //! Frames are paced the way a game's are: Din hears that its last frame is on
 //! screen right after the refresh, and the compositor commits the next one
@@ -40,12 +40,14 @@ mod drm;
 mod edid;
 mod gamma;
 mod hotkeys;
+mod ime;
 mod input;
 mod keys;
 mod layouts;
 mod magic_mouse;
 mod mouse;
 mod output_management;
+mod pip_wobble;
 mod render;
 mod screencopy;
 mod shake;
@@ -104,12 +106,13 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let display: Display<State> = Display::new().expect("wayland display");
+    let mut display: Display<State> = Display::new().expect("wayland display");
+    let display_fd = display.backend().poll_fd().try_clone_to_owned().expect("wayland display fd");
     // Din reads its Wayland events on Node's thread, which a busy moment
     // keeps from them; past the default 4 KiB unread, Din was cut off, and
     // the session with it.
     display.handle().set_default_max_buffer_size(CLIENT_BUFFER);
-    let mut state = match State::new(&display, event_loop.handle(), event_loop.get_signal()) {
+    let mut state = match State::new(display, event_loop.handle(), event_loop.get_signal()) {
         Ok(state) => state,
         Err(err) => {
             // A GPU whose driver isn't loaded yet; systemd tries again.
@@ -119,14 +122,12 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     cursor::watch_settings(&event_loop.handle(), &mut state);
+    state.sync_input_method(false);
 
     event_loop
         .handle()
-        .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
-            // SAFETY: the display is never dropped while the loop runs.
-            unsafe {
-                let _ = display.get_mut().dispatch_clients(state);
-            }
+        .insert_source(Generic::new(display_fd, Interest::READ, Mode::Level), |_, _, state| {
+            state.dispatch_wayland(None);
             Ok(PostAction::Continue)
         })
         .expect("display source");
@@ -192,6 +193,12 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(path) = &hotkeys_socket {
         command.env("DIN_SHELL_KEYS", path);
     }
+    // Where Din puts the Assistant's pages (shell.rs): its size, as Din
+    // works out the place from the displays the same way.
+    match state.assistant_area {
+        Some(size) => command.env("DIN_ASSISTANT_AREA", format!("{}x{}", size.w, size.h)),
+        None => command.env("DIN_ASSISTANT_AREA", "0"),
+    };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {

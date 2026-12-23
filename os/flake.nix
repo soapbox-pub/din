@@ -58,9 +58,9 @@
       # system's own nixpkgs, so it shares the system's libraries. It has to
       # be 43.7.8 or later: Electron 41's find-in-page looped forever when the
       # shell had an iframe, freezing the desktop on Ctrl+F
-      # (electron/electron#54199). Keep package.json's electron on the same
-      # version.
-      electron = { _module.args.electron = pkgs.electron_43; };
+      # (electron/electron#54199). It's 45, the newest nixpkgs packages. Keep
+      # package.json's electron on the same version.
+      electron = { _module.args.electron = pkgs.electron_45; };
 
       # ngit signs through nostrd (NIP-5F): `ngit account login --socket`
       # logs it in to an account the user picks in Din's prompt, and it asks
@@ -160,8 +160,9 @@
         # Installer app puts DinOS on the computer's own disk.
         image = makeImage self.nixosConfigurations.dinos;
 
-        # `nix build ./os#debug-image`: the image with sshd and mDNS. Add an
-        # authorized key to /root/.ssh on the written drive before booting.
+        # `nix build ./os#debug-image`: the image with SSH on from the first
+        # boot, root login too, and mDNS. Add an authorized key to /root/.ssh
+        # on the written drive before booting.
         debug-image = makeImage self.nixosConfigurations.dinos-debug;
 
         # `nix build ./os#vm` -> ./result/bin/run-dinos-vm demos the same
@@ -206,6 +207,7 @@
           # Boots the test machine's own disk image, as a USB stick.
           install = import ./tests/install.nix (args // { inherit makeImage; });
           lock = test ./tests/lock.nix;
+          hostname = test ./tests/hostname.nix;
         };
     };
 }

@@ -2,11 +2,12 @@
 // browser tab or an installed web app (Meet, Jitsi, Discord in the browser).
 //
 // Electron refuses getDisplayMedia unless the session has a display-media
-// handler, and there is no desktop picker to fall back on under din-shell. Din is
-// one shell window with every page a <webview> inside it, so nothing outside
-// Electron is needed: the whole screen is the shell's own main frame (every
-// window, native apps, the menu bar and the dock, as Screenshot sees it), and
-// a window is that guest's main frame, which can bring its audio along.
+// handler, and there is no desktop picker to fall back on under din-shell.
+// The screen is what a display shows, from din-shell through the desktop
+// portal (screen-source.mts): one source for each display, never the
+// Assistant's area beside them. Where that can't be had, it's the shell's own
+// main frame, the Assistant's area covered (shell-capture.mts). A window is
+// that guest's main frame, which can bring its audio along.
 //
 // The shell shows the picker (`screen-share:pick`, ScreenShareHost.tsx) and
 // answers with a source; cancelling, or leaving it two minutes, refuses the
@@ -23,6 +24,8 @@
 // syntax only, like the rest of electron/.
 
 import { ipcMain, webContents, type Session, type WebContents, type WebFrameMain } from 'electron';
+import { shellCaptureStarting } from './shell-capture.mts';
+import { displayVideo } from './screen-source.mts';
 
 const PICK_TIMEOUT_MS = 2 * 60_000;
 /** How long a grant waits for the page to report its stream. */
@@ -70,6 +73,19 @@ interface Options {
   isPrivate: (s: Session) => boolean;
   /** Undo software dimming in a capture of the shell. */
   undim: (image: Electron.NativeImage) => Electron.NativeImage;
+  /** The displays, each with its output's name and where it is in the shell window. */
+  screens: () => Promise<ShareableScreen[]>;
+}
+
+/** A display a page may share. */
+export interface ShareableScreen {
+  /** Its output's name (wl_output's: eDP-1, HDMI-A-1). */
+  name: string;
+  /** What the picker calls it, with more than one. */
+  label: string;
+  primary: boolean;
+  /** Where it is in the shell window, in DIPs. */
+  rect: Electron.Rectangle;
 }
 
 let options: Options | null = null;
@@ -122,9 +138,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   ]);
 }
 
-async function thumbnailOf(contents: WebContents, shell: boolean): Promise<string | null> {
+async function thumbnailOf(contents: WebContents, shell: boolean, rect?: Electron.Rectangle): Promise<string | null> {
   try {
-    let image = await withTimeout(contents.capturePage(), THUMB_TIMEOUT_MS);
+    let image = await withTimeout(rect ? contents.capturePage(rect) : contents.capturePage(), THUMB_TIMEOUT_MS);
     if (!image || image.isEmpty()) return null;
     if (shell && options) image = options.undim(image);
     const { width } = image.getSize();
@@ -151,13 +167,28 @@ async function listSources(s: Session): Promise<ScreenShareSource[]> {
   const shell = options?.shellContents();
   const sources: Promise<ScreenShareSource>[] = [];
   if (shell) {
-    sources.push(thumbnailOf(shell, true).then((thumbnail) => ({
-      id: SCREEN_SOURCE,
-      kind: 'screen',
-      title: 'Entire screen',
-      subtitle: '',
-      thumbnail,
-    })));
+    // A display each, its picture its part of the shell (never the
+    // Assistant's area beside them); one is just the entire screen.
+    const screens = await (options?.screens() ?? Promise.resolve([])).catch(() => []);
+    if (screens.length > 1) {
+      for (const screen of screens) {
+        sources.push(thumbnailOf(shell, true, screen.rect).then((thumbnail) => ({
+          id: `${SCREEN_SOURCE}:${screen.name}`,
+          kind: 'screen',
+          title: screen.label,
+          subtitle: screen.primary ? 'Main display' : '',
+          thumbnail,
+        })));
+      }
+    } else {
+      sources.push(thumbnailOf(shell, true, screens[0]?.rect).then((thumbnail) => ({
+        id: screens[0] ? `${SCREEN_SOURCE}:${screens[0].name}` : SCREEN_SOURCE,
+        kind: 'screen',
+        title: 'Entire screen',
+        subtitle: '',
+        thumbnail,
+      })));
+    }
   }
   for (const contents of shareableGuests(s)) {
     const url = contents.getURL();
@@ -260,14 +291,27 @@ async function handleRequest(
     return;
   }
   const requester = webContents.fromFrame(frame);
-  if (choice.sourceId === SCREEN_SOURCE) {
+  if (choice.sourceId === SCREEN_SOURCE || choice.sourceId.startsWith(`${SCREEN_SOURCE}:`)) {
     const shell = options?.shellContents();
     if (!shell || !requester) {
       callback({});
       return;
     }
+    const output = choice.sourceId.slice(SCREEN_SOURCE.length + 1);
+    // What the display shows, from din-shell; else the window, the
+    // Assistant's area covered while it's captured.
+    const display = output ? await displayVideo(output) : null;
+    if (frame.detached) {
+      callback({});
+      return;
+    }
     addGrant(frame, { origin, kind: 'screen', title: 'Entire screen', audio: false, expires: Date.now() + GRANT_TTL_MS });
     watch(requester);
+    if (display) {
+      callback({ video: display });
+      return;
+    }
+    shellCaptureStarting(shell);
     callback({ video: shell.mainFrame });
     return;
   }

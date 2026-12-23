@@ -21,6 +21,7 @@
 // syntax only, like the rest of electron/.
 
 import { ipcMain, webContents, type WebContents, type WebFrameMain } from 'electron';
+import { isGuest } from './guest-kind.mts';
 import { mprisControl, mprisPlayers, startMpris, type MprisAction } from './mpris.mts';
 import { isMutedFor, muteFor } from './audio-mute.mts';
 
@@ -427,7 +428,7 @@ export function registerMediaHandlers(opts: Options): void {
     const state = parseState(raw);
     if (!frame || !state) return;
     const contents = webContents.fromFrame(frame);
-    if (!contents || contents.getType() !== 'webview') return;
+    if (!contents || !isGuest(contents)) return;
     const guest = guestFor(contents);
     const key = frameKey(frame);
     const before = guest.frames.get(key)?.state;

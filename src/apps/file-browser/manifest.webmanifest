@@ -16,6 +16,10 @@
     {
       "platform": "webapp",
       "url": "din://assistant/manifest.webmanifest"
+    },
+    {
+      "platform": "webapp",
+      "url": "din://file-signatures/manifest.webmanifest"
     }
   ],
   "din": {

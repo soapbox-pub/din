@@ -12,7 +12,7 @@
  * feature-detect via `getPromptHostBridge()`.
  */
 
-import type { SiteCapability } from '@/lib/browser';
+import type { SiteCapability, SiteDeviceType } from '@/lib/browser';
 
 export type { SiteCapability };
 
@@ -42,18 +42,37 @@ export type ShellPromptRequest =
       /** The Chrome Web Store asking to remove an extension it installed. */
       kind: 'extension-remove';
       name: string;
+    }
+  | {
+      requestId: number;
+      /** A page asking for a device (navigator.hid/usb/serial.requestDevice): pick one or none. */
+      kind: 'device';
+      origin: string;
+      deviceType: SiteDeviceType;
+      /** What it may have, as plugged in now; onUpdate brings changes. */
+      devices: ChooserDevice[];
     };
+
+/** A device a chooser offers: answered by its `id`. */
+export interface ChooserDevice {
+  id: string;
+  name: string;
+  detail: string;
+}
 
 export interface PromptHostBridge {
   /** Subscribe to prompts. Returns an unsubscribe fn. */
   onRequest(callback: (request: ShellPromptRequest) => void): () => void;
   /** Subscribe to prompts main has timed out. Returns an unsubscribe fn. */
   onCancel(callback: (requestId: number) => void): () => void;
+  /** Subscribe to a device chooser's devices changing. Returns an unsubscribe fn. */
+  onUpdate(callback: (update: { requestId: number; devices: ChooserDevice[] }) => void): () => void;
   /**
    * Answer a prompt. `dismissed` marks a "no" the user didn't choose, which a
-   * site permission doesn't remember as a Block.
+   * site permission doesn't remember as a Block; `choice` is the device a
+   * chooser's answer picked.
    */
-  respond(response: { requestId: number; allow: boolean; dismissed?: boolean }): void;
+  respond(response: { requestId: number; allow: boolean; dismissed?: boolean; choice?: string }): void;
 }
 
 declare global {

@@ -7,7 +7,8 @@
 // user's, kept by os/din-firewall.sh in /var/lib/din/firewall and put in the
 // firewall each time it starts. That's DinOS's: the launcher names the
 // helper in DIN_FIREWALL and the shell's user runs it through sudo without
-// a password, like Tor's.
+// a password, like Tor's. Remote Login, DinOS's SSH server (keys only), is
+// turned on and off the same way, through os/din-ssh.sh in DIN_SSH.
 //
 // Elsewhere, where firewalld runs (Fedora, RHEL, openSUSE), Din lets ports in
 // and shuts them through firewall-cmd, in its default zone, both for now and
@@ -34,6 +35,12 @@ const HELPER = process.env.DIN_FIREWALL;
 const RULES_FILE = '/var/lib/din/firewall';
 /** The ports Din let into firewalld, in the same lines. */
 const USER_RULES_FILE = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'din', 'firewall');
+/** os/din-ssh.sh, DinOS's switch for the SSH server (Remote Login). */
+const SSH_HELPER = process.env.DIN_SSH;
+/** Where DinOS keeps the SSH server on (os/din-ssh.sh). */
+const SSH_ON_FILE = '/var/lib/din/ssh-on';
+/** The keys that may log in over SSH as the user Din runs as. */
+const AUTHORIZED_KEYS = path.join(os.homedir(), '.ssh', 'authorized_keys');
 
 type Protocol = 'tcp' | 'udp' | 'both';
 
@@ -46,6 +53,18 @@ interface FirewallRule {
   name: string;
 }
 
+/** The SSH server, on DinOS: logging in from other devices with a key. */
+interface RemoteLogin {
+  /** Whether it's set to run, from boot on. */
+  enabled: boolean;
+  /** Whether it's running now. */
+  running: boolean;
+  /** How many keys ~/.ssh/authorized_keys lets in. */
+  keys: number;
+  /** Who to log in as: the user Din runs as. */
+  user: string;
+}
+
 interface FirewallStatus {
   /** Whether Din can change the firewall here (DinOS, or firewalld). */
   canChange: boolean;
@@ -55,6 +74,8 @@ interface FirewallStatus {
   active: boolean | null;
   /** The ports the user has let in. */
   rules: FirewallRule[];
+  /** The SSH server, where Din turns it on and off (DinOS); null elsewhere. */
+  remoteLogin: RemoteLogin | null;
 }
 
 /**
@@ -131,11 +152,39 @@ async function manager(): Promise<FirewallStatus['manager']> {
   return null;
 }
 
+/** The lines of authorized_keys that are keys: not blank, not comments. */
+function authorizedKeys(): number {
+  try {
+    return fs.readFileSync(AUTHORIZED_KEYS, 'utf8').split('\n').filter((line) => line.trim() && !line.trimStart().startsWith('#')).length;
+  } catch {
+    return 0;
+  }
+}
+
+async function remoteLogin(): Promise<RemoteLogin | null> {
+  if (!SSH_HELPER) return null;
+  return {
+    enabled: fs.existsSync(SSH_ON_FILE),
+    running: (await unitActive('sshd.service')) === true,
+    keys: authorizedKeys(),
+    user: os.userInfo().username,
+  };
+}
+
 async function status(): Promise<FirewallStatus> {
   const kind = await manager();
-  if (kind === 'dinos') return { canChange: true, manager: kind, active: await unitActive('firewall.service'), rules: readRules(RULES_FILE) };
-  if (kind === 'firewalld') return { canChange: true, manager: kind, active: true, rules: readRules(USER_RULES_FILE) };
-  return { canChange: false, manager: null, active: null, rules: [] };
+  if (kind === 'dinos') {
+    const [active, login] = await Promise.all([unitActive('firewall.service'), remoteLogin()]);
+    return { canChange: true, manager: kind, active, rules: readRules(RULES_FILE), remoteLogin: login };
+  }
+  if (kind === 'firewalld') return { canChange: true, manager: kind, active: true, rules: readRules(USER_RULES_FILE), remoteLogin: null };
+  return { canChange: false, manager: null, active: null, rules: [], remoteLogin: null };
+}
+
+/** A helper's failure as what it said: it says what went wrong on its last line. */
+function helperError(error: unknown): unknown {
+  const reason = error instanceof CommandError ? error.stderr.trim().split('\n').pop() : '';
+  return reason ? new Error(reason) : error;
 }
 
 /** firewall-cmd's port arguments for a rule: "8080/tcp", "8080/udp". */
@@ -167,9 +216,20 @@ async function change(action: 'allow' | 'remove', rules: FirewallRule[]): Promis
       writeUserRules(action === 'allow' ? [...kept, ...rules] : kept);
     }
   } catch (error) {
-    // The helper says what went wrong on its last line.
-    const reason = error instanceof CommandError ? error.stderr.trim().split('\n').pop() : '';
-    throw reason ? new Error(reason) : error;
+    throw helperError(error);
+  }
+  const next = await status();
+  sendToShell('firewall:status', next);
+  return next;
+}
+
+/** Turn the SSH server on or off, now and from boot on. */
+async function setRemoteLogin(on: boolean): Promise<FirewallStatus> {
+  if (!SSH_HELPER) throw new Error("Din can't turn the SSH server on and off on this system");
+  try {
+    await runCommand('sudo', ['-n', SSH_HELPER, on ? 'on' : 'off'], { timeout: 30_000 });
+  } catch (error) {
+    throw helperError(error);
   }
   const next = await status();
   sendToShell('firewall:status', next);
@@ -235,6 +295,12 @@ export function registerFirewallHandlers(options: {
   ipcMain.handle('firewall:remove', (event, rule: unknown) => {
     assertShellSender(event);
     return change('remove', [{ ...ruleArgs(rule), name: '' }]);
+  });
+
+  ipcMain.handle('firewall:setRemoteLogin', (event, on: unknown) => {
+    assertShellSender(event);
+    if (typeof on !== 'boolean') throw new Error('Invalid setting');
+    return setRemoteLogin(on);
   });
 
   ipcMain.handle('firewall:allowFeatures', async (event) => {

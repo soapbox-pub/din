@@ -33,6 +33,7 @@ interface Dinos {
 
   // Files and terminals
   fs: FsBridge;
+  fileSignatures: FileSignaturesBridge; // OpenPGP keyring and signatures; Linux, desktop only
   volumes: VolumesBridge;
   pty: PtyBridge;
   indd: InddBridge;
@@ -68,6 +69,7 @@ interface Dinos {
 
   // System
   datetime: DateTimeBridge;
+  hostname: HostnameBridge;
   theme: ColorSchemeBridge;
   systemEvents: SystemEventsBridge;   // typed inline in src/lib/session/services/systemEvents.ts today
   systemMonitor: SystemMonitorBridge;
@@ -149,11 +151,11 @@ directly by components.
 | Area | Namespaces |
 |---|---|
 | Session and boot | `boot`, `session`, `bootScreen`, `lock`, `erase`, `power`, `installer`, `updater`, `features`, `firmware` |
-| Files and terminals | `fs`, `volumes`, `drive`, `flasher`, `torrents`, `pty`, `indd`, `passwords` |
+| Files and terminals | `fs`, `fileSignatures`, `volumes`, `drive`, `flasher`, `torrents`, `pty`, `indd`, `passwords` |
 | Network | `wifi`, `vpn`, `tor`, `siteLocations`, `bluetooth`, `bluetoothLogin`, `phone`, `airplay` |
 | Displays and input | `display`, `monitors`, `zoom`, `brightness`, `keyboard`, `mouse`, `cursor`, `iconTheme`, `screenshot`, `dictation`, `shellShortcuts` |
 | Sound and media | `audio`, `media`, `capture` (Studio's takes and live streams) |
-| System | `datetime`, `theme`, `systemEvents`, `systemMonitor`, `systemNotifications`, `tray`, `printing`, `servers` |
+| System | `datetime`, `hostname`, `theme`, `systemEvents`, `systemMonitor`, `systemNotifications`, `tray`, `printing`, `servers` |
 | Native apps | `nativeApps`, `nativeDisplay` |
 | Nostr | `nostrd`, `nostrHost`, `bunkerHost` |
 | The browser | `browser`, `crx`, `userscripts`, `adblock`, `popups`, `siteLimits`, `devtools`, `screenShare`, `eyeDropper` |

@@ -56,7 +56,7 @@ const SYSTEM = [
 ];
 
 /** Devices a program may use: the GPU, Wine's sync driver, sound, controllers. */
-const DEVICES = ['/dev/dri', '/dev/ntsync', '/dev/snd', '/dev/input', '/dev/uinput'];
+const DEVICES = ['/dev/dri', '/dev/ntsync', '/dev/snd', '/dev/input'];
 
 /** The home folders a program sees, the ones Windows has too. */
 export const SHARED_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos'];

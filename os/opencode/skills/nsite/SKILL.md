@@ -11,8 +11,11 @@ manifest event on relays maps each path to a sha256 hash, and the files
 live on Blossom servers. Gateways serve it (`https://<npub>.nsite.lol/`), and
 Din opens it at its `nsite://` address.
 
-`din nsite` publishes one, signed as the signed-in account through Din, so
-there's no key to set up. Don't install nsyte, or use `ngit nsite`, for it.
+`din nsite` publishes one, signed through Din as the signed-in account, or
+as any other account signed in to Din with `--as <npub, name or NIP-05>`
+(`din nostr accounts` lists them), so there's no key to set up. Don't
+install nsyte, use `ngit nsite`, or read an nsec out of anywhere for it; if
+the account isn't signed in to Din, ask the user to add it there.
 
 ```sh
 npm run build                                    # din nsite builds nothing
@@ -20,6 +23,8 @@ din nsite publish dist --dry-run                 # what would go, and the manife
 din nsite publish dist --title "My site"         # the account's root site
 din nsite publish dist --name docs --fallback /index.html --snapshot
 din nsite list                                   # the account's sites
+din nsite publish dist --name blog --as "Team Soapbox"   # as another account
+din nsite list "Team Soapbox"                    # that account's sites
 din nsite show --name docs                       # one's files and tags
 ```
 
@@ -38,6 +43,8 @@ din nsite show --name docs                       # one's files and tags
   URL) and `--app <naddr>` are its tags; `--tag name=value` adds others.
 - It uploads to the account's Blossom servers and publishes to its write
   relays; `--server` and `--relay` (each repeatable) use others instead.
+  With `--as`, they're that account's own lists (kinds 10002 and 10063),
+  else the signed-in account's relays and Din's default servers.
   It never publishes the account's relay or server lists. nsyte's
   `.nsite/config.json` is read when there (`--no-config` to leave it out).
 - The first publish of a folder to a site asks the user on screen; publishing
@@ -48,7 +55,8 @@ din nsite show --name docs                       # one's files and tags
 - `--json` gives `changed`, `uploaded`, `problems` (servers that refused
   files), `relayAnswers` (what each relay said: at least one took it) and the
   `url`. `din nsite snapshot` keeps the version that's up at an address of its
-  own; `din nsite delete --name <d>` asks relays to delete one.
+  own; `din nsite delete --name <d>` asks relays to delete one. Both take
+  `--as` too.
 
 ## When a site doesn't show
 

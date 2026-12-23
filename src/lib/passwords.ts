@@ -111,6 +111,25 @@ export interface PasswordList {
   groups: PasswordGroup[];
 }
 
+/**
+ * One change in a `batch`. A folder made in the batch is named by `ref`
+ * ("new:<ref>") where later operations take a folder's id.
+ */
+export type PasswordsOperation =
+  | { op: 'save'; item: PasswordItemInput }
+  | { op: 'move'; id: string; groupId: string }
+  | { op: 'favorite'; id: string; favorite: boolean }
+  | { op: 'trash'; id: string }
+  | { op: 'restore'; id: string }
+  | { op: 'createGroup'; name: string; parentId?: string; ref?: string }
+  | { op: 'renameGroup'; id: string; name: string }
+  | { op: 'deleteGroup'; id: string };
+
+export interface PasswordsBatchResult {
+  /** Each operation's id: the item saved, or the folder made; '' for the rest. */
+  ids: string[];
+}
+
 export interface GenerateOptions {
   /** `apple`: three hyphenated groups of six letters, one a capital and one a digit. */
   style?: 'apple' | 'random';
@@ -161,6 +180,11 @@ export interface PasswordsBridge {
   get(id: string): Promise<PasswordItem>;
   /** Resolves with the item's id. */
   save(item: PasswordItemInput): Promise<string>;
+  /**
+   * Many changes at once: all checked before any is made (one bad id and
+   * nothing changes), then saved together.
+   */
+  batch(operations: PasswordsOperation[]): Promise<PasswordsBatchResult>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
   move(id: string, groupId: string): Promise<void>;
   /** To Recently Deleted, or for good from there. */
@@ -223,6 +247,8 @@ export interface PasswordOffer {
   site: string;
   username: string;
   update: boolean;
+  /** A card the page took (its network, last four digits and expiry, never its number), to save as a card instead of a login. */
+  card?: CardSummary;
 }
 
 export type SuggestionChoice =
@@ -232,12 +258,27 @@ export type SuggestionChoice =
   | { type: 'code'; id: string }
   | { type: 'dismiss' };
 
+/** What filling a page did: the frames on the login's site it asked, and which fields ended up holding what was filled. */
+export interface PageFill {
+  frames: number;
+  username: boolean;
+  password: boolean;
+  code: boolean;
+}
+
 /** The desktop's extras: the browser's toolbar and autofill. */
 export interface PasswordsDesktopBridge extends PasswordsBridge {
   /** The logins saved for a page's site. */
   siteLogins(url: string): Promise<PasswordSummary[]>;
-  /** Fill a login into a page's login form (its frames on the login's site). Resolves how many frames got it. */
-  fillPage(wcId: number, id: string): Promise<number>;
+  /** Fill a login into a page's login form (its frames on the login's site). Resolves how many frames were asked and which fields took it. */
+  fillPage(wcId: number, id: string): Promise<PageFill>;
+  /** Fill a login's current verification code into a page's code field, in its frames on the login's site. */
+  fillPageCode(wcId: number, id: string): Promise<PageFill>;
+  /**
+   * Fill the newest verification code from the user's texts or mail (those the autofill offers) into a page's code
+   * field, waiting up to `wait` ms for one if none came lately. `sent` says whose it was, never the code.
+   */
+  fillPageRecentCode(wcId: number, wait: number): Promise<PageFill & { sent: { source: 'messages' | 'mail'; from: string; time: number } | null }>;
   choose(requestId: number, choice: SuggestionChoice): Promise<void>;
   highlight(requestId: number, highlighted: boolean): Promise<void>;
   answerOffer(offerId: number, answer: 'save' | 'never' | 'dismiss', username?: string): Promise<void>;

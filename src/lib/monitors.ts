@@ -23,6 +23,12 @@ export interface Rect {
   height: number;
 }
 
+/** A size in device-independent pixels. */
+export interface Size {
+  width: number;
+  height: number;
+}
+
 /** One monitor, in viewport CSS pixels. */
 export interface Monitor extends Rect {
   /** Stable for as long as the output stays connected. */
@@ -49,8 +55,22 @@ export interface MonitorsBridge {
   get(): Promise<HostMonitor[] | null>;
   /** Called with the new displays whenever they change. Returns an unsubscribe. */
   onChange(callback: (monitors: HostMonitor[] | null) => void): () => void;
+  /**
+   * The size of the Assistant's area, in DIPs, where din-shell's window has
+   * one beside the displays (assistantAreaRect), else null. Absent from a
+   * host older than it.
+   */
+  assistantArea?(): Promise<Size | null>;
   /** Chromium's page zoom: CSS pixels per device-independent pixel. */
   zoomFactor(): number;
+  /**
+   * Whether Din's whole window is captured as the screen now (a page
+   * sharing the entire screen, an app recording it), which takes in the
+   * Assistant's area too (electron/shell-capture.mts). Absent from an older host.
+   */
+  captured?(): Promise<boolean>;
+  /** Called as that changes. Returns an unsubscribe. */
+  onCaptured?(callback: (captured: boolean) => void): () => void;
 }
 
 declare global {
@@ -64,6 +84,38 @@ declare global {
 export function getMonitorsBridge(): MonitorsBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return window.dinos?.monitors;
+}
+
+/**
+ * The user's screen: the box around every monitor, in viewport CSS pixels.
+ *
+ * Din's window isn't the screen. Where din-shell gives it the Assistant's
+ * area, it runs on past the displays' right edge, where nothing is ever
+ * seen, so the viewport (window.innerWidth, 100vw, a fixed inset-0 layer
+ * over the whole window) is wider than anything the user looks at. What's
+ * about the screen (placing something on it, clamping to its edges, freezing
+ * or capturing it, covering it) goes by this, never by the viewport; lint
+ * keeps window.innerWidth and window.innerHeight out of the desktop. The
+ * MonitorsProvider keeps it current; before it has, it's the viewport.
+ */
+export function screenRect(): Rect {
+  return currentScreen ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+}
+
+let currentScreen: Rect | null = null;
+
+/** The box around the monitors (MonitorsProvider keeps screenRect() current with it). */
+export function screenOf(monitors: Monitor[]): Rect {
+  const x = Math.min(...monitors.map((m) => m.x));
+  const y = Math.min(...monitors.map((m) => m.y));
+  const right = Math.max(...monitors.map((m) => m.x + m.width));
+  const bottom = Math.max(...monitors.map((m) => m.y + m.height));
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/** For MonitorsProvider alone: the screen screenRect() answers with. */
+export function setScreenRect(rect: Rect): void {
+  currentScreen = rect;
 }
 
 /** The whole viewport as a single primary monitor. */
@@ -99,6 +151,42 @@ export function toMonitors(host: HostMonitor[] | null, zoom: number): Monitor[] 
   if (monitors.length === 0) return [viewportMonitor()];
   const primary = monitors.find((m) => m.primary) ?? monitors[0];
   return monitors.map((m) => ({ ...m, primary: m === primary }));
+}
+
+/**
+ * Where the Assistant's area is in the viewport: din-shell's window runs on
+ * past the displays' right edge, level with their top and no taller than
+ * them, where no screen shows it (native/din-compositor/src/session/shell.rs),
+ * and the Assistant's windows are drawn there, out of the user's sight. Null
+ * with no area, or while it isn't all in the viewport yet (the compositor
+ * may not have resized the window).
+ */
+export function assistantAreaRect(host: HostMonitor[] | null, size: Size | null, zoom: number): Rect | null {
+  if (!host || host.length === 0 || !size) return null;
+  const factor = zoom > 0 ? zoom : 1;
+  const right = Math.max(...host.map((m) => m.x + m.width));
+  const top = Math.min(...host.map((m) => m.y));
+  const bottom = Math.max(...host.map((m) => m.y + m.height));
+  const x = Math.round(right / factor);
+  const y = Math.round(top / factor);
+  const full = { width: Math.round(size.width / factor), height: Math.round(Math.min(size.height, bottom - top) / factor) };
+  // A pixel or two lost to rounding is no matter; half of it, the window
+  // hasn't grown to take it yet.
+  const width = Math.min(full.width, window.innerWidth - x);
+  const height = Math.min(full.height, window.innerHeight - y);
+  if (width < full.width / 2 || height < full.height / 2) return null;
+  return { x, y, width, height };
+}
+
+/**
+ * A dev-only stand-in for the Assistant's area, beside simulatedMonitors'
+ * displays: `?monitors=1280x800&assistant=640x400` (shown in the browser,
+ * unlike din-shell's).
+ */
+export function simulatedAssistantArea(): Size | null {
+  if (!import.meta.env.DEV) return null;
+  const match = new URLSearchParams(window.location.search).get('assistant')?.match(/^(\d+)x(\d+)$/);
+  return match ? { width: Number(match[1]), height: Number(match[2]) } : null;
 }
 
 /**
@@ -176,6 +264,21 @@ export function workAreas(
       height: Math.max(0, bounds.y + bounds.height - top - bottom),
     };
   });
+}
+
+/**
+ * The Assistant's area (assistantAreaRect) in workspace coordinates, where
+ * its windows go, or null with none.
+ */
+export function assistantPlace(
+  layout: { primary: Monitor; assistantArea: Rect | null },
+  areas: WorkArea[],
+): Rect | null {
+  const area = layout.assistantArea;
+  const primary = areas.find((a) => a.id === layout.primary.id);
+  if (!area || !primary) return null;
+  const origin = { x: layout.primary.x - primary.bounds.x, y: layout.primary.y - primary.bounds.y };
+  return { x: area.x - origin.x, y: area.y - origin.y, width: area.width, height: area.height };
 }
 
 /** Whether a point lies inside a rectangle. */

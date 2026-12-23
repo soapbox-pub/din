@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Play, RotateCw, Square } from 'lucide-react';
+import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Play, RotateCw, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -96,6 +96,27 @@ export function AssistantSettingsSection() {
                     checked={config.assistantColorfulReplies}
                     onCheckedChange={(assistantColorfulReplies) =>
                       updateConfig((current) => ({ ...current, assistantColorfulReplies }))
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <SettingsToken icon={AppWindow} />
+                    <div className="min-w-0">
+                      <Label htmlFor="assistant-browser-tabs" className="cursor-pointer text-sm font-normal">
+                        Use your browser tabs
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        See the tabs you have open in the Web Browser, read them, and click and type in them. Off, the
+                        Assistant has only the windows it opens itself, out of sight. Paying is always left to you.
+                      </p>
+                    </div>
+                  </div>
+                  <Switch
+                    id="assistant-browser-tabs"
+                    checked={config.assistantBrowserTabs !== false}
+                    onCheckedChange={(assistantBrowserTabs) =>
+                      updateConfig((current) => ({ ...current, assistantBrowserTabs }))
                     }
                   />
                 </div>

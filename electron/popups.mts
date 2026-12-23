@@ -184,7 +184,7 @@ export function mayOpenWindow(contents: Electron.WebContents, url: string): bool
   }
   if (allowlist.has(hostnameOf(contents.getURL()))) return true;
   // An empty window is only worth showing once it goes somewhere.
-  if (!/^(https|nsite):/i.test(url)) return false;
+  if (!/^(https?|nsite):/i.test(url)) return false;
 
   const list = blocked.get(contents.id) ?? [];
   if (!list.includes(url)) {
@@ -194,6 +194,11 @@ export function mayOpenWindow(contents: Electron.WebContents, url: string): bool
   blocked.set(contents.id, list);
   sendToShell('popups:blocked', { wcId: contents.id, urls: list });
   return false;
+}
+
+/** A press in a page that didn't come from its own input: the Assistant's (agent-browser.mts). */
+export function notePress(contents: Electron.WebContents): void {
+  activations.set(contents.id, Date.now());
 }
 
 /** Whether the user just pressed a key, clicked or tapped in a guest, as main saw it (not the page's word). */
@@ -407,7 +412,7 @@ function originMatches(frame: Electron.WebFrameMain, targetOrigin: unknown, sour
 
 /** A window's new location: web URLs only, resolved by the page. */
 function webUrl(url: unknown): string | null {
-  return typeof url === 'string' && /^(https|nsite):\/\//i.test(url) ? url : null;
+  return typeof url === 'string' && /^(https?|nsite):\/\//i.test(url) ? url : null;
 }
 
 function registerBridge(): void {

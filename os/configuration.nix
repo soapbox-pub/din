@@ -382,12 +382,28 @@ let
     text = builtins.readFile ./din-time.sh;
   };
 
+  # The privileged half of Settings → About → Name, which renames the
+  # computer (see the script, and electron/hostname.mts).
+  din-hostname = pkgs.writeShellApplication {
+    name = "din-hostname";
+    runtimeInputs = [ pkgs.systemd config.services.avahi.package ];
+    text = builtins.readFile ./din-hostname.sh;
+  };
+
   # The privileged half of Settings → Wi-Fi → Tor, which turns Tor on and
   # off (see the script, and electron/tor.mts).
   din-tor = pkgs.writeShellApplication {
     name = "din-tor";
     runtimeInputs = with pkgs; [ coreutils systemd ];
     text = builtins.readFile ./din-tor.sh;
+  };
+
+  # The privileged half of Settings → Firewall → Remote Login, which turns
+  # the SSH server on and off (see the script, and electron/firewall.mts).
+  din-ssh = pkgs.writeShellApplication {
+    name = "din-ssh";
+    runtimeInputs = with pkgs; [ coreutils systemd ];
+    text = builtins.readFile ./din-ssh.sh;
   };
 
   # The privileged half of Settings → Wi-Fi's reset, which starts the WiFi
@@ -576,6 +592,24 @@ let
     ln -s ${pkgs.libmtp.out}/lib/udev/hwdb.d/69-libmtp.hwdb $out/lib/udev/hwdb.d/
   '';
 
+  # Game controllers' udev rules without their /dev/uinput lines, which
+  # give it to the logged-in user (the game controllers' section, below,
+  # says why it's root's alone). Each is a static node tagged `uaccess`,
+  # which udev records as it reads its rules and logind makes an ACL of
+  # whatever a later rule says, so the lines go rather than being undone.
+  withoutUinput = name: rules: pkgs.runCommand "${name}-without-uinput" { } ''
+    mkdir -p $out/lib/udev/rules.d
+    for f in ${rules}/lib/udev/rules.d/*.rules; do
+      grep -v 'KERNEL=="uinput"' "$f" >$out/lib/udev/rules.d/$(basename "$f") || true
+    done
+    if cat $out/lib/udev/rules.d/*.rules | grep -v '^[[:space:]]*#' | grep uinput; then
+      echo "uinput is still in these rules" >&2
+      exit 1
+    fi
+  '';
+  steamDeviceRules = withoutUinput "steam-devices-udev-rules" pkgs.steam-devices-udev-rules;
+  gameDeviceRules = withoutUinput "game-devices-udev-rules" pkgs.game-devices-udev-rules;
+
   # Launcher: Electron running the Din host on Wayland (din-shell provides
   # the compositor), GPU-accelerated. `extraFlags` exists so the QEMU demo
   # variant below can swap in software rendering.
@@ -615,6 +649,51 @@ let
     exec ${din-agent-cpu}/bin/din-agent-cpu run "$@"
   '';
 
+  # Din's layout switcher owns Ctrl+Space. Keep the dedicated IME's profile
+  # separate from any Fcitx settings for other desktops. A password field
+  # (text-input-v3's purpose, a sudo or nostrd prompt) gets the plain jp
+  # layout, never Mozc, so no password lands in Mozc's learned history:
+  # fcitx5's default, said here so it stays so.
+  japanese-ime-defaults = pkgs.runCommand "din-japanese-ime-defaults" { } ''
+    mkdir -p "$out/fcitx5"
+    cat > "$out/fcitx5/profile" <<'EOF'
+    [Groups/0]
+    Name=Japanese
+    Default Layout=jp
+    DefaultIM=mozc
+
+    [Groups/0/Items/0]
+    Name=keyboard-jp
+
+    [Groups/0/Items/1]
+    Name=mozc
+
+    [GroupOrder]
+    0=Japanese
+    EOF
+    cat > "$out/fcitx5/config" <<'EOF'
+    [Behavior]
+    ActiveByDefault=True
+    ShowInputMethodInformation=False
+    AllowInputMethodForPassword=False
+
+    [Hotkey/TriggerKeys]
+    0=Zenkaku_Hankaku
+
+    [Hotkey/AltTriggerKeys]
+    0=
+    EOF
+  '';
+  japanese-ime = pkgs.writeShellScript "din-japanese-ime" ''
+    ${pkgs.coreutils}/bin/mkdir -p -- "''${XDG_CONFIG_HOME:-$HOME/.config}" || exit
+    export XDG_CONFIG_DIRS=${japanese-ime-defaults}
+    export SKIP_FCITX_USER_PATH=1
+    export FCITX_ADDON_DIRS=${pkgs.fcitx5-mozc}/lib/fcitx5:${pkgs.fcitx5}/lib/fcitx5
+    export XDG_DATA_DIRS=${pkgs.fcitx5-mozc}/share:${pkgs.fcitx5}/share:''${XDG_DATA_DIRS:-/run/current-system/sw/share}
+    exec ${pkgs.util-linux}/bin/setpriv --inh-caps=-all --ambient-caps=-all \
+      ${pkgs.fcitx5}/bin/fcitx5 --ui classicui --disable=dbus,dbusfrontend,xim
+  '';
+
   makeDinLauncher = extraFlags: pkgs.writeShellScriptBin "din" ''
     export PATH=${pkgs.python3}/bin:${pkgs.networkmanager}/bin:${pkgs.brightnessctl}/bin:${pkgs.gammastep}/bin:${pkgs.wireplumber}/bin:${pkgs.pipewire}/bin:${pkgs.pulseaudio}/bin:${pkgs.wlr-randr}/bin:${pkgs.xwayland}/bin:${pkgs.xvfb}/bin:${pkgs.setxkbmap}/bin:${pkgs.glib.bin}/bin:${pkgs.xsettingsd}/bin:${lib.makeBinPath [ pkgs.libarchive pkgs._7zz pkgs.unar pkgs.bubblewrap pkgs.gzip pkgs.xz pkgs.bzip2 pkgs.zstd config.services.printing.package pkgs.poppler-utils pkgs.jmtpfs pkgs.ifuse pkgs.libimobiledevice ]}:/run/wrappers/bin:$PATH:${featuresPath}
     export XKB_CONFIG_ROOT=${pkgs.xkeyboard_config}/share/X11/xkb
@@ -629,10 +708,12 @@ let
     export DIN_KEYBOARD=${din-keyboard}/bin/din-keyboard
     export DIN_BOOT_SCREEN=${din-boot-screen}/bin/din-boot-screen
     export DIN_TIME=${din-time}/bin/din-time
+    export DIN_HOSTNAME=${din-hostname}/bin/din-hostname
     export DIN_CHARGE_LIMIT=${din-charge-limit}/bin/din-charge-limit
     export DIN_LID=${din-lid}/bin/din-lid
     export DIN_AGENT_CPU=${din-agent-cpu}/bin/din-agent-cpu
     export DIN_TOR=${din-tor}/bin/din-tor
+    export DIN_SSH=${din-ssh}/bin/din-ssh
     export DIN_WIFI=${din-wifi}/bin/din-wifi
     export DIN_HOTSPOT=${din-hotspot}/bin/din-hotspot
     export DIN_FIREWALL=${din-firewall}/bin/din-firewall
@@ -651,6 +732,14 @@ let
     # Screen recording (electron/screen-recorder.mts), through din-shell's
     # screencopy, encoded with VA-API.
     export DIN_WF_RECORDER=${pkgs.wf-recorder}/bin/wf-recorder
+    # The Assistant's own screen (electron/agent-screen.mts): a headless
+    # sway the programs it tests run on, out of sight, its screenshots
+    # grim's, its keys sent with libxkbcommon's US keymap
+    # (electron/virtual-keyboard.py), and text that isn't ASCII wtype's.
+    export DIN_SWAY=${pkgs.sway}/bin/sway
+    export DIN_WTYPE=${pkgs.wtype}/bin/wtype
+    export DIN_LIBXKBCOMMON=${pkgs.libxkbcommon}/lib/libxkbcommon.so.0
+    export DIN_GRIM=${pkgs.grim}/bin/grim
     # Studio (electron/capture.mts): FFmpeg finishes its takes into MP4s and
     # carries its live streams to RTMP, and whisper.cpp's command-line tool
     # transcribes the takes, with dictation's model.
@@ -798,7 +887,7 @@ let
     exec ${pkgs.util-linux}/bin/setpriv --inh-caps=-all --ambient-caps=-all \
       ${electron-hardened}/bin/electron \
       ${din-app}/share/din/main.mjs \
-      --ozone-platform=wayland "''${gpuFlags[@]}" ${extraFlags}
+      --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 "''${gpuFlags[@]}" ${extraFlags}
   '';
   din-launcher = makeDinLauncher "";
 
@@ -855,11 +944,31 @@ let
       ""|*[!0-9]*) ;;
       *) export XCURSOR_SIZE="$size" ;;
     esac
+    export DIN_JAPANESE_IME=${japanese-ime}
     exec ${din-compositor}/bin/din-compositor session -- ${launcher}/bin/din
   '';
 in
 {
+  # The computer's name, which Settings → About changes (os/din-hostname.sh,
+  # electron/hostname.mts): "dinos" until it's renamed. NixOS would keep
+  # /etc/hostname in the store, read-only, and point systemd-hostnamed at it
+  # there, so it and /etc/machine-info (the name as written, "Din's Laptop")
+  # live in /var/lib/din/name instead, which hostnamed may write.
   networking.hostName = "dinos";
+  environment.etc.hostname.source = lib.mkForce "/var/lib/din/name/hostname";
+  environment.etc."machine-info".source = "/var/lib/din/name/machine-info";
+  systemd.services.systemd-hostnamed = {
+    environment = {
+      SYSTEMD_ETC_HOSTNAME = lib.mkForce "/var/lib/din/name/hostname";
+      SYSTEMD_ETC_MACHINE_INFO = lib.mkForce "/var/lib/din/name/machine-info";
+    };
+    serviceConfig.ReadWritePaths = [ "/var/lib/din/name" ];
+  };
+  # Before systemd starts, which names the computer from /etc/hostname.
+  system.activationScripts.din-hostname = ''
+    mkdir -p /var/lib/din/name
+    [ -s /var/lib/din/name/hostname ] || echo ${lib.escapeShellArg config.networking.hostName} >/var/lib/din/name/hostname
+  '';
 
   # Which release this is, and the commit it's built from (os/flake.nix), for
   # the updater (os/din-update.sh), which reads them from a system's etc/ -
@@ -996,7 +1105,27 @@ in
   services.avahi = {
     enable = true;
     nssmdns4 = true;
+    # The computer's name as it is, which Settings → About changes, not the
+    # "dinos" NixOS would write into avahi-daemon.conf: empty leaves it out.
+    hostName = "";
   };
+  # Remote login over SSH, on port 22 (the firewall lets it in, but not from
+  # Quick Share's hotspot, whose table drops it first). Off until the user
+  # turns it on in Settings → Firewall, which leaves a file behind
+  # (os/din-ssh.sh): Tor's switch the other way round, since NixOS's
+  # read-only /etc can't enable a unit either. Keys only: a password
+  # guessed over the network would sign as the user through nostrd, and an
+  # install without encryption has no password at all. Log in as `din` with
+  # a key in ~/.ssh/authorized_keys; never as root.
+  services.openssh = {
+    enable = true;
+    settings = {
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitRootLogin = "no";
+    };
+  };
+  systemd.services.sshd.unitConfig.ConditionPathExists = "/var/lib/din/ssh-on";
   # Quick Share's port (PORT in electron/quickshare.mts), for a phone
   # sharing over Bluetooth that moves to the hotspot. Nothing listens on it
   # unless one of the user's phones has opened its share sheet.
@@ -1135,12 +1264,16 @@ in
       "${din-keyboard}/bin/din-keyboard"
       "${din-boot-screen}/bin/din-boot-screen"
       "${din-time}/bin/din-time"
+      "${din-hostname}/bin/din-hostname"
       # Only where charging stops, which UPower lets the session switch on
       # and off anyway.
       "${din-charge-limit}/bin/din-charge-limit"
       # Only whether closing the lid sleeps; Din locks the screen either way.
       "${din-lid}/bin/din-lid set *"
       "${din-tor}/bin/din-tor"
+      # Settings → Firewall → Remote Login: keys only, which only `din` (or
+      # root) can put in its authorized_keys.
+      "${din-ssh}/bin/din-ssh"
       "${din-wifi}/bin/din-wifi reset"
       "${din-hotspot}/bin/din-hotspot up"
       "${din-hotspot}/bin/din-hotspot down"
@@ -1434,8 +1567,11 @@ in
     pkgs.libfprint
     pkgs.brightnessctl
     # Game controllers' raw HID nodes (below).
-    pkgs.game-devices-udev-rules
+    gameDeviceRules
+    steamDeviceRules
     libmtpUdevRules
+    # Trezor hardware wallets, for Wallet (electron/trezor.mts reaches them by WebUSB).
+    pkgs.trezor-udev-rules
     (pkgs.writeTextDir "lib/udev/rules.d/70-usb-optical-drives.rules" ''
       SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:080250:*", TAG+="uaccess"
     '')
@@ -1449,12 +1585,44 @@ in
   # Xbox, PlayStation and Switch pads by USB and Bluetooth, and these
   # rules give the logged-in user what they need beyond evdev, which
   # systemd's uaccess already gives them for joysticks: the raw HID nodes of Valve's controllers,
-  # Switch Pro and Joy-Cons, 8BitDo's and others (game-devices-udev-rules,
-  # and steam-hardware's, which brings Steam Input's uinput too), so SDL
-  # sees their gyros, rumble and LEDs (game-devices-udev-rules is in
-  # services.udev.packages, above).
-  hardware.steam-hardware.enable = true;
-  hardware.uinput.enable = true;
+  # Switch Pro and Joy-Cons, 8BitDo's and others (game-devices-udev-rules
+  # and steam-devices-udev-rules, in services.udev.packages above), so SDL
+  # sees their gyros, rumble and LEDs.
+  #
+  # Not /dev/uinput, which both sets of rules also give the logged-in user,
+  # for Steam Input's virtual controllers (and which NixOS's
+  # hardware.steam-hardware, these rules' module, would bring). A device
+  # made there is input like any other to din-shell, so whatever had it
+  # could type and click as the user: answer Din's prompts, or open
+  # Passwords and copy what's in it. Every program of the user's would have
+  # it, not Steam alone, so nothing does (withoutUinput) until Steam runs
+  # as a user of its own; Steam Input's virtual controllers and
+  # controller-to-keyboard mappings don't work meanwhile.
+  #
+  # The rules only keep the ACL from being made at boot. A system switched
+  # to without a reboot has it already, and udev's record of the static
+  # node's tag, from which logind would make it again: this takes both away
+  # once the new rules are read.
+  systemd.services.din-no-uinput = {
+    description = "Take /dev/uinput from the logged-in user";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-udevd.service" "systemd-udev-trigger.service" ];
+    restartTriggers = [ steamDeviceRules gameDeviceRules ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      ${pkgs.systemd}/bin/udevadm control --reload
+      rm -f /run/udev/static_node-tags/uaccess/uinput
+      if [ -e /sys/devices/virtual/misc/uinput ]; then
+        ${pkgs.systemd}/bin/udevadm trigger --action=change --settle /sys/devices/virtual/misc/uinput
+      fi
+      if [ -e /dev/uinput ]; then
+        ${pkgs.acl}/bin/setfacl -b /dev/uinput
+      fi
+    '';
+  };
 
   # Power profiles for Settings → Power (net.hadess.PowerProfiles over D-Bus,
   # electron/main.mts): power-saver / balanced / performance set the CPU's
@@ -1968,7 +2136,44 @@ in
     config.common = {
       default = "gtk";
       "org.freedesktop.impl.portal.FileChooser" = "din";
+      "org.freedesktop.impl.portal.ScreenCast" = "wlr";
     };
+    # Sharing the screen: what a display shows, from din-shell's screencopy,
+    # for a page in Din sharing its entire screen (electron/screen-source.mts),
+    # never Din's own window, which runs on past the displays for the
+    # Assistant's windows. Its chooser shares a display only when Din has
+    # just asked for that one, by a note Din leaves in the runtime directory
+    # for a few seconds; anything else asking (a Flatpak) finds no note and
+    # is refused, as it was with no ScreenCast portal at all.
+    wlr = {
+      enable = true;
+      settings.screencast = {
+        chooser_type = "simple";
+        chooser_cmd = "${pkgs.writeShellScript "din-screencast-choice" ''
+          note="''${XDG_RUNTIME_DIR:-/run/user/$(${pkgs.coreutils}/bin/id -u)}/din/screencast-choice"
+          [ -f "$note" ] || exit 0
+          read -r until output < "$note" || exit 0
+          case "$until" in ""|*[!0-9]*) exit 0 ;; esac
+          [ "$(${pkgs.coreutils}/bin/date +%s)" -le "$until" ] || exit 0
+          case "$output" in ""|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+          printf 'Monitor: %s\n' "$output"
+        ''}";
+      };
+    };
+  };
+  # The portal copies the screen from din-shell, not from the nested
+  # compositor native apps run on (the session's WAYLAND_DISPLAY).
+  systemd.user.services.xdg-desktop-portal-wlr.environment.WAYLAND_DISPLAY = "din-shell";
+  # xdg-desktop-portal 1.20 can run away: one here grew to 423 MB over a day,
+  # taking a fifth of a second of its own CPU for each new client (and every
+  # PipeWire client asks its Realtime interface as it starts), then to 14 GB
+  # in minutes, answering nothing. It needs about 20 MB, so past 256 MB it's
+  # killed and comes straight back, as it does on demand anyway: a client
+  # that asks while it's down starts it over D-Bus.
+  systemd.user.services.xdg-desktop-portal.serviceConfig = {
+    MemoryMax = "256M";
+    Restart = "on-failure";
+    RestartSec = "1s";
   };
 
   # Links native apps open go to Din's Web Browser (electron/open-uri.mts),

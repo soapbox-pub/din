@@ -24,6 +24,7 @@ import { keepAccelerated } from '@/lib/cpuCanvas';
 import { getFileClipboard, setFileClipboard } from '@/lib/fileClipboard';
 import { getMonitorsBridge, type Monitor, type Rect } from '@/lib/monitors';
 import { noteNativeFrame, noteNativeInput } from '@/lib/nativeLatency';
+import { setDropAnswer, type DropAnswer } from '@/lib/dinDrag';
 
 /** One X window as the shell knows it. */
 export interface NativeSurface {
@@ -141,7 +142,9 @@ type WorkerMessage =
   /** An app copied (files as paths, images as PNG). */
   | { type: 'clipboard'; text?: string; files?: string[]; cut?: boolean; image?: Uint8Array<ArrayBuffer> }
   /** Where the Wayland compositor streams its pixels (see connectFrameStream). */
-  | { type: 'frame-stream'; url: string };
+  | { type: 'frame-stream'; url: string }
+  /** What the app a drag was dropped on did with it. */
+  | { type: 'drag-result'; action?: string };
 
 interface NativeDisplayBridge {
   connect(): void;
@@ -163,12 +166,15 @@ declare global {
 
 /**
  * What a Din window adds around its content: the 1px border on each side,
- * and the 36px title bar (src/components/desktop/Window.tsx) - nothing, if
- * the app draws its own. A native window of W x H content needs a Din
- * window this much larger.
+ * and the 48px title bar (src/components/desktop/Window.tsx, min-h-12) -
+ * nothing, if the app draws its own. A native window of W x H content needs
+ * a Din window this much larger. It must match the frame exactly: an app
+ * that sizes itself to what it's given (keeping its aspect ratio, as the
+ * Android emulator does) is otherwise handed a smaller box each time its
+ * window follows it, and shrinks until it hits the minimum size.
  */
 export function windowChrome(surface: { csd: boolean }): { width: number; height: number } {
-  return surface.csd ? { width: 0, height: 0 } : { width: 2, height: 38 };
+  return surface.csd ? { width: 0, height: 0 } : { width: 2, height: 50 };
 }
 
 const RESIZE_EDGES = new Set<string>(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
@@ -433,6 +439,9 @@ function onMessage(message: WorkerMessage): void {
       return setCursor(message);
     case 'clipboard':
       void receiveClipboard(message);
+      return;
+    case 'drag-result':
+      dropAnswered?.(message.action === 'none' ? 'none' : 'copy');
       return;
   }
 }
@@ -1016,17 +1025,45 @@ async function receiveClipboard(message: Extract<WorkerMessage, { type: 'clipboa
 }
 
 // ---------------------------------------------------------------------------
-// Drag and drop (Files into apps)
+// Drag and drop (Files, and web pages' text and links, into apps)
 // ---------------------------------------------------------------------------
 
-/** Whether files dragged from the shell are in the compositor's hands. */
+/** Whether a drag from the shell is in the compositor's hands. */
 let dragging = false;
 
+/** What a drag into an app carries: files (from Files), or a web page's text, links and HTML. */
+export interface NativeDrag {
+  files?: string[];
+  text?: string;
+  links?: string[];
+  html?: string;
+}
+
 /**
- * Files dragged from Files are over window `id` at (x, y): the drag goes
- * on into the app (starting there, the first time).
+ * What a drag carries that an app can take, from its DataTransfer, if it
+ * can be read while it's dragged: a web page's drag, which Din carries
+ * itself (a <din-page>'s: src/platform/offscreenPage.ts). A drag the
+ * system carries can't be read till it's dropped.
  */
-export function sendNativeDragOver(id: number, x: number, y: number, files: string[]): void {
+export function nativeDragOf(data: DataTransfer | null): NativeDrag | null {
+  if (!data) return null;
+  const links = data
+    .getData('text/uri-list')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+  const text = data.getData('text/plain');
+  const html = data.getData('text/html');
+  if (links.length === 0 && !text && !html) return null;
+  return { ...(links.length > 0 ? { links } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}) };
+}
+
+/**
+ * Something dragged in Din (files from Files, a web page's text or link)
+ * is over window `id` at (x, y): the drag goes on into the app (starting
+ * there, the first time).
+ */
+export function sendNativeDragOver(id: number, x: number, y: number, drag: NativeDrag): void {
   if (!dragging) {
     dragging = true;
     // However the drag ends - dropped on a Din window, or let go nowhere -
@@ -1044,7 +1081,7 @@ export function sendNativeDragOver(id: number, x: number, y: number, files: stri
     window.addEventListener('drop', end, true);
     document.addEventListener('dragend', end, true);
   }
-  send({ type: 'drag-enter', id, x, y, files });
+  send({ type: 'drag-enter', id, x, y, ...drag });
 }
 
 /** The drag left the app's window (for another, or for Din). */
@@ -1052,11 +1089,32 @@ export function sendNativeDragLeave(): void {
   if (dragging) send({ type: 'leave' });
 }
 
-/** The files were dropped on window `id`, at (x, y). */
-export function sendNativeDrop(id: number, x: number, y: number): void {
+/** How long a drop waits for its app to say what it did with it, before it's taken as copied. */
+const DROP_ANSWER_MS = 1500;
+
+/** Settles the drop waiting on its app's answer, if one is. */
+let dropAnswered: ((answer: DropAnswer) => void) | null = null;
+
+/**
+ * It was dropped on window `id`, at (x, y). With the drag's data, what the
+ * app does with it is kept for the page it came from (setDropAnswer): the
+ * app's own answer, or a copy if none comes.
+ */
+export function sendNativeDrop(id: number, x: number, y: number, data?: DataTransfer | null): void {
   if (!dragging) return;
   dragging = false;
   send({ type: 'drag-drop', id, x, y });
+  if (!data) return;
+  dropAnswered?.('copy');
+  setDropAnswer(data, new Promise<DropAnswer>((resolve) => {
+    const settle = (answer: DropAnswer) => {
+      clearTimeout(timer);
+      if (dropAnswered === settle) dropAnswered = null;
+      resolve(answer);
+    };
+    const timer = setTimeout(() => settle('copy'), DROP_ANSWER_MS);
+    dropAnswered = settle;
+  }));
 }
 
 /**

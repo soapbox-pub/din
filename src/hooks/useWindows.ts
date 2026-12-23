@@ -185,6 +185,15 @@ export interface WindowState {
    */
   workspace: number;
   /**
+   * The Assistant's, out of the user's sight: a window it opened to work in
+   * (a Web Browser window for `din browser open`). It's drawn transparent
+   * and let through by the pointer, so its pages run and paint as on
+   * screen, and it's `away`: out of focus, the Dock, the window switcher
+   * and the saved session, until it's handed to the user (handToUser).
+   * Absent for every other window.
+   */
+  assistant?: boolean;
+  /**
    * Whether the window stays out of the tiling layout while tiling is on
    * (Super+T, or an app that asks to float, like Calculator). Meaningless
    * while tiling is off, when every window floats.
@@ -373,7 +382,7 @@ export function focusedWindow(windows: WindowState[]): WindowState | null {
  * dockAllWorkspaces).
  */
 export function dockWindows(windows: WindowState[], allWorkspaces: boolean): WindowState[] {
-  return allWorkspaces ? windows : windows.filter((w) => !w.away);
+  return windows.filter((w) => !w.assistant && (allWorkspaces || !w.away));
 }
 
 /** How the tiling layout is set up (AppConfig's tiling settings). */
@@ -645,7 +654,9 @@ function settle(prev: WmState, next: WmState, areas: WorkArea[], tiling: TilingS
   let windowsChanged = windows.length !== next.windows.length || windows.some((w, i) => w !== next.windows[i]);
   windows = windows.map((w) => {
     const areaId = homes.get(w.id)!.id;
-    const away = w.pinned
+    const away = w.assistant
+      ? true
+      : w.pinned
       ? false
       : w.workspace === SCRATCHPAD
         ? next.scratchpad !== areaId
@@ -959,7 +970,8 @@ export function useWindows(
     if (knownArea) currentMonitor.current = knownArea.id;
     update((s) => {
       const target = s.windows.find((w) => w.id === id);
-      if (!target || target.closing) return s;
+      // The Assistant's windows are never in front: handToUser brings one.
+      if (!target || target.closing || target.assistant) return s;
       const areas = getAreas();
       const area = homeArea(areas, target);
       const shown = !area || target.pinned
@@ -1016,8 +1028,11 @@ export function useWindows(
    * `parent`: the window opening this one as a child window of its own
    * (WindowState's `parent`): it opens centered over it, on its workspace,
    * floating, and stays with it.
+   *
+   * `assistant`: a window of the Assistant's, out of sight (WindowState's
+   * `assistant`), floating; always a new one.
    */
-  const open = useCallback((requestedId: string, requestedParams?: WindowParams, options?: { newWindow?: boolean; replaceParams?: boolean; parent?: string }) => {
+  const open = useCallback((requestedId: string, requestedParams?: WindowParams, options?: { newWindow?: boolean; replaceParams?: boolean; parent?: string; assistant?: boolean }) => {
     let appId = requestedId;
     let params = requestedParams;
     let app = getApp(appId);
@@ -1045,7 +1060,7 @@ export function useWindows(
     // and un-minimize it, merging in any new launch params, rather than
     // spawning a duplicate. `newWindow` is the app opening another window of
     // its own (a form, its settings), which always opens.
-    if (app.singleInstance && !options?.newWindow) {
+    if (app.singleInstance && !options?.newWindow && !options?.assistant) {
       // Read from the store as it is now, so open() depends on no window
       // list, which would re-create it (and every action consumers hold)
       // on each focus, move and resize.
@@ -1061,7 +1076,7 @@ export function useWindows(
     // An app with a window per something (App Info, a window per app)
     // brings back the one already showing it.
     const key = app.instanceParam;
-    if (key && params?.[key] !== undefined && !options?.newWindow) {
+    if (key && params?.[key] !== undefined && !options?.newWindow && !options?.assistant) {
       const existing = store.get().windows.find((w) => w.appId === appId && !w.closing && w.params?.[key] === params[key]);
       if (existing) {
         launchIn(existing.id, params, options?.replaceParams === true);
@@ -1094,7 +1109,7 @@ export function useWindows(
     // Dialogs and small tools float in the tiling layout, as Hyprland's
     // window rules have them.
     const parentId = options?.parent;
-    const floating = params?.floating === true || app.floating === true || parentId !== undefined;
+    const floating = params?.floating === true || app.floating === true || parentId !== undefined || options?.assistant === true;
     // A native app started again by the saved session maps its windows
     // where they were.
     const placed = typeof params?.xid === 'number' ? takeNativePlacement(appId) : null;
@@ -1173,6 +1188,7 @@ export function useWindows(
           tiled: null,
           slot: null,
           away: false,
+          ...(options?.assistant ? { assistant: true } : {}),
           ...child,
           ...(placed && {
             x: placed.x,
@@ -1227,7 +1243,7 @@ export function useWindows(
 
   const closeApp = useCallback((appId: string) => {
     // Its windows, and those that belong to it (its file pickers).
-    const ofApp = (w: WindowState) => w.appId === appId || w.params?.dockAs === appId;
+    const ofApp = (w: WindowState) => !w.assistant && (w.appId === appId || w.params?.dockAs === appId);
     const kept = new Set<string>();
     for (const w of store.get().windows) {
       if (!ofApp(w)) continue;
@@ -1625,7 +1641,7 @@ export function useWindows(
     const current = shownWorkspace(area.id);
     const used = new Set([current]);
     for (const w of store.get().windows) {
-      if (!w.closing && w.workspace !== SCRATCHPAD && homeArea(areas, w)?.id === area.id) used.add(w.workspace);
+      if (!w.closing && !w.assistant && w.workspace !== SCRATCHPAD && homeArea(areas, w)?.id === area.id) used.add(w.workspace);
     }
     return { areaId: area.id, current, list: [...used].sort((a, b) => a - b) };
   }, [store, commandArea, getAreas, shownWorkspace]);
@@ -1707,6 +1723,46 @@ export function useWindows(
       return { ...shown, windows: raise(shown.windows, id) };
     });
   }, [getAreas, update]);
+
+  /**
+   * Give one of the Assistant's windows to the user: it comes onto the
+   * workspace they're looking at, in front, as a window of theirs.
+   */
+  const handToUser = useCallback((id: string) => {
+    const target = store.get().windows.find((w) => w.id === id);
+    if (!target?.assistant) return;
+    const areas = getAreas();
+    const area = (currentMonitor.current ? areas.find((a) => a.id === currentMonitor.current) : undefined) ?? homeArea(areas, target) ?? primaryArea(areas);
+    // Inside the monitor's work area it comes onto, whatever size the
+    // Assistant had it.
+    const bounds = area ?? null;
+    const width = bounds ? Math.min(target.width, bounds.width) : target.width;
+    const height = bounds ? Math.min(target.height, bounds.height) : target.height;
+    const x = bounds ? Math.max(bounds.x, Math.min(target.x, bounds.x + bounds.width - width)) : target.x;
+    const y = bounds ? Math.max(bounds.y, Math.min(target.y, bounds.y + bounds.height - height)) : target.y;
+    update((s) => ({
+      ...s,
+      windows: s.windows.map((w) =>
+        w.id === id
+          ? {
+              ...w,
+              assistant: undefined,
+              x,
+              y,
+              width,
+              height,
+              workspace: !area ? 1 : s.scratchpad === area.id ? SCRATCHPAD : activeWorkspace(s.active, area.id),
+            }
+          : w,
+      ),
+    }));
+    focus(id);
+  }, [store, getAreas, update, focus]);
+
+  /** Put a window the Assistant opened back out of the user's sight. */
+  const takeFromUser = useCallback((id: string) => {
+    setWindows((ws) => ws.map((w) => (w.id === id && !w.assistant ? { ...w, assistant: true, minimized: false, maximized: false, snapped: null, floating: true } : w)));
+  }, [setWindows]);
 
   /** The work area beside `from` in direction `dir`, if there is one. */
   const neighborArea = useCallback((from: WorkArea, dir: Direction): WorkArea | null => {
@@ -2267,6 +2323,8 @@ export function useWindows(
       beginWorkspaceSwipe,
       previousWorkspace,
       moveToWorkspace,
+      handToUser,
+      takeFromUser,
       toggleScratchpad,
       moveToScratchpad,
       focusDirection,
@@ -2291,7 +2349,7 @@ export function useWindows(
       adoptSession,
       getSession,
     }),
-    [open, launchIn, close, closeApp, destroy, minimize, focus, move, resize, maximize, unmaximize, tile, setSnapSplit, toggleMaximize, cycleFocus, setFrameless, setTitle, setIcon, setAccent, fitToAreas, setCurrentMonitor, showWorkspaceOn, stepWorkspace, workspaceSteps, beginWorkspaceSwipe, previousWorkspace, moveToWorkspace, toggleScratchpad, moveToScratchpad, focusDirection, swapDirection, moveToMonitor, focusMonitor, moveWorkspaceToMonitor, liftTile, dropTile, tileDropRect, toggleFloating, toggleSplit, togglePseudo, toggleZoom, togglePop, togglePin, resizeBy, tileResizeRects, resizeTile, relayout, present, adoptSession, getSession],
+    [open, launchIn, close, closeApp, destroy, minimize, focus, move, resize, maximize, unmaximize, tile, setSnapSplit, toggleMaximize, cycleFocus, setFrameless, setTitle, setIcon, setAccent, fitToAreas, setCurrentMonitor, showWorkspaceOn, stepWorkspace, workspaceSteps, beginWorkspaceSwipe, previousWorkspace, moveToWorkspace, handToUser, takeFromUser, toggleScratchpad, moveToScratchpad, focusDirection, swapDirection, moveToMonitor, focusMonitor, moveWorkspaceToMonitor, liftTile, dropTile, tileDropRect, toggleFloating, toggleSplit, togglePseudo, toggleZoom, togglePop, togglePin, resizeBy, tileResizeRects, resizeTile, relayout, present, adoptSession, getSession],
   );
 
   return { store: store as WindowStore, actions };

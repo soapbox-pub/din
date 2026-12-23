@@ -14,9 +14,10 @@ import { useNostrLinks } from '@/hooks/useNostrLinks';
 import { useSchemeLinks } from '@/hooks/useSchemeLinks';
 import { useUploadFile } from '@/hooks/useUploadFile';
 import { useOpenUrl } from '@/hooks/useOpenUrl';
+import { usePinnedApps, withAppPinned } from '@/hooks/usePinnedApps';
 import { runCommandLine, runStructured, type CommandContext } from '@/lib/commands';
 import { getCommandBridge, parseCommandRequest, type CommandRequest } from '@/lib/commands/bridge';
-import { addCommandQuestion, answerCommandQuestion, COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
+import { addCommandQuestion, answerCommandQuestion, COMMAND_CONFIRM_APP_ID, type CommandAnswer, type CommandQuestion } from '@/lib/commandConfirmWindows';
 
 /** What asked, as the user would have typed it: `din mail unsubscribe`. */
 function commandName(request: CommandRequest): string {
@@ -39,7 +40,7 @@ export function CommandHost() {
   const desktopIcons = useDesktopIcons();
   const areas = useWorkAreas();
   const openUrl = useOpenUrl();
-  const { user } = useCurrentUser();
+  const { user, users } = useCurrentUser();
   const { mutateAsync: publish } = useNostrPublish();
   const { mutateAsync: upload } = useUploadFile();
   const relays = useManifestRelays();
@@ -47,10 +48,11 @@ export function CommandHost() {
   const nostrLinks = useNostrLinks();
   const schemeLinks = useSchemeLinks();
   const { nostr } = useNostr();
+  const [, setPinned] = usePinnedApps();
 
-  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr });
+  const live = useRef({ config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, users, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned });
   useLayoutEffect(() => {
-    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr };
+    live.current = { config, updateConfig, actions, apps, widgets, desktopIcons, areas, openUrl, user, users, publish, upload, relays, extensionKeys, nostrLinks, schemeLinks, nostr, setPinned };
   });
 
   useEffect(() => {
@@ -64,18 +66,24 @@ export function CommandHost() {
       if (!listening || !request || ran.has(request.id)) return;
       ran.add(request.id);
       void bridge.taken(request.id);
+      const ask = (question: Omit<CommandQuestion, 'command' | 'caller'>) => new Promise<CommandAnswer>((resolve) => {
+        const id = addCommandQuestion({ ...question, command: commandName(request), caller: request.caller }, resolve);
+        if (!live.current.actions.open(COMMAND_CONFIRM_APP_ID, { request: id })) answerCommandQuestion(id, null);
+      });
       const ctx: CommandContext = {
         get config() { return live.current.config; },
         updateConfig: (updater) => live.current.updateConfig(updater),
         get windows() { return store.get().windows; },
         get actions() { return live.current.actions; },
         get apps() { return live.current.apps; },
+        setAppPinned: (id, keep) => live.current.setPinned((current) => withAppPinned(current, id, keep)),
         get widgets() { return live.current.widgets; },
         get desktopIcons() { return live.current.desktopIcons; },
         get workspaces() { return store.get().active; },
         get monitors() { return live.current.areas.map((area) => area.id); },
         get pubkey() { return live.current.user?.pubkey; },
         get signer() { return live.current.user?.signer; },
+        get accounts() { return live.current.users.map((u) => ({ pubkey: u.pubkey, signer: u.signer })); },
         get extensionKeys() { return live.current.extensionKeys; },
         get nostrLinks() { return live.current.nostrLinks; },
         get schemeLinks() { return live.current.schemeLinks; },
@@ -92,10 +100,8 @@ export function CommandHost() {
           }
         })),
         openUrl: (url) => live.current.openUrl(url),
-        confirm: (question) => new Promise<boolean>((resolve) => {
-          const id = addCommandQuestion({ ...question, command: commandName(request), fromAssistant: 'session' in request && !!request.session }, resolve);
-          if (!live.current.actions.open(COMMAND_CONFIRM_APP_ID, { request: id })) answerCommandQuestion(id, false);
-        }),
+        confirm: (question) => ask({ ...question, alternative: undefined }).then((answer) => answer === 'action'),
+        choose: (question) => ask(question),
         progress: (update) => void bridge.progress(request.id, update),
         cwd: request.cwd,
         session: 'session' in request ? request.session : undefined,

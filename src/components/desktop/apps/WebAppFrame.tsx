@@ -13,6 +13,7 @@ import { useSlowLaunch } from '@/hooks/useSlowLaunch';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { SiteLimitPage } from '@/components/desktop/apps/SiteLimitPage';
 import { SignInPage } from '@/components/desktop/apps/SignInPage';
+import { PageDialog } from '@/components/desktop/apps/PageDialog';
 import { useToast } from '@/hooks/useToast';
 import { sharePageUrl, shareRequestBody, takePostShare } from '@/lib/share';
 import { guestsAvailable } from '@/platform/guest';
@@ -305,6 +306,8 @@ export function WebAppFrame({
       )}
       {/* The app's site asking for a username and password. */}
       <SignInPage wcId={wcId} />
+      {/* The app's alert(), confirm() or prompt(). */}
+      <PageDialog wcId={wcId} onDone={() => viewRef.current?.focus()} />
     </div>
   );
 }

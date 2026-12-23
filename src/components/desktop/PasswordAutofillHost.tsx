@@ -11,6 +11,7 @@ import { findGuest } from '@/platform/guest';
 import { formatAddress } from '@/shared/phone';
 import { useGuestBox, type Box } from './guestBox';
 import { bundledIconProps } from '@/shared/iconSizes';
+import { screenRect } from '@/lib/monitors';
 
 const LIST_WIDTH = 320;
 const OFFER_WIDTH = 340;
@@ -226,6 +227,8 @@ function SuggestionList({
   useLayoutEffect(() => setHeight(listRef.current?.offsetHeight ?? 0), [rows.length]);
 
   const { rect } = suggestion;
+  // Kept on the screen, never in the Assistant's area beyond it.
+  const screen = screenRect();
   let left: number;
   let top: number;
   let width = LIST_WIDTH;
@@ -240,13 +243,13 @@ function SuggestionList({
     left = field.left;
     // Below the field, or above it if there's no room below.
     top = field.bottom + 4;
-    if (top + height > window.innerHeight - MARGIN && field.top - height - 4 > MARGIN) top = field.top - height - 4;
+    if (top + height > screen.y + screen.height - MARGIN && field.top - height - 4 > screen.y + MARGIN) top = field.top - height - 4;
   } else {
     // A field inside a frame of its own: where in the page isn't known, so at its top.
     left = box.left + (box.width - width) / 2;
     top = box.top + MARGIN;
   }
-  left = Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
+  left = Math.max(screen.x + MARGIN, Math.min(left, screen.x + screen.width - width - MARGIN));
   const codes = suggestion.kind === 'one-time-code';
   const cards = suggestion.kind === 'card';
 
@@ -409,10 +412,15 @@ function OfferBubble({
     e.preventDefault();
     onAnswer('save', username);
   };
+  const card = offer.card;
+  const login = !offer.update && !card;
+  const label = card
+    ? `Save your card for ${offer.site}`
+    : offer.update ? `Update your password for ${offer.site}` : `Save your password for ${offer.site}`;
   return (
     <form
       role="dialog"
-      aria-label={offer.update ? `Update your password for ${offer.site}` : `Save your password for ${offer.site}`}
+      aria-label={label}
       onSubmit={submit}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
@@ -426,16 +434,18 @@ function OfferBubble({
       <div className="flex items-start gap-3">
         <img {...bundledIconProps('/icons/apps/passwords.png')} alt="" className="size-9 shrink-0" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold">{offer.update ? 'Update your password?' : 'Save this password?'}</p>
+          <p className="text-sm font-semibold">{card ? 'Save this card?' : offer.update ? 'Update your password?' : 'Save this password?'}</p>
           <p className="truncate text-xs text-muted-foreground">
-            {offer.update ? `For ${offer.username || 'your account'} on ${offer.site}` : `For ${offer.site}, in Passwords`}
+            {card
+              ? `${card.brand} •••• ${card.last4}${card.expiry ? `, expires ${card.expiry}` : ''}, in Passwords`
+              : offer.update ? `For ${offer.username || 'your account'} on ${offer.site}` : `For ${offer.site}, in Passwords`}
           </p>
         </div>
         <Button type="button" variant="ghost" size="icon" className="-mt-1 -mr-1 size-7" aria-label="Not now" onClick={() => onAnswer('dismiss')}>
           <X className="size-4" />
         </Button>
       </div>
-      {!offer.update && (
+      {login && (
         <Input
           aria-label="Username"
           placeholder="Username"
@@ -445,7 +455,7 @@ function OfferBubble({
         />
       )}
       <div className="flex items-center justify-end gap-2">
-        {!offer.update && (
+        {login && (
           <Button type="button" variant="ghost" size="sm" className="mr-auto px-2 text-muted-foreground" onClick={() => onAnswer('never')}>
             Never for This Site
           </Button>

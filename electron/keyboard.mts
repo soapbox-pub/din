@@ -28,7 +28,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
-import { runCommand, watchCommand } from './system.mts';
+import { runCommand } from './system.mts';
+import { watchSettings } from './settings-watch.mts';
 
 /** XKB rules/model/layout/variant/options; empty fields take XKB's defaults. */
 export interface Keymap {
@@ -446,6 +447,7 @@ function canSwitch(groups: LayoutChoice[]): boolean {
 }
 
 const recentFile = () => path.join(app.getPath('userData'), 'keyboard-recent.json');
+let recentWrite = Promise.resolve();
 
 async function loadRecent(): Promise<void> {
   try {
@@ -459,7 +461,9 @@ async function loadRecent(): Promise<void> {
 function saveRecent(): void {
   const file = recentFile();
   const temp = `${file}.${process.pid}`;
-  void fs.writeFile(temp, JSON.stringify(recent))
+  const text = JSON.stringify(recent);
+  recentWrite = recentWrite
+    .then(() => fs.writeFile(temp, text))
     .then(() => fs.rename(temp, file))
     .catch((error) => console.error('keyboard: saving the layout in use failed:', error));
 }
@@ -486,6 +490,7 @@ async function tellShell(keymap: Keymap, group: number): Promise<void> {
 }
 
 let told = '';
+let shellWrite = Promise.resolve();
 
 /**
  * Recompute the keymap in effect and tell everyone who needs it: din-shell
@@ -500,7 +505,7 @@ function update(): void {
   const shell = JSON.stringify([current, active]);
   if (shell !== told) {
     told = shell;
-    void tellShell(current, active);
+    shellWrite = shellWrite.then(() => tellShell(current, active));
     for (const listener of statusListeners) listener();
   }
   const next = withGroups(current, [groups[active], ...groups.filter((_, i) => i !== active)].filter(Boolean));
@@ -685,6 +690,13 @@ function switchFromKeyboard(direction: 'previous' | 'next'): void {
   select(chain.order[chain.at]);
 }
 
+/** din-shell handles these before the IME has a chance to consume them. */
+export function handleLayoutHotkey(line: string): void {
+  if (line === 'layout-previous') switchFromKeyboard('previous');
+  else if (line === 'layout-next') switchFromKeyboard('next');
+  else if (line === 'layout-end') chain = null;
+}
+
 /** Take the switching keys in CONTENTS: the shell's, or any guest's that has focus. */
 export function attachLayoutKeys(contents: Electron.WebContents): void {
   contents.on('before-input-event', (event, input) => {
@@ -756,7 +768,7 @@ export function registerKeyboardHandlers(options: {
   // Follow GNOME's layout switches while Din runs.
   if (isGnome()) {
     let timer: NodeJS.Timeout | null = null;
-    watchCommand('keyboard-layout', 'gsettings', ['monitor', GNOME_SCHEMA], () => {
+    watchSettings(GNOME_SCHEMA, () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;

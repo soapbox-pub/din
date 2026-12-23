@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type MouseEvent } from 'react';
 import { useTaskbarEdge } from '@/contexts/BarSideContext';
+import { screenRect } from '@/lib/monitors';
 
 /** Space between the menu and what it opens above, in px. */
 const GAP = 4;
@@ -35,10 +36,13 @@ export function useMenuAbove(anchor?: () => Element | null) {
           setPadding({});
           setNudge(Math.max(0, rect.right + GAP - e.clientX - RADIX_SIDE_OFFSET));
         } else if (edge === 'right') {
-          setPadding({ right: window.innerWidth - rect.left + GAP });
+          // From the edge of what the menu keeps within: the screen (src/lib/screenBoundary.ts).
+          const screen = screenRect();
+          setPadding({ right: screen.x + screen.width - rect.left + GAP });
           setNudge(Math.min(0, rect.left - GAP - (e.clientX - RADIX_SIDE_OFFSET)));
         } else {
-          setPadding(edge === 'top' ? { top: rect.bottom + GAP } : { bottom: window.innerHeight - rect.top + GAP });
+          const screen = screenRect();
+          setPadding(edge === 'top' ? { top: rect.bottom - screen.y + GAP } : { bottom: screen.y + screen.height - rect.top + GAP });
           setNudge(0);
         }
       },

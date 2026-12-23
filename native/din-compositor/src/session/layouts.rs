@@ -60,7 +60,8 @@ impl State {
             return;
         }
         let Some(keyboard) = self.seat.get_keyboard() else { return };
-        if keymap != self.keymap {
+        let keymap_changed = keymap != self.keymap;
+        if keymap_changed {
             let config = XkbConfig {
                 rules: &keymap[0],
                 model: &keymap[1],
@@ -75,14 +76,17 @@ impl State {
             info!("keyboard layout: {keymap:?}");
             self.keymap = keymap;
         }
-        keyboard.with_xkb_state(self, |mut context| {
+        let group_changed = keyboard.with_xkb_state(self, |mut context| {
             let count = context.xkb().lock().unwrap().layouts().count() as u32;
             let layout = Layout(if group < count { group } else { 0 });
-            if context.xkb().lock().unwrap().active_layout() != layout {
+            let changed = context.xkb().lock().unwrap().active_layout() != layout;
+            if changed {
                 info!("keyboard layout: group {}", layout.0);
                 context.set_layout(layout);
             }
+            changed
         });
+        self.sync_input_method(keymap_changed || group_changed);
     }
 }
 

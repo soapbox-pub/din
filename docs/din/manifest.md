@@ -178,6 +178,7 @@ Nostr & Storage, or with `din apps links` and `din apps open-links`.
 | `dockAs` | `dockAs` | Windows go under another app's Dock tile |
 | `folders` | | Fixed folders `din.system.fs` reaches by path, without `fs` ([files.md](files.md#some-folders-by-path)) |
 | `fetch` | | Hosts `din.fetch` reaches without CORS ([permissions.md](permissions.md#dinfetch)). Built-in apps only |
+| `ownsZoomKeys` | | Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 reach the app instead of zooming its windows (Superscript, a terminal's font size). It still zooms from its title bar's right-click menu, Settings > Display and `din apps zoom` |
 
 ## Where manifests live and how Din finds them
 

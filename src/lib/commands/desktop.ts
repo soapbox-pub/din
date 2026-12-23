@@ -5,6 +5,9 @@ import {
 import { SITE_CAPABILITIES } from '@/lib/siteCapabilities';
 import { listTabAudio, setTabMuted } from '@/lib/tabAudio';
 import { DAILY_MINUTES, describeLimit, formatSpent, getSiteLimitsBridge, type SiteLimitMode } from '@/lib/siteLimits';
+import { getSearchEngine, SEARCH_ENGINES, setSearchEngine, type SearchEngineId } from '@/lib/searchEngine';
+import { getDrawPages, setDrawPages } from '@/lib/browserPages';
+import { getAskWhereToSave, setAskWhereToSave } from '@/lib/downloadSettings';
 import { SNAP_ZONES, type SnapZone } from '@/lib/monitors';
 import type { Direction } from '@/lib/wmBindings';
 import { getFsBridge } from '@/lib/fs';
@@ -30,9 +33,11 @@ import { windowTile } from '@/lib/apps';
 import { APP_INFO_APP_ID, appInfoParams } from '@/lib/settingsWindows';
 import { getPeriodicSyncBridge, tagSummary } from '@/lib/periodicSync';
 import { resolvePath } from './parse';
+import { appZoom, isZoomableApp, MAX_ZOOM, MIN_ZOOM, setAppZoom, stepAppZoom } from '@/lib/appZoom';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { bare, call, command, need, pick } from './util';
 import { bookmarkCommands } from './bookmarks';
+import { browserTabCommands } from './browserTabs';
 import { pageCommentCommands } from './pageComments';
 import { flatpakCommands } from './flatpaks';
 
@@ -61,7 +66,8 @@ function windowRow(ctx: CommandContext, w: WindowState) {
 }
 
 function live(ctx: CommandContext): WindowState[] {
-  return ctx.windows.filter((w) => !w.closing);
+  // Not the Assistant's, out of sight: din browser has those.
+  return ctx.windows.filter((w) => !w.closing && !w.assistant);
 }
 
 /** A window by its id, or by its app's id or name or its title when only one matches. */
@@ -105,6 +111,38 @@ export const appsArea: Area = {
       const apps = await call(native.fileHandlers(args.string('file')));
       return { data: apps.map((app) => ({ id: app.id, name: app.name })), text: apps.map((app) => `${app.id}\t${app.name}`).join('\n') || 'No installed app opens it' };
     }),
+    command('apps', 'zoom', 'An app’s zoom, or zoom its windows in, out or back to 100% as Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 do (not the Web Browser’s, whose tabs zoom, or Linux apps’)', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+      { name: 'level', type: 'string', positional: true, optional: true, help: `in, out, reset, or a percent (${MIN_ZOOM * 100}–${MAX_ZOOM * 100})` },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps, args.string('app'), (entry) => [entry.id, entry.name], 'app');
+      if (!isZoomableApp(app)) {
+        throw new CommandError(
+          app.native
+            ? `${app.name} is a Linux app, which draws itself: zoom it in its own settings`
+            : `${app.name}’s tabs each have their own zoom, which Ctrl+= and Ctrl+- (with Shift too) change in the tab`,
+        );
+      }
+      const level = args.optString('level')?.trim().toLowerCase().replace(/%$/, '');
+      let zoom = appZoom(app.id);
+      if (level === 'in' || level === 'out') zoom = stepAppZoom(app.id, level === 'in' ? 1 : -1);
+      else if (level === 'reset') zoom = setAppZoom(app.id, 1);
+      else if (level !== undefined) {
+        const percent = Number(level);
+        if (!level || !Number.isFinite(percent)) throw new CommandError('The level is in, out, reset, or a percent', 'usage');
+        zoom = setAppZoom(app.id, percent / 100);
+      }
+      const percent = Math.round(zoom * 100);
+      return { data: { app: app.id, zoom: percent }, text: `${app.name} is at ${percent}%` };
+    }),
+    ...(['pin', 'unpin'] as const).map((verb) => command('apps', verb, verb === 'pin'
+      ? 'Keep an app in the Dock or taskbar'
+      : 'Remove an app from the Dock or taskbar pins', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps.filter((entry) => !entry.hidden), args.string('app'), (entry) => [entry.id, entry.name], 'app');
+      ctx.setAppPinned(app.dockAs ?? app.id, verb === 'pin');
+    })),
     command('apps', 'install', 'Install a website as an app', [
       { name: 'url', type: 'string', positional: true, help: 'Its https URL' },
       { name: 'name', type: 'string', optional: true, help: 'What to call it (default: its host)' },
@@ -675,8 +713,10 @@ function siteOrigin(site: string): string {
 
 export const browserArea: Area = {
   name: 'browser',
-  summary: 'The Web Browser: its bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
+  summary:
+    'The Web Browser. Using its tabs, as a person would: the user’s open tabs and pages opened out of their sight in windows of the Assistant’s (tabs, open), read (snapshot, text, screenshot) and worked in (click, type, select, upload, press, scroll, wait, goto), put in front of the user (show) or left to them for what’s theirs (hand-off), as paying always is. And its settings: bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, Picture-in-Picture, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
   commands: [
+    ...browserTabCommands,
     ...bookmarkCommands,
     ...pageCommentCommands,
     command('browser', 'clear-site-data', 'Delete a site’s cookies and storage, as its site info’s Delete site data (asks on screen first)', [
@@ -731,6 +771,17 @@ export const browserArea: Area = {
         unsubscribe();
       }
     }),
+    command('browser', 'pip', 'Float a tab’s playing video above every workspace, or return it to the page', [
+      { name: 'tab', type: 'number', positional: true, help: 'The tab’s id (din browser audio lists tabs making sound)' },
+      { name: 'off', type: 'boolean', optional: true, help: 'Return the video to the page' },
+    ], async (args) => {
+      const browser = need(getBrowserBridge(), 'The Web Browser');
+      const exit = !!args.optBool('off');
+      if (!(await call(browser.setPictureInPicture(args.number('tab'), exit)))) {
+        throw new CommandError(exit ? 'That tab has no Picture-in-Picture video' : 'No playing video in that tab could enter Picture-in-Picture');
+      }
+      return { text: exit ? 'Returned the video to its tab' : 'Opened the video in Picture-in-Picture' };
+    }),
     command('browser', 'audio', 'The tabs making sound, and those muted, as the speakers on their tabs show', [], async () => {
       const states = await call(listTabAudio());
       if (states === null) throw new CommandError('Tabs’ sound needs Din’s Electron host');
@@ -755,18 +806,69 @@ export const browserArea: Area = {
       if (!(await call(setTabMuted(wcId, muted)))) throw new CommandError(`No tab ${wcId}`);
       return { text: muted ? 'Muted' : 'Unmuted' };
     }),
-    command('browser', 'site-permissions', 'What a site may do, as its site info shows: camera, microphone, location, notifications, background refresh, the clipboard', [
+    command('browser', 'search-engine', 'The search engine the address bar and a page’s right-click Search use, as Browser Settings → Search engine has it; or choose another', [
+      { name: 'engine', type: 'string', positional: true, optional: true, choices: SEARCH_ENGINES.map((e) => e.id), help: 'The engine to use; without it, the one chosen' },
+    ], async (args) => {
+      const id = args.optString('engine') as SearchEngineId | undefined;
+      if (id) setSearchEngine(id);
+      const engine = getSearchEngine();
+      return { data: { id: engine.id, name: engine.name, url: engine.url }, text: id ? `The browser searches with ${engine.name}` : engine.name };
+    }),
+    command('browser', 'draw-pages', 'Whether Din draws your own tabs’ pages itself, so nothing the Assistant does can take your keyboard, as Browser Settings → Draw pages in Din has it; or change that (for tabs opened from then on; the Assistant’s always are)', [
+      { name: 'draw', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on: Din draws them; off: they’re embedded as before. Without it, how it is' },
+    ], async (args) => {
+      const choice = args.optString('draw');
+      if (choice) setDrawPages(choice === 'on');
+      const on = getDrawPages();
+      return { data: { on }, text: on ? 'Din draws your tabs’ pages itself' : 'Your tabs’ pages are embedded' };
+    }),
+    command('browser', 'ask-where-to-save', 'Whether a download asks where to save it in Din’s picker, or goes straight to ~/Downloads, as Browser Settings → Ask where to save each download has it; or change that', [
+      { name: 'ask', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on: ask for each download; off: save to ~/Downloads. Without it, how it is' },
+    ], async (args) => {
+      const choice = args.optString('ask');
+      if (choice) await call(setAskWhereToSave(choice === 'on'));
+      const ask = await getAskWhereToSave();
+      return { data: { ask }, text: ask ? 'Each download asks where to save it' : 'Downloads go straight to ~/Downloads' };
+    }),
+    command('browser', 'site-permissions', 'What a site may do, as its site info shows: camera, microphone, location, notifications, background refresh, the clipboard, and the devices (WebHID, WebUSB, serial) chosen for it', [
       { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },
     ], async (args) => {
       const origin = siteOrigin(args.string('site'));
       const browser = need(getBrowserBridge(), 'The Web Browser');
-      const { permissions } = await call(browser.getSiteInfo(origin, false));
+      const { permissions, devices } = await call(browser.getSiteInfo(origin, false));
       const rows = SITE_CAPABILITY_NAMES.map((capability) => ({
         capability,
         name: SITE_CAPABILITIES[capability].name,
         answer: permissions[capability] === undefined ? 'ask' : permissions[capability] ? 'allow' : 'block',
       }));
-      return { data: rows, text: rows.map((r) => `${r.capability}\t${r.answer}`).join('\n') };
+      // Each device it was given is a row of its own, allowed.
+      const deviceRows = devices.map(({ type, name, detail }) => ({ capability: 'device', name, answer: 'allow', type, detail }));
+      return {
+        data: [...rows, ...deviceRows],
+        text: [
+          ...rows.map((r) => `${r.capability}\t${r.answer}`),
+          ...deviceRows.map((d) => `device\t${d.name}${d.detail ? ` (${d.detail})` : ''}`),
+        ].join('\n'),
+      };
+    }),
+    command('browser', 'forget-device', 'Take back a device (WebHID, WebUSB, serial) chosen for a site in its device chooser, as its site info’s Forget does; the page keeps one it has open until it reloads', [
+      { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },
+      { name: 'device', type: 'string', positional: true, optional: true, help: 'Part of the device’s name or USB ids, as din browser site-permissions lists it; without it, every device' },
+    ], async (args) => {
+      const origin = siteOrigin(args.string('site'));
+      const query = args.optString('device')?.toLowerCase();
+      const browser = need(getBrowserBridge(), 'The Web Browser');
+      const { devices } = await call(browser.getSiteInfo(origin, false));
+      const matches = query ? devices.filter((d) => `${d.name} ${d.detail}`.toLowerCase().includes(query)) : devices;
+      const site = origin.slice(origin.indexOf('//') + 2);
+      if (matches.length === 0) {
+        throw new CommandError(query ? `${site} has no device matching “${args.optString('device')}”` : `${site} has no devices`);
+      }
+      for (const device of matches) await call(browser.forgetSiteDevice(origin, device.key, false));
+      return {
+        data: matches.map(({ type, name, detail }) => ({ type, name, detail })),
+        text: `Forgot ${matches.map((d) => d.name).join(', ')} for ${site}`,
+      };
     }),
     command('browser', 'site-permission', 'Allow or block something for a site, or have it ask again, as its site info does (asks on screen first to allow)', [
       { name: 'site', type: 'string', positional: true, help: 'The site’s URL, e.g. https://example.com' },

@@ -15,7 +15,11 @@
 // The key is asked for once, at startup (startSealing, which main.mts awaits
 // before anything reads a secret), and kept in this process's memory, which
 // nothing else `din` runs can read (DinOS's ptrace scope, and Electron's
-// inspector fuse in os/packages.nix).
+// inspector fuse in os/packages.nix). Whether there's a keyring is asked then
+// too, so sealingMethod and needsReseal answer at once; sealing and unsealing
+// are asynchronous, as safeStorage's keyring is from Electron 45 (its
+// synchronous methods go in 46). The asynchronous methods open what the
+// synchronous ones sealed.
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -34,6 +38,7 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
 let key: Buffer | null = null;
+let keyring = false;
 let ready: Promise<void> | null = null;
 
 /** One question to dindaemon: the key, or why not. */
@@ -70,6 +75,10 @@ function askKey(socketPath: string): Promise<Buffer> {
 /** Get dindaemon's key, where there is one. Resolves either way. */
 export function startSealing(): Promise<void> {
   ready ??= (async () => {
+    keyring = await safeStorage.isAsyncEncryptionAvailable().catch((error: unknown) => {
+      console.warn('[sealing] no login keyring:', error);
+      return false;
+    });
     if (!SOCKET) return;
     const deadline = Date.now() + WAIT_MS;
     for (;;) {
@@ -93,7 +102,7 @@ export function startSealing(): Promise<void> {
 /** What a value sealed now would be sealed with. */
 export function sealingMethod(): 'dindaemon' | 'keyring' | 'plain' {
   if (key) return 'dindaemon';
-  return safeStorage.isEncryptionAvailable() ? 'keyring' : 'plain';
+  return keyring ? 'keyring' : 'plain';
 }
 
 const RANK = { 'din:': 2, 'enc:': 1, 'plain:': 0 } as const;
@@ -103,19 +112,30 @@ function rankOf(sealed: string): number | null {
   return null;
 }
 
-export function seal(secret: string): string {
+export async function seal(secret: string): Promise<string> {
+  if (!key && keyring) return `enc:${(await safeStorage.encryptStringAsync(secret)).toString('base64')}`;
+  return sealNow(secret) as string;
+}
+
+/**
+ * Seal at once, for what can't wait (saving as Din quits, where nothing
+ * waits for a promise): with dindaemon's key, or plain where there's no
+ * keyring. Null where it would be the keyring, which only seals
+ * asynchronously.
+ */
+export function sealNow(secret: string): string | null {
   if (key) {
     const iv = crypto.randomBytes(IV_BYTES);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const ciphertext = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
     return `din:${Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64')}`;
   }
-  if (safeStorage.isEncryptionAvailable()) return `enc:${safeStorage.encryptString(secret).toString('base64')}`;
+  if (keyring) return null;
   return `plain:${Buffer.from(secret, 'utf8').toString('base64')}`;
 }
 
 /** The secret in a sealed value. Throws when it can't be opened. */
-export function unseal(sealed: string): string {
+export async function unseal(sealed: string): Promise<string> {
   if (sealed.startsWith('din:')) {
     if (!key) throw new Error('It was saved with dindaemon’s key, which Din can’t get right now');
     const data = Buffer.from(sealed.slice(4), 'base64');
@@ -130,7 +150,7 @@ export function unseal(sealed: string): string {
   }
   if (sealed.startsWith('enc:')) {
     try {
-      return safeStorage.decryptString(Buffer.from(sealed.slice(4), 'base64'));
+      return (await safeStorage.decryptStringAsync(Buffer.from(sealed.slice(4), 'base64'))).result;
     } catch (error) {
       // Chromium writes a new keyring key when it can't read the old one, which is then gone.
       throw new Error('It was saved with a login keyring key that’s gone', { cause: error });

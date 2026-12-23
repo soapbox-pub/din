@@ -29,6 +29,7 @@ import { Progress } from '@/components/ui/progress';
 import { SegmentedControl } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
 import { trayList, trayRowClass, trayRuleTop, trayTokenClass } from './trayPanel';
+import { screenRect } from '@/lib/monitors';
 
 /**
  * The share sheet (src/lib/share.ts): a glass popover pointing at what was
@@ -130,7 +131,7 @@ function ShareSheet({ request }: { request: ShareRequest }) {
   // the viewport's. Take that offset back out, or with a monitor above or
   // left of the primary the sheet points that far below or right of the
   // button (and floating-ui pins it to the screen's edge).
-  const origin = monitors?.primary ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+  const origin = monitors?.primary ?? screenRect();
   const box = anchor ?? { x: origin.x + origin.width / 2, y: origin.y + origin.height / 3, width: 1, height: 1 };
   return (
     <Popover

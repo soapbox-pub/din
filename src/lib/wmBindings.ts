@@ -44,7 +44,8 @@ export type WmCommand =
   | { type: 'apps-menu' }
   | { type: 'help' }
   | { type: 'show-mouse' }
-  | { type: 'clear-fire-paint' };
+  | { type: 'clear-fire-paint' }
+  | { type: 'emoji-picker' };
 
 /** A key press with Super held, as the bindings see it. */
 export interface WmKey {
@@ -198,6 +199,7 @@ export const WM_GROUPS: WmGroup[] = [
     group: 'Desktop',
     rows: [
       { id: 'apps-menu', label: 'Search apps', keys: ['Space'], command: { type: 'apps-menu' } },
+      { id: 'emoji-picker', label: 'Type an emoji', keys: ['Period'], command: { type: 'emoji-picker' } },
     ],
   },
 ];

@@ -459,8 +459,12 @@ by the soapbox.pub key, with the file on Blossom.
 `npm run os:release -- --stage-only` builds it into `.release-artifacts/`
 without publishing anything. Installed systems don't use releases.
 
-For debugging on real hardware, `nix build ./os#debug-image` builds the same
-image plus an SSH server (key-only) and mDNS (`dinos.local`). No key is baked
+DinOS has an SSH server, keys only, with no root login, off until Remote
+Login is turned on in Settings → Firewall (`din firewall remote-login on`,
+`os/din-ssh.sh`); put a public key in `~/.ssh/authorized_keys` to log in as
+`din`. For debugging on real hardware, `nix build ./os#debug-image` builds
+the same image with it on from the first boot, plus root login by key and
+mDNS (`dinos.local`). No key is baked
 in: after writing the drive, mount its root partition and put a public key in
 `/root/.ssh/authorized_keys`, and a NetworkManager profile in
 `/etc/NetworkManager/system-connections/` (mode 600) if the machine needs
@@ -569,6 +573,13 @@ through `os/din-time.sh`, which runs timedatectl as root. Chromium follows
 `/etc/localtime`, so the new zone takes effect without a restart. The clock's
 12/24-hour format, and whether the menu bar shows the date and seconds, are
 Din's own settings; the boot and lock screens follow the format too.
+
+Settings → About names the computer (`electron/hostname.mts`): the name as
+written ("Din's Laptop") is what Quick Share and Bluetooth login show nearby
+devices, and the network name made from it (`dins-laptop`) is the hostname,
+and `dins-laptop.local` over mDNS. Both are systemd-hostnamed's, which DinOS
+keeps in `/var/lib/din/name` rather than NixOS's read-only `/etc`, so they
+last across restarts; `os/din-hostname.sh` sets them as root and tells Avahi.
 
 Build both crates with `npm run build:native`. Without the compositor, every
 app runs on Xvfb; without din-fd, the compositor stays on the CPU path.
@@ -1113,6 +1124,15 @@ included, there, and so do Ctrl+P, the browser's menu and right-click menu,
 and Print in Files and Preview. Whatever is printed goes to CUPS as a PDF
 laid out by Chromium, and the dialog previews that PDF's pages, drawn by
 poppler (`electron/printing.mts`). Save as PDF needs no printer at all.
+
+A page's `alert()`, `confirm()` and `prompt()` are Din's too, for the same
+reason: Electron's open a GTK message box (and `prompt()` nothing at all).
+`electron/page-dialogs-preload.cjs` swaps in ones that ask the main process
+over synchronous IPC, so the page waits as it would behind a real dialog,
+and the dialog is drawn over that tab or web app window alone
+(`src/components/desktop/apps/PageDialog.tsx`, `electron/page-dialogs.mts`).
+Leaving the page answers Cancel, and after a page's first dialog the next
+offer to stop it showing more.
 
 ### Assistant
 

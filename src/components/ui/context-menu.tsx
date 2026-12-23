@@ -3,7 +3,9 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
+import { useOverlayZoom } from "./overlayZoom"
 
 function ContextMenu({
   ...props
@@ -78,14 +80,18 @@ function ContextMenuSubTrigger({
 
 function ContextMenuSubContent({
   className,
+  style,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
+  const zoomed = useOverlayZoom(style)
   return (
     // In a portal of its own, like the menu it opens from: inside that
     // menu, its glass (backdrop-filter) and overflow clip it to the
     // menu's edges.
     <ContextMenuPrimitive.Portal container={portalContainer()}>
       <ContextMenuPrimitive.SubContent
+        collisionBoundary={screenBoundary()}
+        style={zoomed}
         data-slot="context-menu-sub-content"
         className={cn(
           "z-50 min-w-32 origin-(--radix-context-menu-content-transform-origin) overflow-hidden rounded-xl glass-surface p-1.5 text-popover-foreground data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
@@ -99,11 +105,15 @@ function ContextMenuSubContent({
 
 function ContextMenuContent({
   className,
+  style,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
+  const zoomed = useOverlayZoom(style)
   return (
     <ContextMenuPrimitive.Portal container={portalContainer()}>
       <ContextMenuPrimitive.Content
+        collisionBoundary={screenBoundary()}
+        style={zoomed}
         data-slot="context-menu-content"
         className={cn(
           "z-50 max-h-(--radix-context-menu-content-available-height) min-w-32 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl glass-surface p-1.5 text-popover-foreground data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",

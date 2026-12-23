@@ -293,8 +293,9 @@ export function embeddedDisplayAvailable(): boolean {
  * failed to start).
  */
 export function embeddedDisplay(): Promise<EmbeddedDisplay | null> {
+  if (starting) return starting;
   if (current && server && worker) return Promise.resolve(current);
-  starting ??= (async () => {
+  starting = (async () => {
     try {
       const display = await startServer();
       if (!display) return null;

@@ -27,12 +27,13 @@
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { onInstalled } from './features.mts';
 import { canInstall } from './system-packages.mts';
 import type { Volume, VolumeEvent } from './volumes.mts';
+import { watchCommand, which } from './system.mts';
 
 const SYSFS_USB = '/sys/bus/usb/devices';
 const APPLE = '05ac';
@@ -278,21 +279,29 @@ function scheduleRescan(): void {
   }, RESCAN_DELAY_MS);
 }
 
-/** Rescan on every USB device udev finishes with; poll where udevadm isn't. */
+/**
+ * Rescan whenever a USB device comes, goes or is set up: the kernel adds and
+ * removes its node under /dev/bus/usb, and udev changes the node's owner and
+ * mode once its rules have run, each a change the directory's inotify watch
+ * hears, with no process of its own (udevadm's monitor was 1.5 MB, for as
+ * long as Din ran). Where that tree can't be watched, `udevadm monitor`
+ * through the system worker (system.mts), else a poll.
+ */
 function watch(): void {
-  let buffered = '';
-  const monitor = spawn('udevadm', ['monitor', '--udev', '--subsystem-match=usb/usb_device'], { stdio: ['ignore', 'pipe', 'ignore'] });
-  monitor.stdout.setEncoding('utf8');
-  monitor.stdout.on('data', (chunk: string) => {
-    buffered += chunk;
-    const lines = buffered.split('\n');
-    buffered = lines.pop() ?? '';
-    if (lines.some((line) => line.startsWith('UDEV'))) scheduleRescan();
-  });
-  const poll = () => setInterval(scheduleRescan, POLL_MS).unref();
-  monitor.on('error', poll);
-  monitor.on('exit', (code) => {
-    if (code !== null) poll();
+  try {
+    fs.watch('/dev/bus/usb', { recursive: true, persistent: false }, scheduleRescan).on('error', () => {
+      setInterval(scheduleRescan, POLL_MS).unref();
+    });
+    return;
+  } catch {
+    // No USB tree to watch (no USB, or not Linux): the ways below.
+  }
+  if (!which('udevadm')) {
+    setInterval(scheduleRescan, POLL_MS).unref();
+    return;
+  }
+  watchCommand('phone-usb', 'udevadm', ['monitor', '--udev', '--subsystem-match=usb/usb_device'], (line) => {
+    if (line.startsWith('UDEV')) scheduleRescan();
   });
 }
 

@@ -2,6 +2,14 @@ import { z } from 'zod';
 import type { AppConfig, BlossomServerMetadata, RelayMetadata } from '@/contexts/AppContext';
 import { DesktopThemeSchema, ProfileThemeMetadataSchema } from '@/lib/profileTheme';
 import { COLOR_FILTERS } from '@/lib/accessibility';
+import { BARS, normalizeBarLayout, TASKBAR_ALIGNMENTS, TASKBAR_ITEM_POSITIONS, type BarLayout } from '@/lib/taskbarItems';
+
+/** A bar's saved layout, made whole for the items there are now (normalizeBarLayout). */
+function barLayoutSchema<Item extends string>(ids: readonly Item[], defaults: BarLayout<Item>, alwaysShown: readonly string[]) {
+  return z.partialRecord(z.enum(TASKBAR_ITEM_POSITIONS), z.array(z.unknown()))
+    .transform((saved) => normalizeBarLayout(saved, ids, defaults, alwaysShown))
+    .catch(defaults);
+}
 
 // Zod schema for RelayMetadata validation
 const RelayMetadataSchema = z.object({
@@ -31,6 +39,7 @@ export const AppConfigSchema = z.object({
   syncProfileTheme: z.boolean(),
   localTheme: DesktopThemeSchema.nullable(),
   wobblyWindows: z.boolean(),
+  wobblyPip: z.boolean(),
   gamePerformance: z.boolean(),
   resourceAlerts: z.boolean(),
   minimizeEffect: z.string(),
@@ -61,16 +70,20 @@ export const AppConfigSchema = z.object({
   pauseMediaWhileRecording: z.boolean(),
   volumeFeedback: z.boolean(),
   startupSound: z.boolean(),
-  desktopLayout: z.enum(['dock', 'taskbar']),
+  desktopLayout: z.enum(['dock', 'menu-bar', 'taskbar']),
   dockMagnification: z.boolean(),
   dockMagnificationScale: z.number().min(1).max(3),
   dockSize: z.number().min(32).max(160),
   dockStyle: z.enum(['none', 'modern', 'classic']),
+  dockAlignment: z.enum(TASKBAR_ALIGNMENTS),
+  dockShowRunningApps: z.boolean(),
   hiddenBadges: z.array(z.string()),
   dockAllWorkspaces: z.boolean(),
   taskbarStyle: z.enum(['tall', 'slim']),
   taskbarPosition: z.enum(['bottom', 'top', 'left', 'right']),
   taskbarButtons: z.enum(['combine', 'separate']),
+  taskbarLayout: barLayoutSchema(BARS.taskbarLayout.ids, BARS.taskbarLayout.defaults, BARS.taskbarLayout.alwaysShown),
+  menuBarLayout: barLayoutSchema(BARS.menuBarLayout.ids, BARS.menuBarLayout.defaults, BARS.menuBarLayout.alwaysShown),
   desktopIcons: z.boolean(),
   nostrLinkChooser: z.boolean(),
   desktopIconSize: z.enum(['small', 'medium', 'large']),
@@ -93,6 +106,7 @@ export const AppConfigSchema = z.object({
   assistantEnabled: z.boolean(),
   assistantDirectory: z.string(),
   assistantColorfulReplies: z.boolean(),
+  assistantBrowserTabs: z.boolean(),
   assistantSpeakReplies: z.enum(['never', 'dictated', 'always']),
   speechVoice: z.string(),
 }) satisfies z.ZodType<AppConfig>;

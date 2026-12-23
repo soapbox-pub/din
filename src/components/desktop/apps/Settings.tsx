@@ -278,6 +278,8 @@ import { PowerModeSettings } from '@/components/desktop/apps/PowerModeSettings';
 import { PACKAGE_PREFIX, forgetPackage, forgetThumbnails } from '@/lib/cursorEffects';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
+import { OverlayZoom } from '@/components/ui/overlayZoom';
+import { AppZoomSettings } from '@/components/desktop/apps/AppZoomSettings';
 import {
   DEFAULT_UPDATE_BRANCH,
   DEFAULT_UPDATE_URL,
@@ -286,6 +288,8 @@ import {
   UPDATE_STEP_LABELS,
 } from '@/lib/updater';
 import type { UpdateState } from '@/lib/updater';
+import { getHostnameBridge, MAX_COMPUTER_NAME, type HostnameStatus } from '@/lib/hostname';
+import { useHostnameStatus, useSetComputerName } from '@/hooks/useHostname';
 import { dismissUpdateNotice, useUpdateNoticePending } from '@/lib/updateNotice';
 import { useWindowIsTop } from '@/contexts/WindowFocusContext';
 import { cleanInstallerError } from '@/lib/installer';
@@ -307,6 +311,7 @@ import { ThemeSettings } from '@/components/desktop/apps/ThemeSettings';
 import { DockPreview } from '@/components/desktop/Dock';
 import { DOCK_STYLES } from '@/lib/dockStyles';
 import { isTaskbarVertical, TASKBAR_BUTTONS, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
+import { BarLayoutEditor } from '@/components/desktop/apps/BarLayoutEditor';
 import { WindowShortcuts } from '@/components/desktop/apps/WindowShortcuts';
 import { SECTIONS, matchingSections } from '@/lib/settingsSections';
 import type { SectionId } from '@/lib/settingsSections';
@@ -320,6 +325,7 @@ import {
   SettingSwitchRow,
   WindowEffectPickers,
   WobblyWindowsRow,
+  WobblyPipRow,
 } from '@/components/desktop/apps/appearanceControls';
 
 /**
@@ -404,6 +410,9 @@ export function Settings({ params, windowId }: AppComponentProps) {
     () => paramSection(params) ?? 'wifi',
   );
   const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
+  // The window's zoom: the pointer moves in the desktop's pixels, the
+  // sidebar's width is in the zoomed window's.
+  const zoom = use(OverlayZoom);
   // Only a width dragged to is kept, so the default can change.
   useEffect(() => (sidebarWidth === DEFAULT_SIDEBAR_WIDTH ? localStorage.removeItem(SIDEBAR_WIDTH_KEY) : localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth))), [sidebarWidth]);
   // Search: once the query has two letters or digits, the pane shows every
@@ -531,7 +540,7 @@ export function Settings({ params, windowId }: AppComponentProps) {
     const startWidth = sidebarWidth;
     const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => setSidebarWidth(clampSidebarWidth(startWidth + ev.clientX - startX));
+    const move = (ev: PointerEvent) => setSidebarWidth(clampSidebarWidth(startWidth + (ev.clientX - startX) / zoom));
     const up = () => {
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
@@ -1118,6 +1127,7 @@ function DisplaySection() {
       <InterfaceZoom />
       {arrangement}
       <AirPlayDisplays />
+      <AppZoomSettings />
     </SectionShell>
   );
 }
@@ -1211,6 +1221,9 @@ function DisplayArrange({
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const drag = useRef<{ name: string; px: number; py: number; ox: number; oy: number } | null>(null);
+  // The window's zoom: the pointer moves in the desktop's pixels, `scale` is
+  // in the zoomed window's.
+  const zoom = use(OverlayZoom);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1246,8 +1259,8 @@ function DisplayArrange({
   const onPointerMove = (e: React.PointerEvent) => {
     const st = drag.current;
     if (!st || scale === 0) return;
-    const nx = Math.round(st.ox + (e.clientX - st.px) / scale);
-    const ny = Math.round(st.oy + (e.clientY - st.py) / scale);
+    const nx = Math.round(st.ox + (e.clientX - st.px) / zoom / scale);
+    const ny = Math.round(st.oy + (e.clientY - st.py) / zoom / scale);
     const moving = draft.find((d) => d.name === st.name);
     if (!moving) return;
     const others = on.filter((d) => d.name !== st.name);
@@ -4053,6 +4066,7 @@ function EffectsSection({ windowId }: { windowId: string }) {
       <SubHeading>Windows</SubHeading>
       <MotionGate>
         <WobblyWindowsRow />
+        <WobblyPipRow />
         <WindowEffectPickers windowId={windowId} />
       </MotionGate>
 
@@ -4440,25 +4454,27 @@ function DesktopIconSizePreview({ size }: { size: DesktopIconSize }) {
  */
 function DockSection() {
   const { config, updateConfig } = useAppContext();
+  const taskbar = config.desktopLayout === 'taskbar';
 
   return (
     <SectionShell title="Dock & Taskbar">
       <SubHeading>Layout</SubHeading>
       <LayoutPicker />
-      {config.desktopLayout === 'dock' ? <DockOptions /> : <TaskbarOptions />}
-      <SubHeading>Workspaces</SubHeading>
-      <SettingSwitchRow
-        id="dock-all-workspaces"
-        icon={Grid2x2}
-        label="Show windows from all workspaces"
-        description={
-          config.desktopLayout === 'dock'
-            ? 'Off, the Dock shows only the windows on the workspace each monitor is showing: an app with windows on another workspace has no dots, and leaves the Dock unless it’s pinned.'
-            : 'Off, the taskbar shows only the windows on the workspace each monitor is showing. Pinned apps keep their buttons.'
-        }
-        checked={config.dockAllWorkspaces}
-        onCheckedChange={(checked) => updateConfig((current) => ({ ...current, dockAllWorkspaces: checked }))}
-      />
+      {taskbar ? <TaskbarOptions /> : <BarLayoutEditor field="menuBarLayout" />}
+      {config.desktopLayout === 'dock' && <DockOptions />}
+      {config.desktopLayout !== 'menu-bar' && (
+        <>
+          <SubHeading>Workspaces</SubHeading>
+          <SettingSwitchRow
+            id="dock-all-workspaces"
+            icon={Grid2x2}
+            label="Show windows from all workspaces"
+            description="When off, only windows on the current workspace count. Pinned apps stay visible."
+            checked={config.dockAllWorkspaces}
+            onCheckedChange={(checked) => updateConfig((current) => ({ ...current, dockAllWorkspaces: checked }))}
+          />
+        </>
+      )}
     </SectionShell>
   );
 }
@@ -4470,6 +4486,24 @@ function DockOptions() {
   return (
     <>
       <SubHeading>Dock</SubHeading>
+      <SegmentedControl
+        label="Dock alignment"
+        value={config.dockAlignment}
+        options={[
+          { value: 'start', label: 'Left' },
+          { value: 'center', label: 'Center' },
+          { value: 'end', label: 'Right' },
+        ]}
+        onValueChange={(dockAlignment) => updateConfig((current) => ({ ...current, dockAlignment }))}
+      />
+      <SettingSwitchRow
+        id="dock-running-apps"
+        icon={LayoutDashboard}
+        label="Show unpinned running apps"
+        description="Turn off to show only pinned apps. Drag pinned apps on the Dock to reorder them."
+        checked={config.dockShowRunningApps}
+        onCheckedChange={(dockShowRunningApps) => updateConfig((current) => ({ ...current, dockShowRunningApps }))}
+      />
       <div className={cn(settingsCard, 'flex flex-col gap-2 px-4 py-3')}>
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="dock-size" className="text-sm">Size</Label>
@@ -4615,6 +4649,7 @@ function TaskbarOptions() {
 
   return (
     <>
+      <BarLayoutEditor field="taskbarLayout" />
       <SubHeading>Taskbar position</SubHeading>
       <PicturedChoices
         label="Taskbar position"
@@ -5343,6 +5378,8 @@ function AboutSection({ eraseRequest }: { eraseRequest?: number }) {
         <p className="text-xs text-muted-foreground">A social computer.</p>
       </div>
 
+      <ComputerNameSection />
+
       <SubHeading>Updates</SubHeading>
       {!dinos ? (
         <FallbackCard icon={CircleArrowUp}>
@@ -5378,6 +5415,77 @@ function AboutSection({ eraseRequest }: { eraseRequest?: number }) {
 
       {dinos && state && !state.live && <EraseSection request={eraseRequest} />}
     </SectionShell>
+  );
+}
+
+/**
+ * The computer's name (window.dinos.hostname): what nearby devices are shown,
+ * and what the network calls it, made from it.
+ */
+function ComputerNameSection() {
+  const status = useHostnameStatus();
+  if (!getHostnameBridge() || status.isError) return null;
+
+  return (
+    <>
+      <SubHeading>Name</SubHeading>
+      {!status.data ? (
+        <div className={cn(settingsCard, 'space-y-2 p-4')} aria-hidden>
+          <Skeleton className="h-9 w-64 bg-foreground/10" />
+          <Skeleton className="h-3 w-56 bg-foreground/10" />
+        </div>
+      ) : (
+        // A new name from elsewhere (din name set) starts the field over.
+        <ComputerNameForm key={status.data.name} status={status.data} />
+      )}
+    </>
+  );
+}
+
+function ComputerNameForm({ status }: { status: HostnameStatus }) {
+  const setName = useSetComputerName();
+  const [name, setNameText] = useState(status.name);
+  const trimmed = name.trim();
+  const changed = trimmed !== '' && trimmed !== status.name;
+
+  return (
+    <form
+      className={cn(settingsCard, 'flex flex-col gap-3 px-4 py-3')}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (changed) setName.mutate(trimmed);
+      }}
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <Label htmlFor="computer-name" className="text-xs text-muted-foreground">Computer name</Label>
+          <Input
+            id="computer-name"
+            value={name}
+            maxLength={MAX_COMPUTER_NAME}
+            readOnly={!status.canChange}
+            spellCheck={false}
+            onChange={(event) => setNameText(event.target.value)}
+          />
+        </div>
+        {status.canChange && (
+          <Button type="submit" size="sm" className="h-9" disabled={!changed || setName.isPending}>
+            {setName.isPending && <Loader2 className="size-4 motion-safe:animate-spin" />}
+            Rename
+          </Button>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Nearby devices see this name. On the network, this computer is{' '}
+        <span className="font-mono">{status.hostname}</span>.
+        {!status.canChange && ' Change it in your system’s settings.'}
+      </p>
+      {setName.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          {setName.error instanceof Error ? setName.error.message : 'Could not rename the computer.'}
+        </p>
+      )}
+    </form>
   );
 }
 

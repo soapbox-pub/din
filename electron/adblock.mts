@@ -42,6 +42,7 @@ import { app, ipcMain, utilityProcess, webContents } from 'electron';
 import type { FiltersEngine, Request } from '@ghostery/adblocker';
 import { parse as parseDomain } from 'tldts-experimental';
 import { stripTrackingParams } from './tracking-params.mts';
+import { ENGINE_BUILD } from './adblock-build.mts';
 import { HeaderFilters, electronHeaders, type HeaderRule } from './adblock-headers.mts';
 import { referrerForFrame } from './youtube-embed.mts';
 
@@ -193,8 +194,10 @@ function readHeaderRules(): HeaderRule[] {
 function engineAge(): number {
   try {
     // An engine with no revisions beside it predates the worker reading
-    // Ghostery's CDN, and was built from lists months out of date.
-    fs.statSync(`${engineFile()}.revisions`);
+    // Ghostery's CDN, and was built from lists months out of date; one from
+    // an older build lacks a fix, which may be to rules that broke sites.
+    const revisions: unknown = JSON.parse(fs.readFileSync(`${engineFile()}.revisions`, 'utf8'));
+    if ((revisions as { build?: unknown } | null)?.build !== ENGINE_BUILD) return Infinity;
     return Date.now() - fs.statSync(engineFile()).mtimeMs;
   } catch {
     return Infinity;

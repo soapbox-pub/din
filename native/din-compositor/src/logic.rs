@@ -38,7 +38,7 @@ use smithay::{
 
 use crate::{
     canvas::{Canvas, Patch},
-    clipboard::{Contents, URI_LIST},
+    clipboard::Contents,
     direct::{DirectChannel, Reply},
     gpu::physical_size,
     state::{KeyboardFocus, Popup, PopupShell, State, Toplevel, is_xwayland},
@@ -777,7 +777,24 @@ impl State {
         if self.toplevels.iter().any(|t| t.id == focused && t.needs_restore) {
             self.restore_x11(focused);
         }
+        let before = self.keyboard_client();
         self.restore_keyboard_focus();
+        // Each time Din gives an app a window's focus (a click on it), the
+        // app is offered the clipboard again, though the keyboard was its
+        // already (a move to another app offers it anyway): one that missed
+        // it would otherwise go on pasting nothing, as Din doesn't send the
+        // same clipboard twice.
+        let client = self.keyboard_client();
+        if client.is_some() && client == before {
+            crate::data_device::reoffer_selection(&self.dh, &self.seat, client);
+        }
+    }
+
+    /// The client with the keyboard.
+    fn keyboard_client(&self) -> Option<smithay::reexports::wayland_server::Client> {
+        use smithay::wayland::seat::WaylandFocus;
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        self.dh.get_client(focus.wl_surface()?.id()).ok()
     }
 
     fn set_geometry(&mut self, id: u32, x: i32, y: i32, width: i32, height: i32) {
@@ -1207,20 +1224,19 @@ impl State {
         self.set_x11_clipboard(contents);
     }
 
-    /// Files dragged from the shell came over window `id`: the drag starts
-    /// here (a server-side one, as if the compositor itself were dragging),
-    /// or carries on into this window.
-    fn drag_enter(&mut self, id: u32, x: f64, y: f64, files: Vec<String>) {
+    /// Something dragged from the shell (files from Files, or a web page's
+    /// text and links) came over window `id`: the drag starts here (a
+    /// server-side one, as if the compositor itself were dragging), or
+    /// carries on into this window.
+    fn drag_enter(&mut self, id: u32, x: f64, y: f64, contents: Option<Contents>) {
         if !self.dragging {
-            if files.is_empty() {
-                return;
-            }
+            let Some(contents) = contents else { return };
             if self.seat.get_pointer().is_none() {
                 return;
             }
             let (location, _) = self.hit(id, x, y);
-            let drag = std::sync::Arc::new(Contents::files(files));
-            let metadata = SourceMetadata { mime_types: vec![URI_LIST.into()], dnd_action: DndAction::Copy };
+            let metadata = SourceMetadata { mime_types: contents.mime_types(false), dnd_action: DndAction::Copy };
+            let drag = std::sync::Arc::new(contents);
             self.drag = Some(drag);
             self.dragging = true;
             // The button the drag is held by went down in the shell, and
@@ -1319,17 +1335,22 @@ impl State {
                     self.set_clipboard(contents);
                 }
             }
-            "drag-enter" => {
-                let files = message["files"].as_array().map(|files| {
-                    files.iter().filter_map(Value::as_str).filter(|p| p.starts_with('/')).map(String::from).collect()
-                });
-                self.drag_enter(id, num("x"), num("y"), files.unwrap_or_default());
-            }
+            "drag-enter" => self.drag_enter(id, num("x"), num("y"), Contents::from_drag(message)),
             "drag-drop" => {
                 if self.dragging {
                     self.motion(id, num("x"), num("y"), None);
                     self.xdnd_over(id, num("x"), num("y"));
+                    // What the app does with it comes later: XDND's answer
+                    // for an X window, the data device's for a Wayland one.
+                    let x11 = self.toplevels.iter().find(|t| t.id == id).is_some_and(|t| t.x11().is_some());
+                    self.drop_waiting = Some(if x11 { crate::state::DropTarget::X11 } else { crate::state::DropTarget::Wayland });
+                    if x11 && let Some(xdnd) = self.xdnd.as_mut() {
+                        xdnd.expect_result();
+                    }
                     self.drag_end(false);
+                    if x11 && self.xdnd.is_none() {
+                        self.tell_drop(false);
+                    }
                 }
             }
             "drag-end" => self.drag_end(true),

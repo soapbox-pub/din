@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { Monitor, WorkArea } from '@/lib/monitors';
+import type { Monitor, Rect, WorkArea } from '@/lib/monitors';
 
 /** The monitors Din's window spans (see src/lib/monitors.ts). */
 export interface MonitorsLayout {
@@ -7,11 +7,23 @@ export interface MonitorsLayout {
   monitors: Monitor[];
   /** The one carrying the menu bar, Dock, and system UI. */
   primary: Monitor;
-  /** The whole viewport. */
+  /**
+   * The whole viewport: Din's window, which may run on past the screen into
+   * the Assistant's area. Only what has to reach there (the window stack)
+   * goes by this; anything about the user's screen goes by `screen`.
+   */
   width: number;
   height: number;
+  /** The user's screen: the box around every monitor (screenRect in src/lib/monitors.ts). */
+  screen: Rect;
   /** Whether the host's monitors are known yet (until then, the viewport stands in). */
   ready: boolean;
+  /**
+   * Where the Assistant's windows are drawn, beside the monitors and on
+   * none of them (assistantAreaRect), or null where the window has no such
+   * place: then they're drawn over everything, too faint to see (Window).
+   */
+  assistantArea: Rect | null;
 }
 
 export const MonitorsContext = createContext<MonitorsLayout | undefined>(undefined);

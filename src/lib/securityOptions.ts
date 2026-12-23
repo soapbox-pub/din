@@ -6,6 +6,7 @@
  */
 
 const listeners = new Set<() => void>();
+const activeListeners = new Set<() => void>();
 let active = false;
 
 /** Open the Ctrl+Alt+Delete screen (nothing happens if it's already up). */
@@ -27,5 +28,12 @@ export function isSecurityOptionsActive(): boolean {
 }
 
 export function setSecurityOptionsActive(value: boolean): void {
+  if (active === value) return;
   active = value;
+  for (const listener of activeListeners) listener();
+}
+
+export function onSecurityOptionsActiveChange(listener: () => void): () => void {
+  activeListeners.add(listener);
+  return () => { activeListeners.delete(listener); };
 }

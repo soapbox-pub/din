@@ -22,6 +22,7 @@ import {
   Settings,
   ShieldAlert,
   Share,
+  Sparkles,
   SquarePlus,
   Trash2,
   VenetianMask,
@@ -50,6 +51,7 @@ import {
   sanitizeUrl,
   viewSourceUrl,
 } from '@/lib/sanitizeUrl';
+import { getSearchEngine } from '@/lib/searchEngine';
 import { canonicalHostOfUrl, nsiteAppId, nsiteAppUrl } from '@/lib/nsiteApps';
 import { getNsiteStore } from '@/lib/nsiteStore';
 import { ensureNsiteAppInfo } from '@/lib/nsiteAppInfo';
@@ -72,7 +74,9 @@ import { getCrxBridge, isAllowedTabUrl } from '@/lib/crx';
 import { getUserscriptsBridge, isUserscriptUrl } from '@/lib/userscripts';
 import { getDevtoolsBridge } from '@/lib/devtools';
 import { getMonitorsBridge } from '@/lib/monitors';
-import { findGuest } from '@/platform/guest';
+import { findGuest, guestPointOnDesktop, type GuestHandoff } from '@/platform/guest';
+import { offscreenPagesAvailable } from '@/platform/offscreenPage';
+import { getDrawPages } from '@/lib/browserPages';
 import {
   getBrowserBridge,
   VIDEO_DOWNLOAD_FORMATS,
@@ -84,6 +88,8 @@ import {
 } from '@/lib/browser';
 import { getShellShortcuts } from '@/lib/shellShortcuts';
 import { consumeTabCommands, consumeBrowserHotkeys } from '@/lib/browserTabBus';
+import { stepZoom } from '@/lib/appZoom';
+import { announceZoom } from '@/lib/zoomHud';
 import { consumeInspectorDock } from '@/lib/inspectorBus';
 import { onFullscreenMonitor } from '@/lib/pageFullscreen';
 import { isWebviewAvailable } from '@/lib/isElectron';
@@ -120,7 +126,10 @@ import {
 import { AppIcon } from '@/shared/AppIcon';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions, useWindowSelector } from '@/contexts/WindowManagerContext';
-import { sameItems } from '@/lib/windowStore';
+import { sameItems, windowById } from '@/lib/windowStore';
+import { browserTabsChanged, registerBrowserWindow } from '@/lib/browserTabs';
+import { getAgentBrowserBridge, useAssistantInTab } from '@/lib/agentBrowser';
+import { AssistantTabNotice } from '@/components/desktop/apps/AssistantTabNotice';
 import { useWindowTitlebar } from '@/contexts/WindowTitlebarContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useWindowAccent } from '@/contexts/WindowAccentContext';
@@ -204,6 +213,7 @@ import { SiteInfoButton } from '@/components/desktop/apps/SiteInfoButton';
 import { Host, Interstitial } from '@/components/desktop/apps/BrowserInterstitial';
 import { SiteLimitPage } from '@/components/desktop/apps/SiteLimitPage';
 import { SignInPage } from '@/components/desktop/apps/SignInPage';
+import { PageDialog } from '@/components/desktop/apps/PageDialog';
 import { useUserscripts } from '@/hooks/useUserscripts';
 import { USERSCRIPT_INSTALL_APP_ID, userscriptInstallParams } from '@/lib/webPopup';
 import {
@@ -258,9 +268,6 @@ const DEVTOOLS_DEFAULT_HEIGHT = 288;
 const DEVTOOLS_DEFAULT_WIDTH = 400;
 const DEVTOOLS_MIN_SIZE = 120;
 const PAGE_MIN_SIZE = 96;
-
-/** Page zoom steps for Ctrl+= / Ctrl+- (Chrome's). */
-const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 
 /** How many closed tabs Ctrl+Shift+T can bring back, per window. */
 const CLOSED_TABS_LIMIT = 25;
@@ -322,6 +329,11 @@ interface Tab {
   dormant: boolean;
   /** Mute the page once its guest attaches: it was muted in the window it came from. */
   muteOnAttach: boolean;
+  /**
+   * The live page of a tab that came from another window, for its surface
+   * to show instead of loading the URL again. Never saved.
+   */
+  adoptPage: GuestHandoff | null;
 }
 
 function createTab(
@@ -362,6 +374,7 @@ function createTab(
     pinned: false,
     dormant: false,
     muteOnAttach: false,
+    adoptPage: null,
   };
 }
 
@@ -415,8 +428,10 @@ function saveTabs(tabs: Tab[], activeId: string): SavedWindow {
 }
 
 /**
- * What a tab carries to another browser window. Its page loads afresh there:
- * a <webview> can't move between windows without losing its guest.
+ * What a tab carries to another browser window: its page itself, alive,
+ * where it's one Din draws (GuestHandoff), or else what it was showing, to
+ * load afresh there (a <webview> can't move between windows without losing
+ * its guest).
  */
 interface TabTransferPayload {
   url: string;
@@ -425,6 +440,10 @@ interface TabTransferPayload {
   themeColor: string | null;
   /** The user had muted it. */
   muted?: boolean;
+  /** Its page zoom. */
+  zoom?: number;
+  /** The page, to go on as it was. */
+  page?: GuestHandoff | null;
 }
 
 function isTabTransferPayload(value: unknown): value is TabTransferPayload {
@@ -433,12 +452,17 @@ function isTabTransferPayload(value: unknown): value is TabTransferPayload {
 
 /** A tab rebuilt from one that moved over from another window. */
 function adoptTab(payload: TabTransferPayload): Tab {
+  const page = payload.page ?? null;
   return {
     ...createTab(payload.url || NEW_TAB_URL),
     title: payload.title,
     favicon: payload.favicon,
     themeColor: payload.themeColor,
     muteOnAttach: payload.muted === true,
+    zoom: typeof payload.zoom === 'number' && payload.zoom > 0 ? payload.zoom : 1,
+    canBack: page?.canGoBack ?? false,
+    canForward: page?.canGoForward ?? false,
+    adoptPage: page,
   };
 }
 
@@ -477,6 +501,16 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // via the browser menu's "New private window" (open('web-browser',
   // { private: true })).
   const isPrivate = params?.private === true;
+  // One of the Assistant's windows, out of the user's sight (WindowState's
+  // `assistant`, `din browser open`): it never takes the keyboard, keeps its
+  // tabs out of the browser's saved session and its pages quiet, until it's
+  // handed to the user and is a window like any other.
+  const assistant = useWindowSelector((s) => windowById(s.windows, windowId)?.assistant === true);
+  const assistantRef = useRef(assistant);
+  useLayoutEffect(() => {
+    assistantRef.current = assistant;
+  }, [assistant]);
+
   // Session partition threaded to every tab surface. Normal windows use the
   // BrowserView default (the shared persistent browser session); private
   // windows use the ephemeral private partition.
@@ -539,11 +573,11 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   }, [activeId]);
   // Keep this window's tabs on file so reopening the browser restores them.
   useEffect(() => {
-    if (isPrivate) return;
+    if (isPrivate || assistant) return;
     const saved = saveTabs(tabs, activeId);
     saveBrowserWindow(windowId, saved);
     saveWindowState(windowId, saved);
-  }, [isPrivate, windowId, tabs, activeId]);
+  }, [isPrivate, assistant, windowId, tabs, activeId]);
   useEffect(() => {
     if (!isPrivate) return () => forgetBrowserWindow(windowId);
   }, [isPrivate, windowId]);
@@ -769,6 +803,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   useEffect(() => {
     if (!focusOnActivate.current) return;
     focusOnActivate.current = false;
+    // Out of sight, it'd take the keyboard from whatever the user is in.
+    if (assistantRef.current) return;
     const tab = tabs.find((t) => t.id === activeId);
     if (!tab) return;
     if (tab.url === '') focusAddress();
@@ -885,14 +921,16 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     [openNewTab, reopenTab, duplicateTab, closeTab],
   );
 
-  /** Hand a tab to another window, which loads its page again. */
+  /** Hand a tab to another window: its page itself, where it can go, or else what to load there. */
   const takeTab = useCallback(
     (id: string): TabTransferPayload | undefined => {
       const tab = tabsRef.current.find((t) => t.id === id);
       if (!tab) return undefined;
       const muted = isTabMuted(tab.wcId);
+      // Taken before the tab closes, which unmounts its surface.
+      const page = views.current.get(id)?.handOff() ?? null;
       closeTab(id, false);
-      return { url: tab.url, title: tab.title, favicon: tab.favicon, themeColor: tab.themeColor, muted };
+      return { url: tab.url, title: tab.title, favicon: tab.favicon, themeColor: tab.themeColor, muted, zoom: tab.zoom, page };
     },
     [closeTab],
   );
@@ -922,8 +960,66 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // A browser that opens on a blank tab drops the cursor in the address bar so
   // the user can type a destination straight away. Runs once on mount.
   useEffect(() => {
+    if (assistantRef.current) return;
     if (tabsRef.current.find((t) => t.id === activeIdRef.current)?.url === '') focusAddress();
   }, [focusAddress]);
+
+  // Its tabs, for `din browser` (src/lib/browserTabs.ts). The Assistant
+  // choosing a tab in a window of its own brings it in front there, where
+  // it's drawn; in one of the user's it's chosen as the user would.
+  useEffect(
+    () =>
+      registerBrowserWindow({
+        windowId,
+        private: isPrivate,
+        tabs: () =>
+          tabsRef.current.map((t) => ({
+            tabId: t.id,
+            wcId: t.wcId,
+            url: t.url,
+            title: t.title,
+            active: t.id === activeIdRef.current,
+            pinned: t.pinned,
+          })),
+        openTab: (url, activate) => openTab(url, activate),
+        selectTab: (id) => {
+          if (!tabsRef.current.some((t) => t.id === id)) return;
+          if (assistantRef.current) setActiveId(id);
+          else selectTab(id);
+        },
+        closeTab: (id) => closeTab(id),
+      }),
+    [windowId, isPrivate, openTab, selectTab, closeTab],
+  );
+  useEffect(() => {
+    browserTabsChanged();
+  }, [tabs, activeId]);
+
+  // Out of the user's sight, its pages are out of their hearing too: muted
+  // while the window is the Assistant's, and heard again once it's handed over.
+  const mutedForAssistant = useRef(new Set<number>());
+  useEffect(() => {
+    const muted = mutedForAssistant.current;
+    if (assistant) {
+      for (const t of tabs) {
+        if (t.wcId === null || muted.has(t.wcId)) continue;
+        muted.add(t.wcId);
+        void setTabMuted(t.wcId, true);
+      }
+    } else if (muted.size > 0) {
+      for (const wcId of muted) void setTabMuted(wcId, false);
+      muted.clear();
+    }
+  }, [assistant, tabs]);
+
+  // And its downloads aren't the user's to place: main saves them straight to
+  // ~/Downloads, never opening a picker on the user's screen for them, until
+  // the window is handed over (or a tab of it moves to a window of the user's).
+  const tabWcIds = tabs.map((t) => t.wcId).filter((id): id is number => id !== null).join(',');
+  useEffect(() => {
+    if (!tabWcIds) return;
+    void getAgentBrowserBridge()?.setOutOfSight(tabWcIds.split(',').map(Number), assistant).catch(() => {});
+  }, [assistant, tabWcIds]);
 
   // Publish the tab strip into the window's title bar so tabs share a line
   // with the window controls (Chrome-style). Cleared on unmount to restore
@@ -1060,7 +1156,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   const predictNavigation = useMemo(() => {
     if (isPrivate || !browserBridge) return undefined;
     return (text: string) => {
-      const url = resolveNavigation(historyDestination(historyRef.current, text) ?? text);
+      const url = resolveNavigation(historyDestination(historyRef.current, text) ?? text, getSearchEngine().url);
       if (url && /^https?:\/\//i.test(url) && !isOnionUrl(url)) browserBridge.preconnect(url);
     };
   }, [isPrivate, browserBridge]);
@@ -1094,9 +1190,9 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     });
   }, []);
 
-  // Active/recent downloads for this window's tabs, newest first. Every
-  // download is saved to ~/Downloads by the main process; the shelf gives the
-  // otherwise-silent save visible feedback plus open / show-in-folder actions.
+  // Active/recent downloads for this window's tabs, newest first. Main saves
+  // each where the user picked (or to ~/Downloads); the shelf shows it coming
+  // down, plus open / show-in-folder actions.
   const [downloads, setDownloads] = useState<DownloadInfo[]>([]);
   const downloadsRef = useRef(downloads);
   useEffect(() => {
@@ -1129,9 +1225,19 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
       for (const d of downloadsRef.current) {
         if (d.state === 'progressing') void browserBridge?.cancelDownload(d.id).catch(() => {});
       }
+      if (downloadsRef.current.length > 0) browserBridge?.forgetDownloads(downloadsRef.current.map((d) => d.id));
     },
     [browserBridge],
   );
+  // A download the shelf no longer shows (dismissed, cleared, or pushed off
+  // its end) can't be run from it: main forgets where it was saved.
+  const shownDownloads = useRef(new Set<number>());
+  useEffect(() => {
+    const now = new Set(downloads.map((d) => d.id));
+    const gone = [...shownDownloads.current].filter((id) => !now.has(id));
+    shownDownloads.current = now;
+    if (gone.length > 0) browserBridge?.forgetDownloads(gone);
+  }, [downloads, browserBridge]);
 
   // --- Find-in-page (Ctrl+F) ----------------------------------------------
   // The find bar's state. The query is shared across tabs (Firefox-style);
@@ -1375,13 +1481,20 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   useEffect(() => {
     if (!browserBridge) return;
     return browserBridge.onDownload((info) => {
-      if (!tabsRef.current.some((t) => t.wcId === info.wcId)) return;
       // A video fetched for a share isn't a download: its progress and
       // Cancel are the share sheet's, and it never lands in Downloads.
       if (info.forShare) return;
       setDownloads((prev) => {
         const idx = prev.findIndex((d) => d.id === info.id);
-        if (idx === -1) return [info, ...prev].slice(0, 20);
+        if (idx === -1) {
+          // A new one is this window's if one of its tabs started it.
+          if (!tabsRef.current.some((t) => t.wcId === info.wcId)) return prev;
+          return [info, ...prev].slice(0, 20);
+        }
+        // One on the shelf already is followed to its end, though the tab
+        // that started it has closed (as a link's blank tab often does):
+        // dropping its news froze the chip, and its Cancel then did nothing
+        // the user could see.
         const next = prev.slice();
         next[idx] = info;
         return next;
@@ -1505,7 +1618,9 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           break;
         }
       }
-    }, (wcId) => tabsRef.current.some((t) => t.wcId === wcId), false, () => onFullscreenMonitor(windowId));
+      // Out of the user's sight: one of the Assistant's windows, or one behind
+      // a fullscreen page. Links the user opens pass it over.
+    }, (wcId) => tabsRef.current.some((t) => t.wcId === wcId), false, () => assistantRef.current || onFullscreenMonitor(windowId));
   }, [openTab, closeTab, focusWindow, windowId]);
 
   /**
@@ -1597,8 +1712,10 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           setActiveId(tab.id);
           // From the tab's top-left, measured now: opening the pane moves it.
           const zoom = getMonitorsBridge()?.zoomFactor() ?? 1;
-          const rect = findGuest(command.wcId)?.getBoundingClientRect();
-          const at = { x: command.x - (rect?.left ?? 0) * zoom, y: command.y - (rect?.top ?? 0) * zoom };
+          const el = findGuest(command.wcId);
+          const rect = el?.getBoundingClientRect();
+          const point = guestPointOnDesktop(el, command.x, command.y, zoom);
+          const at = { x: (point.x - (rect?.left ?? 0)) * zoom, y: (point.y - (rect?.top ?? 0)) * zoom };
           if (tab.dock !== 'closed' && tab.wcId !== null) {
             devtools.inspect(tab.wcId, at.x, at.y).catch(() => {});
           } else {
@@ -1696,7 +1813,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   /** `typed`: the user asked for `raw` in the address bar or new-tab page's search box. */
   const navigateTab = useCallback(
     (id: string, raw: string, typed = false) => {
-      const destination = resolveNavigation(historyDestination(historyRef.current, raw) ?? raw);
+      const destination = resolveNavigation(historyDestination(historyRef.current, raw) ?? raw, getSearchEngine().url);
       if (!destination) return;
       // Tracking tokens never reach the site or the address bar.
       const resolved = stripTrackingParams(destination);
@@ -1888,17 +2005,21 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     if (tab) selectTab(tab.id);
   }, [selectTab]);
 
-  /** Step a tab's page zoom in (+1) or out (-1), or reset it (0). */
+  /**
+   * Step a tab's page zoom in (+1) or out (-1), or reset it (0), and show the
+   * level over the window for a moment.
+   */
   const zoomTab = useCallback(
     (id: string, direction: -1 | 0 | 1) => {
-      updateTab(id, (tab) => {
-        if (direction === 0) return { zoom: 1 };
-        const steps = direction > 0 ? ZOOM_STEPS : [...ZOOM_STEPS].reverse();
-        const next = steps.find((z) => (direction > 0 ? z > tab.zoom : z < tab.zoom));
-        return { zoom: next ?? tab.zoom };
-      });
+      const tab = tabsRef.current.find((t) => t.id === id);
+      if (!tab) return;
+      const zoom = direction === 0 ? 1 : stepZoom(tab.zoom, direction);
+      // A key held down steps again before the next render: from here.
+      tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, zoom } : t));
+      updateTab(id, { zoom });
+      announceZoom(windowId, zoom);
     },
-    [updateTab],
+    [updateTab, windowId],
   );
 
   /**
@@ -2164,6 +2285,10 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
         case 'zoom-reset':
           zoomTab(tab.id, 0);
           break;
+        case 'app-zoom':
+          // Ctrl+Shift+= / - / 0: the tab's zoom here, as Ctrl+= is.
+          zoomTab(tab.id, shortcut.step);
+          break;
         case 'fullscreen':
           views.current.get(tab.id)?.toggleFullscreen();
           break;
@@ -2393,6 +2518,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             key={tab.tor ? `${tab.id}:tor` : tab.id}
             id={tab.id}
             initialSrc={tab.initialSrc}
+            adoptPage={tab.adoptPage}
+            assistantWindow={assistant}
             zoom={tab.zoom}
             partition={tab.tor ? WEBBROWSER_TOR_PARTITION : tabPartition}
             isPrivate={isPrivate}
@@ -2461,6 +2588,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             onClearAll={clearFinishedDownloads}
           />
         )}
+        <AssistantTabNotice wcId={activeTab.wcId} />
         </div>
         {commentsShown && (
           <CommentsPane
@@ -3353,6 +3481,16 @@ function audioLabel(label: string, audio: TabAudio): string {
 
 /** A tab's favicon, or its glyph while it has none. */
 function TabIcon({ tab, icon, className }: { tab: Tab; icon: string | null; className?: string }) {
+  // The Assistant at work in it, or waiting on the user there.
+  const assistant = useAssistantInTab(tab.wcId);
+  if (assistant && (assistant.working || assistant.handoff)) {
+    return (
+      <Sparkles
+        aria-label={assistant.handoff ? 'The Assistant needs you here' : 'The Assistant is using this tab'}
+        className={cn('size-4 shrink-0 text-ink-accent motion-safe:animate-pulse', className)}
+      />
+    );
+  }
   return icon ? (
     <img src={icon} alt="" aria-hidden draggable={false} className={cn('size-4 shrink-0', className)} />
   ) : (
@@ -4197,9 +4335,9 @@ function formatBytes(n: number): string {
 
 /**
  * A Chrome-style shelf floating over the bottom of the page, listing this
- * window's downloads. Files are already being saved to ~/Downloads by the
- * main process; the shelf makes that visible and offers open / show-in-folder
- * once a download completes. It floats rather than taking a row of the
+ * window's downloads. Main saves the files where the user picked (or to
+ * ~/Downloads); the shelf makes that visible, says why one failed, and offers
+ * open / show-in-folder once a download completes. It floats rather than taking a row of the
  * window, so the page under it is never resized by a download starting or
  * the shelf being cleared.
  */
@@ -4350,6 +4488,8 @@ function DownloadChip({
 const TabSurface = memo(function TabSurface({
   id,
   initialSrc,
+  adoptPage,
+  assistantWindow,
   zoom,
   partition,
   isPrivate,
@@ -4387,6 +4527,10 @@ const TabSurface = memo(function TabSurface({
 }: {
   id: string;
   initialSrc: string;
+  /** A live page from another window to show instead of loading `initialSrc`. Fixed. */
+  adoptPage: GuestHandoff | null;
+  /** The window is the Assistant's, whose pages Din always draws itself. */
+  assistantWindow: boolean;
   /** The tab's page zoom; 1 is 100%. */
   zoom: number;
   /** Session partition for this tab's surface (private windows override it). */
@@ -4447,6 +4591,13 @@ const TabSurface = memo(function TabSurface({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [resizing, setResizing] = useState(false);
+  // The tab's page is one Din draws itself (src/platform/offscreenPage.ts),
+  // where it can be: the keyboard stays in the desktop, so nothing the
+  // Assistant does in a page of its own can take it from the user's, and a
+  // page moves between windows as it is. The Assistant's always are; the
+  // user's unless Browser Settings says otherwise (src/lib/browserPages.ts).
+  // Decided when the surface is made, and kept for its life.
+  const [offscreen] = useState(() => offscreenPagesAvailable() && (assistantWindow || getDrawPages()));
 
   const onLoadStart = useCallback(
     () => onEvent(id, { kind: 'loading', value: true }),
@@ -4481,8 +4632,12 @@ const TabSurface = memo(function TabSurface({
     (wcId: number) => onEvent(id, { kind: 'webContentsId', value: wcId }),
     [id, onEvent],
   );
+  const viewHandle = useRef<BrowserViewHandle | null>(null);
   const ref = useCallback(
-    (handle: BrowserViewHandle | null) => onRegister(id, handle),
+    (handle: BrowserViewHandle | null) => {
+      viewHandle.current = handle;
+      onRegister(id, handle);
+    },
     [id, onRegister],
   );
   const onReady = useCallback(() => onDevtoolsReady(id), [id, onDevtoolsReady]);
@@ -4542,6 +4697,8 @@ const TabSurface = memo(function TabSurface({
         <BrowserView
           ref={ref}
           src={initialSrc}
+          offscreen={offscreen}
+          adopt={adoptPage}
           partition={partition}
           pageZoom={zoom}
           hidden={!active}
@@ -4596,6 +4753,8 @@ const TabSurface = memo(function TabSurface({
         {/* A site asking for a username and password (HTTP authentication),
             in this tab alone, so the others stay a click away. */}
         <SignInPage wcId={devtoolsWcId} active={active} />
+        {/* The page's alert(), confirm() or prompt(), over this tab alone. */}
+        <PageDialog wcId={devtoolsWcId} active={active} onDone={() => viewHandle.current?.focus()} />
         {/* A site the user limited, over whatever the tab was on before it
             tried to go there (electron/site-limits.mts). */}
         <SiteLimitPage wcId={devtoolsWcId} closeLabel="Close tab" onClose={() => onCloseTab(id)} />

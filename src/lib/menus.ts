@@ -24,6 +24,8 @@ export interface MenusBridge {
   onShow(callback: (menu: ShownMenu) => void): () => void;
   pick(token: number, id: string): void;
   close(token: number): void;
+  /** A menu main has put away. Absent from an older host. */
+  onDismiss?(callback: (token: number) => void): () => void;
 }
 
 declare global {

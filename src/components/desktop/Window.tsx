@@ -30,7 +30,7 @@ import {
 } from '@/contexts/WindowChromeContext';
 import { isDarkThemeColor, normalizeThemeColor, themeColorAlpha, themeColorTokens } from '@/lib/themeColor';
 import { useSuperHeld } from '@/lib/superKey';
-import { beginWindowGesture, endWindowGesture } from '@/lib/windowGestures';
+import { beginWindowGesture, endWindowGesture, holdWindowPointer, releaseWindowPointer } from '@/lib/windowGestures';
 import { registerWindowChrome, TEAR_AWAY_PX } from '@/lib/windowChromes';
 import {
   createModel,
@@ -48,7 +48,7 @@ import {
 import { useAppContext } from '@/hooks/useAppContext';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
-import { useWorkAreas } from '@/contexts/MonitorsContext';
+import { useMonitors, useWorkAreas } from '@/contexts/MonitorsContext';
 import { homeArea, MIN_HEIGHT, MIN_WIDTH, windowRect, type WindowState } from '@/hooks/useWindows';
 import { useWorkspaceTransition } from '@/lib/workspaceTransition';
 import { WINDOW_GESTURE_ATTR } from '@/shared/liquidGlass';
@@ -56,6 +56,7 @@ import type { ResizeEdges } from '@/lib/tiling';
 import { setNativeFullscreen } from '@/lib/nativeDisplay';
 import {
   areaFor,
+  assistantPlace,
   areaNear,
   EVEN_SPLIT,
   hasNeighbor,
@@ -71,6 +72,10 @@ import {
 import { guestElements, isGuestElement, isGuestFullscreen } from '@/platform/guest';
 import { isTextEntry } from '@/shared/caret';
 import { prefersReducedMotion } from '@/shared/reducedMotion';
+import { useWindowZoom } from '@/lib/appZoom';
+import { OverlayZoom } from '@/components/ui/overlayZoom';
+import { ZoomHud } from '@/components/desktop/ZoomHud';
+import { screenRect } from '@/lib/monitors';
 
 /**
  * Dragging with the pointer within this many pixels of a monitor's top edge
@@ -249,6 +254,13 @@ interface PlayedEffect {
  * several leaving at once in their order.
  */
 const DEPARTING_Z = 1_000_000;
+/**
+ * Where the Assistant's windows, out of sight, are painted: over every
+ * other window. The compositor drives a page's frames only while it draws
+ * it, so one covered by a window (or wholly transparent, or off the screen)
+ * runs at a frame a second, and what it's doing stalls.
+ */
+const ASSISTANT_Z = 2 * DEPARTING_Z;
 
 /**
  * The menu bar's height (its h-9). A window maximized on the monitor the bar
@@ -312,8 +324,8 @@ function dockTarget(workspace: HTMLElement | null, dockId: string, edge: DockEdg
   const wsTop = ws?.top ?? 0;
   const tile = getDockTileRect(dockId, edge);
   if (tile) return { x: tile.x - wsLeft, y: tile.y - wsTop, width: tile.width, height: tile.height, edge };
-  const w = ws?.width ?? window.innerWidth;
-  const h = ws?.height ?? window.innerHeight;
+  const w = ws?.width ?? screenRect().width;
+  const h = ws?.height ?? screenRect().height;
   const size = 80;
   switch (edge) {
     case 'top':
@@ -331,20 +343,37 @@ function hasCaptureBridge(): boolean {
   return !!getScreenshotBridge()?.captureRegion;
 }
 
+/** A window's snapshot: the image (its `src` the capture's data URL) and, decoded, its bitmap, which its taker closes. */
+interface Capture {
+  image: HTMLImageElement;
+  bitmap: ImageBitmap | null;
+}
+
 /**
  * Snapshot the element as it's on screen now, decoded. Null without the
- * shell's capture bridge (a plain browser).
+ * shell's capture bridge (a plain browser). Decoded off the main thread into
+ * a bitmap, which the effect uploads as it is: from the <img>, WebGL decoded
+ * the JPEG again on the main thread (3 ms a time, twice) before the first
+ * frame. The <img> is decoded only if the bitmap can't be made.
  */
-function captureSection(el: HTMLElement): Promise<HTMLImageElement> | null {
+function captureSection(el: HTMLElement): Promise<Capture> | null {
   const bridge = getScreenshotBridge();
   const captureRegion = bridge?.captureRegion?.bind(bridge);
   if (!captureRegion) return null;
   const r = el.getBoundingClientRect();
   return captureRegion({ x: r.left, y: r.top, width: r.width, height: r.height }).then(async (shot) => {
-    const snapshot = new Image();
-    snapshot.src = shot.dataUrl;
-    await snapshot.decode();
-    return snapshot;
+    const image = new Image();
+    image.src = shot.dataUrl;
+    // From the data URL's bytes, not fetch(): the desktop's CSP has no data: in connect-src.
+    const bitmap = await Promise.resolve()
+      .then(() => {
+        const comma = shot.dataUrl.indexOf(',');
+        const type = shot.dataUrl.slice(5, shot.dataUrl.indexOf(';'));
+        return createImageBitmap(new Blob([Uint8Array.fromBase64(shot.dataUrl.slice(comma + 1))], { type }));
+      })
+      .catch(() => null);
+    if (!bitmap) await image.decode();
+    return { image, bitmap };
   });
 }
 
@@ -456,6 +485,8 @@ export const Window = memo(function Window({
   const { config } = useAppContext();
   // The Dock always sits along the bottom; the taskbar along any edge.
   const dockEdge: DockEdge = config.desktopLayout === 'taskbar' ? config.taskbarPosition : 'bottom';
+  // Whether minimized windows have a Dock tile or taskbar button to go to.
+  const hasDock = config.desktopLayout !== 'menu-bar';
   // Whether closing plays an effect on a snapshot rather than the CSS pop,
   // decided here so the close classes and the close effect agree.
   const closeWithEngine =
@@ -466,6 +497,9 @@ export const Window = memo(function Window({
   const renderedZ = win.closing ? DEPARTING_Z + stackZ : stackZ;
   const { getApp } = useInstalledApps();
   const app = getApp(win.appId);
+  // The app's own zoom (Ctrl+Shift+= / Ctrl+Shift+-): the content's, and
+  // the menus and dialogs it opens on the desktop's layer.
+  const zoom = useWindowZoom(win.id, app);
   /** The Dock tile it minimizes into. */
   const dockId = windowTile(win, getApp);
   const xid = win.params?.xid;
@@ -475,6 +509,10 @@ export const Window = memo(function Window({
     return () => setNativeFullscreen(xid, false);
   }, [xid, win.presentation]);
   const areas = useWorkAreas();
+  const monitors = useMonitors();
+  // Where the Assistant's windows are drawn, out of the user's sight, if
+  // din-shell's window has a place for them.
+  const assistantArea = win.assistant ? assistantPlace(monitors, areas) : null;
   // Its monitor is going to or from its workspace: it shows the whole way
   // (src/lib/workspaceTransition.ts), whichever of the two the monitor has.
   const transition = useWorkspaceTransition();
@@ -913,6 +951,39 @@ export const Window = memo(function Window({
     // effect owns the transform from here.
     stopWobble(false);
 
+    // With the menu bar alone there's no Dock tile for it to go into: it
+    // fades and shrinks away where it is, and comes back as a new window
+    // opens, the same fade and zoom.
+    if (!hasDock) {
+      if (minimizing) {
+        el.style.visibility = 'visible';
+        el.style.zIndex = String(DEPARTING_Z + stackZ);
+      }
+      el.style.pointerEvents = 'none';
+      const shown = { opacity: 1, scale: '1' };
+      const gone = { opacity: 0, scale: '0.95' };
+      const fade = el.animate(minimizing ? [shown, gone] : [gone, shown], {
+        duration: 200,
+        easing: minimizing ? 'ease-in' : 'ease-out',
+      });
+      const finish = () => {
+        el.style.pointerEvents = '';
+        // Hand visibility back to the React-committed value.
+        el.style.visibility = minimizing ? 'hidden' : '';
+        settleZ();
+      };
+      const cancel = () => {
+        fade.cancel();
+        finish();
+      };
+      animCancel.current = cancel;
+      fade.onfinish = () => {
+        if (animCancel.current === cancel) animCancel.current = null;
+        finish();
+      };
+      return;
+    }
+
     // The rendered rect in workspace coordinates. Offsets rather than the
     // stored geometry, so maximized/tiled windows - whose layout is
     // CSS-percentage-driven - measure correctly; visibility:hidden keeps
@@ -1040,24 +1111,21 @@ export const Window = memo(function Window({
         settleZ();
       };
       capture
-        .then((snapshot) => {
-          if (cancelled) return;
+        .then(({ image, bitmap }) => {
+          if (cancelled) {
+            bitmap?.close();
+            return;
+          }
           capturing.current = false;
           dropSnapshot();
-          snapshotRef.current = snapshot;
-          playSnapshot(snapshot);
+          snapshotRef.current = image;
+          bitmapRef.current = bitmap;
+          playSnapshot(image, bitmap);
           // Kept for the next run too, should Din stop before it's restored;
           // once the effect is over, so as not to hold it up.
           window.setTimeout(() => {
-            if (snapshotRef.current === snapshot) keepWindowSnapshot(win.id, snapshot.src);
+            if (snapshotRef.current === image) keepWindowSnapshot(win.id, image.src);
           }, 1000);
-          void createImageBitmap(snapshot).then(
-            (bitmap) => {
-              if (snapshotRef.current === snapshot && !bitmapRef.current) bitmapRef.current = bitmap;
-              else bitmap.close();
-            },
-            () => {},
-          );
         })
         .catch(() => {
           if (cancelled) return;
@@ -1097,9 +1165,9 @@ export const Window = memo(function Window({
     }
 
     runLiveGenie();
-    // config.minimizeEffect and dockEdge are read when the flag flips, and
+    // config.minimizeEffect, dockEdge and hasDock are read when the flag flips, and
     // a change to them alone returns at the guard above.
-  }, [win.minimized, win.id, dockId, stackZ, config.minimizeEffect, dockEdge, beginGesture, endGesture, stopWobble, dropSnapshot]);
+  }, [win.minimized, win.id, dockId, stackZ, config.minimizeEffect, dockEdge, hasDock, beginGesture, endGesture, stopWobble, dropSnapshot]);
 
   // Maximize/restore/tile transitions FLIP from the previous committed rect
   // to the new one: React swaps the geometry instantly (CSS percentages or
@@ -1258,12 +1326,15 @@ export const Window = memo(function Window({
       window.clearTimeout(safety);
     };
     capture
-      .then((snapshot) => {
-        if (cancelled) return;
+      .then(({ image, bitmap }) => {
+        if (cancelled) {
+          bitmap?.close();
+          return;
+        }
         const strip = stripHeightOf(stripRef.current);
         const played = runWindowEffect(
           parent,
-          withStrip(snapshot, strip, winRect.width),
+          withStrip(bitmap ?? image, strip, winRect.width),
           effect,
           withStripRect(winRect, strip),
           null,
@@ -1272,6 +1343,8 @@ export const Window = memo(function Window({
           newSeed(),
           () => destroy(win.id),
         );
+        // On the GPU now, if it played.
+        bitmap?.close();
         if (played) el.style.visibility = 'hidden';
         else destroy(win.id);
       })
@@ -1313,9 +1386,13 @@ export const Window = memo(function Window({
         const seed = newSeed();
         let cancelled = false;
         let current: (() => void) | null = null;
+        // The snapshot's bitmap, played out and then back in, closed once it's back or called off.
+        let bitmap: ImageBitmap | null = null;
         const show = () => {
           el.style.visibility = '';
           el.style.pointerEvents = '';
+          bitmap?.close();
+          bitmap = null;
         };
         const done = () => {
           animCancel.current = null;
@@ -1329,9 +1406,13 @@ export const Window = memo(function Window({
         };
         capture
           .then((shot) => {
-            if (cancelled) return;
+            if (cancelled) {
+              shot.bitmap?.close();
+              return;
+            }
+            bitmap = shot.bitmap;
             const strip = stripHeightOf(stripRef.current);
-            const snapshot = withStrip(shot, strip, winRect.width);
+            const snapshot = withStrip(shot.bitmap ?? shot.image, strip, winRect.width);
             const rect = withStripRect(winRect, strip);
             current = runWindowEffect(parent, snapshot, effect, rect, target, 'out', stackZ, seed, () => {
               // Gone for a beat, then back.
@@ -1358,6 +1439,8 @@ export const Window = memo(function Window({
    */
   const startDrag = useCallback(
     (e: ChromePoint) => {
+      // The Assistant's windows are out of the user's reach.
+      if (win.assistant) return;
       focus(win.id);
       const ws = sectionRef.current?.parentElement?.getBoundingClientRect();
       const wsLeft = ws?.left ?? 0;
@@ -1478,7 +1561,7 @@ export const Window = memo(function Window({
       // context menu) bubble here through React, but aren't on the title bar.
       if (!(e.currentTarget as HTMLElement).contains(target)) return;
       startDrag(e);
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      holdWindowPointer(e.currentTarget as HTMLElement, e.pointerId);
     },
     [startDrag],
   );
@@ -1775,7 +1858,7 @@ export const Window = memo(function Window({
    */
   const startResize = useCallback(
     (dir: ResizeDir, e: ChromePoint) => {
-      if (win.maximized || win.zoomed) return false;
+      if (win.maximized || win.zoomed || win.assistant) return false;
       if (win.tiled) {
         focus(win.id);
         stopWobble(false);
@@ -1813,13 +1896,13 @@ export const Window = memo(function Window({
       beginGesture();
       return true;
     },
-    [focus, win.id, win.x, win.y, win.width, win.height, win.maximized, win.zoomed, win.snapped, win.split, win.monitor, win.tiled, beginGesture, stopWobble],
+    [focus, win.id, win.x, win.y, win.width, win.height, win.maximized, win.zoomed, win.assistant, win.snapped, win.split, win.monitor, win.tiled, beginGesture, stopWobble],
   );
 
   const onResizePointerDown = useCallback(
     (dir: ResizeDir) => (e: React.PointerEvent) => {
       e.stopPropagation();
-      if (startResize(dir, e)) (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      if (startResize(dir, e)) holdWindowPointer(e.currentTarget as HTMLElement, e.pointerId);
     },
     [startResize],
   );
@@ -1953,7 +2036,7 @@ export const Window = memo(function Window({
       } else {
         return;
       }
-      layer.setPointerCapture(e.pointerId);
+      holdWindowPointer(layer, e.pointerId);
       setSuperDragging(true);
     },
     [startDrag, startResize],
@@ -1975,6 +2058,42 @@ export const Window = memo(function Window({
     },
     [onResizePointerUp, onSuperPointerUp],
   );
+
+  // A window going back to the Assistant (Hand back) ends whatever gesture
+  // the user had going on it. A drag or resize writes the window's place
+  // straight onto its element, and React, which has already drawn it in the
+  // Assistant's area and has nothing new to write there, would leave it so:
+  // let go, a drag put the window back on the user's screen, at full opacity
+  // and taking no clicks, until it next changed state. A resize is kept, a
+  // drag dropped where it began, and the window put where React has it.
+  const assistant = win.assistant === true;
+  const wasAssistant = useRef(assistant);
+  useLayoutEffect(() => {
+    const became = assistant && !wasAssistant.current;
+    wasAssistant.current = assistant;
+    if (!became) return;
+    const drag = dragState.current;
+    const resizing = resizeState.current !== null;
+    const wobbling = wobblyRef.current !== null;
+    if (!drag && !resizing && !wobbling) return;
+    if (resizing) endResize();
+    dragState.current = null;
+    if (drag?.dwell) window.clearTimeout(drag.dwell.timer);
+    setSnapHint(null);
+    setSuperDragging(false);
+    stopWobble(false);
+    endGesture();
+    if (drag || resizing) releaseWindowPointer();
+    const el = sectionRef.current;
+    if (!el) return;
+    const at = assistantArea ?? windowRect(win, areas);
+    el.style.transform = '';
+    el.style.transformOrigin = '';
+    el.style.left = `${at.x}px`;
+    el.style.top = `${at.y}px`;
+    el.style.width = `${at.width}px`;
+    el.style.height = `${at.height}px`;
+  }, [assistant, assistantArea, areas, win, endResize, stopWobble, endGesture]);
 
   // An app that draws its own title bar (WindowChromeContext) runs the same
   // gestures from its own. The context value is stable, so apps never
@@ -2011,7 +2130,9 @@ export const Window = memo(function Window({
   // Maximized/tiled windows fill (half) their monitor's work area; the
   // window's own x/y/width/height keep their pre-snap values. A normal
   // window renders at its stored geometry.
-  const rect = windowRect(win, areas);
+  // One of the Assistant's is drawn in its area, whatever its own geometry,
+  // which stays where handToUser brings it from.
+  const rect = assistantArea ?? windowRect(win, areas);
   const geometry: React.CSSProperties = {
     left: rect.x,
     top: rect.y,
@@ -2028,7 +2149,16 @@ export const Window = memo(function Window({
   // visibilityState, that is what stops Chromium painting it and running its
   // requestAnimationFrame loops.
   // So is a window on a workspace its monitor isn't showing, or going to.
-  if (win.minimized || away || hiddenBehind) geometry.visibility = 'hidden';
+  // One of the Assistant's isn't: hidden, its pages would stop drawing and
+  // their timers slow to a crawl. Where din-shell's window has the
+  // Assistant's area, beside the screens and on none of them, it's drawn
+  // there, as any window is, above any of the user's that strays in. Where
+  // it hasn't (the windowed dev shell, another compositor), it's drawn over
+  // everything instead, too faint to change a pixel by more than a step of
+  // 255 (any fainter and the compositor skips it, which slows it as hiding
+  // would), letting the pointer through (its classes below).
+  if (win.assistant) geometry.zIndex = ASSISTANT_Z;
+  else if (win.minimized || away || hiddenBehind) geometry.visibility = 'hidden';
   // Glass of the accent's color (accentLayer below) leaves the window clear.
   const frostedAccent = win.accent !== null && accentAlpha < 1 && !win.frameless;
   if (win.accent && !win.frameless && !frostedAccent) geometry.backgroundColor = win.accent;
@@ -2107,6 +2237,7 @@ export const Window = memo(function Window({
       aria-label={title}
       // Read as "Mail, window" rather than as a region of the page.
       aria-roledescription="window"
+      aria-hidden={win.assistant || undefined}
       data-window-id={win.id}
       data-tiled={win.tiled && !win.maximized ? '' : undefined}
       data-snap-monitor={snapped ? (win.monitor ?? undefined) : undefined}
@@ -2144,6 +2275,19 @@ export const Window = memo(function Window({
       // remembers the guest as the last-focused element. Iframes raise from
       // the window blur listener above.
       onFocus={(e) => {
+        // One of the Assistant's never has the keyboard: a page of its
+        // taking it (the Assistant's click, a page's own autofocus) gives it
+        // straight back, before what the user types next goes there.
+        if (win.assistant) {
+          const back = e.relatedTarget;
+          const taken = e.target;
+          setTimeout(() => {
+            if (document.activeElement !== taken) return;
+            if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+            else if (taken instanceof HTMLElement) taken.blur();
+          }, 0);
+          return;
+        }
         if (e.target instanceof HTMLElement) lastFocused.current = e.target;
         focus(win.id);
       }}
@@ -2178,6 +2322,11 @@ export const Window = memo(function Window({
         // Not clipped, so the resize handles can reach past the edges; the
         // title bar and the content round their own corners instead.
         'absolute flex flex-col',
+        // The Assistant's, out of sight: important, so no open animation's
+        // keyframes show it. Nor its glass: blurring all that's under it is
+        // work for nothing. Faint only where it's over the user's screens.
+        win.assistant && 'pointer-events-none! [&,&_*]:[backdrop-filter:none]!',
+        win.assistant && !assistantArea && 'opacity-[0.002]!',
         // Open/close animations: a quick macOS-style pop in (fade + zoom
         // from 95%) on mount, and its reverse on close - swapping the
         // classes restarts the element's animation as the exit. CSS
@@ -2292,10 +2441,16 @@ export const Window = memo(function Window({
 
       <div
         className={cn(
-          'relative flex-1 overflow-hidden',
+          // Clipped, never scrolled: a zoomed window's content can be taller
+          // than it, and a focus or scrollIntoView inside would otherwise
+          // scroll the app's own title bar out of the window. Not a scroll
+          // container, so its height is the window's only with min-h-0.
+          'relative min-h-0 flex-1 overflow-clip',
           ownsHeader || frameless ? 'rounded-[inherit]' : 'rounded-b-[inherit]',
         )}
+        style={zoom === 1 ? undefined : { zoom }}
       >
+        <OverlayZoom.Provider value={zoom}>
         <WindowOwnHeaderContext.Provider value={setOwnHeader}>
         <WindowFocusContext.Provider value={isTop}>
           <WindowTitlebarContext.Provider value={setTitlebar}>
@@ -2307,7 +2462,7 @@ export const Window = memo(function Window({
                         while an app's chunk loads on its first launch. */}
                     <WindowAppContext.Provider value={app.id}>
                       <WindowIdContext.Provider value={win.id}>
-                      <WindowVisibleContext.Provider value={!win.minimized && !away && !hiddenBehind}>
+                      <WindowVisibleContext.Provider value={!win.minimized && (!away || win.assistant === true) && !hiddenBehind}>
                         <Suspense
                           fallback={<div className="size-full animate-pulse bg-muted/40" />}
                         >
@@ -2323,8 +2478,10 @@ export const Window = memo(function Window({
           </WindowTitlebarContext.Provider>
         </WindowFocusContext.Provider>
         </WindowOwnHeaderContext.Provider>
+        </OverlayZoom.Provider>
       </div>
       </WindowFrameContext.Provider>
+      <ZoomHud windowId={win.id} />
 
       {/* A tiled window's edges move the splits of its layout, and the
           tiles beside it with them; a snapped one resizes only at the edges

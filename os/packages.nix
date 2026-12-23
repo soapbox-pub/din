@@ -39,8 +39,10 @@ let
       # the app preload (and the caret finder into power mode's) by
       # build-din-runtime.mjs, and the built-in widgets by
       # build-widgets.mjs; runtime-deps.mjs lists Electron main's runtime
-      # modules (below). `scripts` itself must pass for its files to.
+      # modules (below); patch-deps.mjs fixes packages in node_modules
+      # first. `scripts` itself must pass for its files to.
       || rel == "scripts"
+      || rel == "scripts/patch-deps.mjs"
       || rel == "scripts/build-electron.mjs"
       || rel == "scripts/build-adblock-engine.mjs"
       || rel == "scripts/adblock-engine-entry.js"
@@ -56,7 +58,7 @@ let
     pname = "din";
     version = "0.1.0";
     src = din-src;
-    npmDepsHash = "sha256-Q4HrkLp2vVUi6v5vIpMUJkzncKvf5bDOmsATIFNUPl0=";
+    npmDepsHash = "sha256-xq2GE0I+8FXdQewpaofYJyurl8Fnl8wtLpwRoUkCh7Y=";
 
     # The electron npm package (used by `npm run dev` on dev machines) tries
     # to download its binary in a postinstall hook; the VM uses nixpkgs
@@ -66,6 +68,9 @@ let
     # The package.json scripts run `npm i` (network); run vite directly instead.
     buildPhase = ''
       runHook preBuild
+      # Fixes to packages upstream hasn't released, which package.json's
+      # postinstall applies elsewhere; npm ci here runs no scripts.
+      node scripts/patch-deps.mjs
       npm exec -- vite build -l error
       node scripts/build-electron.mjs
       node scripts/build-adblock-engine.mjs
@@ -90,6 +95,8 @@ let
       # USB Flasher's helper, run with `sudo -A` off DinOS (electron/usb-flasher.mts).
       install -m555 electron/din-flash.sh $out/share/din/din-flash.sh
       install -m555 electron/quickshare-bt.py $out/share/din/quickshare-bt.py
+      # The Assistant's screen's keyboard (electron/agent-screen.mts).
+      install -m555 electron/virtual-keyboard.py $out/share/din/virtual-keyboard.py
       # Publisher's INDD reader (electron/indd.mts), committed prebuilt.
       install -m444 electron/indd.wasm $out/share/din/indd.wasm
       # The ad blocker's extension, with its engine bundle built above.

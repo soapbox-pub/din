@@ -33,12 +33,49 @@ import { app, ipcMain, session } from 'electron';
 import { connectivityState } from './captive-portal.mts';
 import { setOnionProxyTorPort, startOnionProxy } from './onion-proxy.mts';
 import { HOTSPOT_IFACE, withoutHotspot } from './quickshare-hotspot.mts';
-import { CommandError, runCommand } from './system.mts';
+import { CommandError, runCommand, watchCommand } from './system.mts';
+import { DBusConnection } from './dbus.mts';
 
 type AssertSender = (event: Electron.IpcMainInvokeEvent) => void;
 
 const NMCLI_TIMEOUT_MS = 15_000;
 const NMCLI_CONNECT_TIMEOUT_MS = 60_000;
+
+const SYSTEM_BUS = process.env.DBUS_SYSTEM_BUS_ADDRESS || 'unix:path=/run/dbus/system_bus_socket';
+const NM = 'org.freedesktop.NetworkManager';
+const NM_PATH = '/org/freedesktop/NetworkManager';
+const NM_RECONNECT_MS = 5_000;
+
+/**
+ * Call `onChange` whenever NetworkManager's networking changes: its state,
+ * connectivity, active connections, a device's state, devices and saved
+ * connections coming and going, or NetworkManager itself starting or
+ * stopping. The same events `nmcli monitor` prints, heard on the system bus
+ * directly: as a process of its own, nmcli cost 3-5 MB for as long as Din
+ * ran. Where there's no system bus to listen on, `nmcli monitor` it is.
+ */
+export function watchNetworkManager(onChange: () => void): void {
+  const listen = async (): Promise<void> => {
+    const bus = await DBusConnection.connect(SYSTEM_BUS);
+    if (!bus) {
+      watchCommand('network', 'nmcli', ['monitor'], onChange);
+      return;
+    }
+    bus.onClose = () => setTimeout(() => void listen(), NM_RECONNECT_MS).unref();
+    bus.subscribe({ interface: NM, member: 'StateChanged', path: NM_PATH }, onChange);
+    bus.subscribe({ interface: NM, member: 'DeviceAdded', path: NM_PATH }, onChange);
+    bus.subscribe({ interface: NM, member: 'DeviceRemoved', path: NM_PATH }, onChange);
+    bus.subscribe({ interface: 'org.freedesktop.DBus.Properties', member: 'PropertiesChanged', path: NM_PATH }, onChange);
+    bus.subscribe({ interface: `${NM}.Device`, member: 'StateChanged' }, onChange);
+    bus.subscribe({ interface: `${NM}.Settings`, member: 'NewConnection' }, onChange);
+    bus.subscribe({ interface: `${NM}.Settings`, member: 'ConnectionRemoved' }, onChange);
+    bus.subscribe({ sender: 'org.freedesktop.DBus', interface: 'org.freedesktop.DBus', member: 'NameOwnerChanged' }, (message) => {
+      if (message.body[0] === NM) onChange();
+    });
+  };
+  void listen();
+}
+
 const WIFI_TYPE = '802-11-wireless';
 
 function messageOf(error: unknown): string {

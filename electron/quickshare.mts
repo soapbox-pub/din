@@ -48,11 +48,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
 import { onBluetoothChanged } from './bluetooth.mts';
 import { DBusConnection, DBusError, unwrap, Variant, type Message } from './dbus.mts';
+import { computerName } from './hostname.mts';
 import { connectedFilePhones, fileSender, onPhonesChanged } from './phone.mts';
 import {
   advertiseOverBluetooth,
@@ -157,7 +157,7 @@ function randomEndpointId(): Buffer {
 }
 
 function deviceName(): string {
-  let name = os.hostname().trim() || 'Din';
+  let name = computerName().trim() || 'Din';
   while (Buffer.byteLength(name) > 64) name = name.slice(0, -1);
   return name;
 }

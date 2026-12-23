@@ -1,4 +1,5 @@
 import {
+  describeRemoteLogin,
   describeRule,
   featurePortsAllowed,
   FIREWALL_PROTOCOLS,
@@ -25,17 +26,35 @@ function ruleKey(args: Args): FirewallRuleKey {
 
 export const firewallArea: Area = {
   name: 'firewall',
-  summary: 'The ports other devices may connect to (DinOS, or firewalld)',
+  summary: 'The ports other devices may connect to (DinOS, or firewalld), and Remote Login over SSH (DinOS)',
   commands: [
-    command('firewall', 'status', 'Whether the firewall is on, and the ports let in', [], async () => {
+    command('firewall', 'status', 'Whether the firewall is on, the ports let in, and Remote Login', [], async () => {
       const status = await call(firewall().status());
       return {
         data: status,
         text: [
           !status.canChange ? 'Din doesn’t manage this computer’s firewall' : status.active === false ? 'firewall: off' : 'firewall: on',
+          ...(status.remoteLogin ? [`remote login: ${describeRemoteLogin(status.remoteLogin)}`] : []),
           ...status.rules.map((r) => `${describeRule(r)}${r.name ? `  ${r.name}` : ''}`),
         ].join('\n'),
       };
+    }),
+    command('firewall', 'remote-login', 'Turn Remote Login, the SSH server (keys only), on or off, as Settings → Firewall does (asks on screen before turning it on)', [
+      { name: 'on', type: 'boolean', positional: true, help: 'on or off' },
+    ], async (args, ctx) => {
+      const on = args.bool('on');
+      const status = await call(firewall().status());
+      if (!status.remoteLogin) throw new CommandError('Only on DinOS: use your system’s own settings for its SSH server');
+      if (on && !status.remoteLogin.enabled) {
+        const ok = await ctx.confirm({
+          title: 'Let other devices log in to this computer over SSH?',
+          description: `Anyone with a key in ~/.ssh/authorized_keys can then log in as ${status.remoteLogin.user}, from your network, or from the internet if this computer is reachable from it. Passwords aren’t accepted.`,
+          action: 'Turn On',
+        });
+        if (!ok) throw new CommandError('You didn’t allow it');
+      }
+      const next = await call(firewall().setRemoteLogin(on));
+      return { data: next.remoteLogin, text: `remote login: ${next.remoteLogin ? describeRemoteLogin(next.remoteLogin) : on ? 'on' : 'off'}` };
     }),
     command('firewall', 'allow', 'Let other devices connect to a port, as Settings’ Allow does (asks on screen first)', [
       PORTS,

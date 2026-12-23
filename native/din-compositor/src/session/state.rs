@@ -1,11 +1,12 @@
 //! The session's state, and the protocol handlers that aren't about windows
 //! (shell.rs) or the wlroots extras (their own modules).
 
-use std::{os::fd::OwnedFd, sync::OnceLock};
+use std::{os::fd::OwnedFd, sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}}};
 
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
+        input::Keycode,
         renderer::{ImportDma, ImportMemWl},
     },
     delegate_data_control, delegate_dmabuf, delegate_fractional_scale, delegate_output,
@@ -14,7 +15,7 @@ use smithay::{
     desktop::{PopupManager, Space, Window},
     input::{
         Seat, SeatHandler, SeatState,
-        keyboard::{Keysym, XkbConfig},
+        keyboard::XkbConfig,
         pointer::{CursorImageStatus, CursorImageSurfaceData, PointerHandle},
     },
     reexports::{
@@ -25,12 +26,13 @@ use smithay::{
             protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
         },
     },
-    utils::{Clock, Logical, Monotonic, Point, Rectangle},
+    utils::{Clock, Logical, Monotonic, Point, Rectangle, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorState, with_states},
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState},
+        input_method::{InputMethodManagerState, PopupSurface},
         output::{OutputHandler, OutputManagerState},
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState, with_pointer_constraint},
         pointer_gestures::PointerGesturesState,
@@ -48,6 +50,7 @@ use smithay::{
         shell::xdg::{XdgShellState, decoration::XdgDecorationState},
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
     },
@@ -55,7 +58,7 @@ use smithay::{
 
 use tracing::{info, warn};
 
-use super::{accessibility, cursor, direct, drm, gamma, hotkeys, layouts, mouse, output_management, screencopy, shake, shell, virtual_output, virtual_pointer};
+use super::{accessibility, cursor, direct, drm, gamma, hotkeys, ime, layouts, mouse, output_management, screencopy, shake, shell, virtual_output, virtual_pointer};
 
 /// CLOCK_MONOTONIC, the clock presentation times are in.
 const CLOCK_MONOTONIC: u32 = 1;
@@ -63,6 +66,8 @@ const CLOCK_MONOTONIC: u32 = 1;
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Dedicated input method connection, with its disconnect flag.
+    pub input_method: Option<Arc<AtomicBool>>,
     /// Its process, for the log when it goes.
     pub pid: OnceLock<i32>,
 }
@@ -74,6 +79,9 @@ impl ClientData for ClientState {
     /// "Closed" is either the client hanging up or this side giving up on
     /// it (events it didn't read past the buffer's limit, see mod.rs).
     fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
+        if let Some(flag) = &self.input_method {
+            flag.store(true, Ordering::Relaxed);
+        }
         let pid = self.pid.get().copied().unwrap_or(0);
         match reason {
             DisconnectReason::ConnectionClosed => info!("client {pid}: connection closed"),
@@ -91,6 +99,7 @@ pub struct DndIcon {
 // Some protocol states are only kept for the globals they hold.
 #[allow(dead_code)]
 pub struct State {
+    display: Option<Display<State>>,
     pub dh: DisplayHandle,
     pub handle: LoopHandle<'static, State>,
     pub signal: LoopSignal,
@@ -118,9 +127,19 @@ pub struct State {
     pub pointer_constraints_state: PointerConstraintsState,
 
     pub seat: Seat<State>,
-    /// Din's window (the only one) and the displays, in layout coordinates.
+    /// Din's desktop, the video overlay, and the displays in layout coordinates.
     pub space: Space<Window>,
+    pub pip: Option<Window>,
+    pub pip_grab: Option<shell::PipGrab>,
+    pub pip_resize_anchor: Option<shell::PipResizeAnchor>,
+    pub pip_wobble: Option<super::pip_wobble::PipWobble>,
+    pub pip_ratio: Option<f64>,
+    pub pip_wobble_shader: Option<Option<super::pip_wobble::PipShader>>,
     pub popups: PopupManager,
+    pub input_method_enabled: bool,
+    pub ime_engine: Option<ime::Engine>,
+    pub ime_popup: Option<PopupSurface>,
+    pub ime_retry: ime::Retry,
     /// Toplevels not shown yet, and what Din asked for.
     pub pending: shell::Pending,
     pub cursor_status: CursorImageStatus,
@@ -132,7 +151,7 @@ pub struct State {
     pub keymap: layouts::Keymap,
     pub dnd_icon: Option<DndIcon>,
     /// Keys the compositor took (a VT switch), whose release it takes too.
-    pub suppressed_keys: Vec<Keysym>,
+    pub suppressed_keys: Vec<Keycode>,
     /// Mice and touchpads plugged in; with none, there's no pointer to draw.
     pub pointer_devices: usize,
 
@@ -145,11 +164,13 @@ pub struct State {
     pub hotkeys: hotkeys::Hotkeys,
     /// The session program's process: Din.
     pub din_pid: u32,
+    /// The size of the Assistant's area, if it has one (shell.rs).
+    pub assistant_area: Option<Size<i32, Logical>>,
 }
 
 impl State {
     pub fn new(
-        display: &Display<State>,
+        display: Display<State>,
         handle: LoopHandle<'static, State>,
         signal: LoopSignal,
     ) -> Result<State, String> {
@@ -172,11 +193,20 @@ impl State {
         let pointer_gestures_state = PointerGesturesState::new::<State>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<State>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<State>(&dh);
-        // For wtype and wlrctl, in the debug image alone (os/debug.nix). Every
-        // process of the user's can open the socket, and a keyboard and pointer
-        // it drives could type into a Terminal or press Allow on a sudo prompt.
-        if std::env::var_os("DIN_COMPOSITOR_VIRTUAL_INPUT").is_some_and(|value| value == "1") {
-            VirtualKeyboardManagerState::new::<State, _>(&dh, |_| true);
+        let debug_input = std::env::var_os("DIN_COMPOSITOR_VIRTUAL_INPUT").is_some_and(|value| value == "1");
+        let input_method_enabled = std::env::var_os("DIN_JAPANESE_IME").is_some();
+        if input_method_enabled {
+            TextInputManagerState::new::<State>(&dh);
+            InputMethodManagerState::new::<State, _>(&dh, |client| {
+                client.get_data::<ClientState>().is_some_and(|data| data.input_method.is_some())
+            });
+        }
+        // The engine forwards keys it doesn't consume. Everyone else only
+        // gets virtual input in the debug image (for wtype and wlrctl).
+        VirtualKeyboardManagerState::new::<State, _>(&dh, move |client| {
+            debug_input || client.get_data::<ClientState>().is_some_and(|data| data.input_method.is_some())
+        });
+        if debug_input {
             virtual_pointer::create_global(&dh);
         }
         virtual_output::create_global(&dh);
@@ -203,6 +233,7 @@ impl State {
         let gamma = gamma::GammaControl::new(&dh);
 
         let mut state = State {
+            display: Some(display),
             dh: dh.clone(),
             handle,
             signal,
@@ -228,7 +259,17 @@ impl State {
             pointer_constraints_state,
             seat,
             space: Space::default(),
+            pip: None,
+            pip_grab: None,
+            pip_resize_anchor: None,
+            pip_wobble: None,
+            pip_ratio: None,
+            pip_wobble_shader: None,
             popups: PopupManager::default(),
+            input_method_enabled,
+            ime_engine: None,
+            ime_popup: None,
+            ime_retry: ime::Retry::default(),
             pending: shell::Pending::default(),
             cursor_status: CursorImageStatus::default_named(),
             cursor: cursor::Cursors::load(),
@@ -246,6 +287,7 @@ impl State {
             direct: direct::Direct::bind(),
             hotkeys: hotkeys::Hotkeys::bind(),
             din_pid: 0,
+            assistant_area: shell::assistant_area_from_env(),
         };
 
         let formats = state.backend.renderer.shm_formats();
@@ -262,9 +304,20 @@ impl State {
 
     /// After each round of events: what the loop does between dispatches.
     pub fn refresh(&mut self) {
+        self.refresh_input_method();
         self.space.refresh();
         self.popups.cleanup();
         let _ = self.dh.flush_clients();
+    }
+
+    pub fn dispatch_wayland(&mut self, client: Option<ClientId>) {
+        let Some(mut display) = self.display.take() else { return };
+        if let Some(client) = client {
+            let _ = display.backend().dispatch_single_client(self, client);
+        } else {
+            let _ = display.dispatch_clients(self);
+        }
+        self.display = Some(display);
     }
 
     /// Queues frames where the pointer is, once the current event is done:
@@ -273,7 +326,7 @@ impl State {
         self.handle.insert_idle(|state| state.queue_redraw_pointer());
     }
 
-    /// The layout's bounding box: what Din's window covers.
+    /// The layout's bounding box: the displays, all of which Din's window covers.
     pub fn layout_box(&self) -> Rectangle<i32, Logical> {
         self.space
             .outputs()
@@ -282,17 +335,32 @@ impl State {
             .unwrap_or_else(|| Rectangle::from_size((1, 1).into()))
     }
 
+    /// The Assistant's area, if it has one: past the layout's right edge,
+    /// level with its top, no taller than it (shell.rs).
+    pub fn assistant_box(&self) -> Option<Rectangle<i32, Logical>> {
+        let size = self.assistant_area?;
+        let layout = self.layout_box();
+        Some(shell::assistant_rect(layout, size))
+    }
+
+    /// What Din's window covers: the layout, and the Assistant's area beside it.
+    pub fn din_box(&self) -> Rectangle<i32, Logical> {
+        let layout = self.layout_box();
+        self.assistant_box().map_or(layout, |area| layout.merge(area))
+    }
+
     /// Where on the layout a surface of Din's (the window or a popup) is.
     pub fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
-        let window = self.space.elements().next()?;
-        let root = window.toplevel()?.wl_surface().clone();
-        let location = self.space.element_location(window)?;
-        if &root == surface {
-            return Some(location - window.geometry().loc);
-        }
-        PopupManager::popups_for_surface(&root)
-            .find(|(popup, _)| popup.wl_surface() == surface)
-            .map(|(popup, offset)| location + offset - popup.geometry().loc)
+        self.space.elements().find_map(|window| {
+            let root = window.toplevel()?.wl_surface();
+            let location = self.space.element_location(window)?;
+            if root == surface {
+                return Some(location - window.geometry().loc);
+            }
+            PopupManager::popups_for_surface(root)
+                .find(|(popup, _)| popup.wl_surface() == surface)
+                .map(|(popup, offset)| location + offset - popup.geometry().loc)
+        })
     }
 }
 

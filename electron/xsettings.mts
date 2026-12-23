@@ -20,7 +20,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { runCommand, watchCommand } from './system.mts';
+import { runCommand } from './system.mts';
+import { watchSettings } from './settings-watch.mts';
 
 const INTERFACE = 'org.gnome.desktop.interface';
 const WM = 'org.gnome.desktop.wm.preferences';
@@ -179,7 +180,7 @@ export async function startXSettings(display: string, xauthority: string | null)
   if (!watching) {
     watching = true;
     for (const schema of [INTERFACE, WM]) {
-      watchCommand(`xsettings-${schema}`, 'gsettings', ['monitor', schema], () => {
+      watchSettings(schema, () => {
         refresh().catch((error: unknown) => console.warn('Could not update X apps’ settings:', error));
       });
     }

@@ -14,7 +14,7 @@ import { parseManifestShortcuts, type WebAppShortcut } from '@/lib/webAppShortcu
 import { shownUrl } from '@/lib/tor';
 import { getBrowserBridge } from '@/lib/browser';
 import { GuestSurface, type GuestSurfaceHandle } from '@/platform/GuestSurface';
-import type { GuestLoadOptions } from '@/platform/guest';
+import type { GuestHandoff, GuestLoadOptions } from '@/platform/guest';
 
 /** What a page's web app manifest says for installing its site as an app. */
 export interface InstallManifest {
@@ -136,11 +136,24 @@ export interface BrowserViewHandle {
    * Webview only; the iframe fallback resolves to an empty string.
    */
   getSelectionText: () => Promise<string>;
+  /**
+   * Hand the page on, alive, to a BrowserView made with it as `adopt` (the
+   * tab moving to another window). Null where it can't move: the iframe
+   * fallback, and a <webview>'s page.
+   */
+  handOff: () => GuestHandoff | null;
 }
 
 export interface BrowserViewProps {
   /** The URL to display when the surface mounts. */
   src: string;
+  /**
+   * A page Din draws itself, which never holds the keyboard (GuestSurface's
+   * `offscreen`; webview surface only). Fixed.
+   */
+  offscreen?: boolean;
+  /** A page another BrowserView handed off (handOff()), to show instead of loading `src`. Fixed. */
+  adopt?: GuestHandoff | null;
   /**
    * Electron session partition for the guest (webview surface only). Defaults
    * to the Web Browser's shared partition.
@@ -281,6 +294,7 @@ const IframeSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
       collectIcons: () => Promise.resolve([]),
       collectManifest: () => Promise.resolve(NO_INSTALL_MANIFEST),
       getSelectionText: () => Promise.resolve(''),
+      handOff: () => null,
     }), [onLoadStart]);
 
     // An <iframe> has no reliable "load started" event, so signal start once
@@ -312,6 +326,8 @@ const WebviewSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
   function WebviewSurface(
     {
       src,
+      offscreen = false,
+      adopt = null,
       partition = WEBBROWSER_PARTITION,
       installedApp = false,
       onLoadStart,
@@ -360,6 +376,7 @@ const WebviewSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
       goForward: () => surface.current?.goForward(),
       focus: () => surface.current?.focus(),
       toggleFullscreen: () => surface.current?.toggleFullscreen(),
+      handOff: () => surface.current?.handOff() ?? null,
       collectIcons: async () => {
         try {
           const result = await surface.current?.executeJavaScript(COLLECT_ICONS_JS);
@@ -441,6 +458,8 @@ const WebviewSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
           ref={surface}
           src={src}
           partition={partition}
+          offscreen={offscreen}
+          adopt={adopt}
           webpreferences={installedApp ? APP_GUEST_MARK : undefined}
           // Guest-initiated popups, which main routes into tabs and apps.
           allowPopups

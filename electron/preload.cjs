@@ -11,7 +11,7 @@
 //   - window.dinos.tor: Tor's status and on/off switch for Settings, and the
 //     onion services pages name, for the Web Browser
 //   - window.dinos.firewall: the ports the user lets through the firewall,
-//     for Settings → Firewall (DinOS)
+//     for Settings > Firewall (DinOS)
 //   - window.dinos.display: multi-output arrangement (wlr-randr/xrandr) for the
 //     Settings app
 //   - window.dinos.pageFullscreen: fits a fullscreen web page to its monitor
@@ -21,9 +21,10 @@
 //   - window.dinos.theme: the light/dark mode pages see through prefers-color-scheme
 //   - window.dinos.keyboard: the system's keyboard layout, for Settings
 //   - window.dinos.datetime: the system's time zone and clock, for Settings
+//   - window.dinos.hostname: the computer's name, for Settings
 //   - window.dinos.cursor: the pointer's theme and size, for Settings
-//   - window.dinos.mouse: Settings → Mouse, for din-shell
-//   - window.dinos.accessibility: Settings → Accessibility, passed on to Linux apps
+//   - window.dinos.mouse: Settings > Mouse, for din-shell
+//   - window.dinos.accessibility: Settings > Accessibility, passed on to Linux apps
 //   - window.dinos.iconTheme: the icon theme, for Settings and Din's icons
 //   - window.dinos.tray: apps' status icons and their menus, for the menu bar
 //   - window.dinos.menus: web pages' and text fields' right-click menus, drawn by the desktop
@@ -42,7 +43,7 @@
 //   - window.dinos.speech: text to speech with Kokoro, for the desktop's voice
 //     (the assistant's spoken replies, apps' speechSynthesis)
 //   - window.dinos.localModels: AI models on this computer through Ollama, for
-//     Settings → Assistant and `din assistant models`
+//     Settings > Assistant and `din assistant models`
 //   - window.dinos.bluetooth: BlueZ adapter and devices (pairing, connecting), for
 //     the menu bar and Settings
 //   - window.dinos.phone: text messages from the user's phones over Bluetooth,
@@ -56,15 +57,17 @@
 //   - window.dinos.volumes: USB sticks and SD cards, mounted as they're plugged in
 //     and ejected from the Files sidebar
 //   - window.dinos.drive: Din Drive, the encrypted drive at ~/Drive, for
-//     Settings → Drive
+//     Settings > Drive
 //   - window.dinos.flasher: writing disk images (and DinOS) to USB drives, for
 //     `din flasher`; USB Flasher has it through its bridge port
+//   - window.dinos.trezor: Trezor hardware wallets and the wallets kept
+//     watch-only, for `din wallet`; Wallet has it through its bridge port
 //   - window.dinos.torrents: BitTorrent transfers, for `din torrents`; Torrents
 //     has it through its bridge port
 //   - window.dinos.servers: Umbrel apps run as servers by rootless
 //     Podman, for `din servers`; Servers has it through its bridge port
 //   - window.dinos.grammar: checking grammar as you type in every text field,
-//     for Settings → Keyboard
+//     for Settings > Keyboard
 //   - window.dinos.systemMonitor: running processes, CPU, memory and disks, and
 //     ending them, for the System Monitor app
 //   - window.dinos.networkMonitor: pages' requests and programs' connections,
@@ -117,8 +120,10 @@
 //     to do while closed (see src/lib/periodicSync.ts / electron/periodic-sync.mts)
 //   - window.dinos.promptHost: yes/no questions for the user - site permissions and
 //     extension installs (see PromptHost)
-//   - window.dinos.agentBrowser: the Assistant's own hidden browser pages, for
-//     `din web`, the menu bar and the window that shows one
+//   - window.dinos.agentBrowser: the Assistant at work in the Web Browser's
+//     tabs, for `din browser` (see electron/agent-browser.mts)
+//   - window.dinos.agentScreen: the Assistant's own hidden screen, for
+//     `din screen` (see electron/agent-screen.mts)
 //   - window.dinos.screenShare: pages asking to share the screen, and the shares
 //     running (see ScreenShareHost.tsx / electron/screen-share.mts)
 //   - window.dinos.eyeDropper: pages picking a color from the screen (see
@@ -726,7 +731,8 @@ expose('tor', {
 
 /**
  * @typedef {{ protocol: 'tcp' | 'udp' | 'both', from: number, to: number, name: string }} FirewallRule
- * @typedef {{ canChange: boolean, manager: 'dinos' | 'firewalld' | null, active: boolean | null, rules: FirewallRule[] }} FirewallStatus
+ * @typedef {{ enabled: boolean, running: boolean, keys: number, user: string }} RemoteLogin
+ * @typedef {{ canChange: boolean, manager: 'dinos' | 'firewalld' | null, active: boolean | null, rules: FirewallRule[], remoteLogin: RemoteLogin | null }} FirewallStatus
  */
 
 // Firewall bridge (window.dinos.firewall), backed by the firewall:* handlers
@@ -749,6 +755,13 @@ expose('firewall', {
    * @returns {Promise<FirewallStatus>}
    */
   remove: (rule) => ipcRenderer.invoke('firewall:remove', rule),
+
+  /**
+   * Turn Remote Login, DinOS's SSH server, on or off.
+   * @param {boolean} on
+   * @returns {Promise<FirewallStatus>}
+   */
+  setRemoteLogin: (on) => ipcRenderer.invoke('firewall:setRemoteLogin', on),
 
   /**
    * With firewalld: let in the ports Din's own features listen on.
@@ -899,6 +912,9 @@ expose('monitors', {
   /** The displays, in DIPs relative to the window's top-left, or null. */
   get: () => ipcRenderer.invoke('monitors:get'),
 
+  /** The size of the Assistant's area beside the displays, in DIPs, or null when the window has none. */
+  assistantArea: () => ipcRenderer.invoke('monitors:assistant-area'),
+
   /**
    * Subscribe to display changes. Returns an unsubscribe function.
    * @param {(monitors: unknown) => void} callback
@@ -915,6 +931,24 @@ expose('monitors', {
 
   /** CSS pixels per DIP: the shell's page zoom. */
   zoomFactor: () => webFrame.getZoomFactor(),
+
+  /** Whether the whole window is captured as the screen now (electron/shell-capture.mts). */
+  captured: () => ipcRenderer.invoke('monitors:captured'),
+
+  /**
+   * Called with whether the whole window is captured as the screen, as that
+   * changes. Returns an unsubscribe function.
+   * @param {(captured: boolean) => void} callback
+   */
+  onCaptured: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {unknown} captured
+     */
+    const handler = (_event, captured) => callback(captured === true);
+    ipcRenderer.on('monitors:captured', handler);
+    return () => ipcRenderer.removeListener('monitors:captured', handler);
+  },
 });
 
 // Linux apps from Nostr (window.dinos.flatpaks), backed by the flatpaks:*
@@ -1112,9 +1146,278 @@ function gpuDraw(id) {
 }
 
 sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, buffer) => {
+  // An offscreen page's frame (electron/offscreen-pages.mts), drawn and let go.
+  if (buffer && typeof buffer === 'object' && typeof buffer.page === 'number') {
+    offscreenDraw(buffer.page, importedSharedTexture, buffer.popup === true);
+    return;
+  }
   gpuTextures.set(buffer, importedSharedTexture);
   // A present can beat its buffer here; draw whoever was waiting on it.
   for (const [id, showing] of gpuShowing) if (showing === buffer) gpuDraw(id);
+});
+
+// Offscreen pages (window.dinos.offscreenPages), backed by
+// electron/offscreen-pages.mts: web pages rendered out of any window, which
+// the desktop's <din-page> element (src/platform/offscreenPage.ts) shows and
+// sends input to, so that a page never holds the keyboard. Their frames
+// arrive here as shared textures, one per frame, and each is drawn into its
+// page's canvas on the GPU, the canvas taking the frame's size.
+
+/** @type {Map<number, HTMLCanvasElement>} page id -> canvas */
+const offscreenCanvases = new Map();
+/** @type {Map<number, HTMLCanvasElement>} page id -> its pop-up's canvas */
+const offscreenPopupCanvases = new Map();
+
+/**
+ * The newest frame of each canvas not yet drawn. A frame is drawn as it
+ * comes, so it's in the screen's next picture, unless one was already
+ * drawn since the last refresh: then it waits for the next, and a newer one
+ * takes its place. A page that paints faster than the screen shows (a
+ * game, an animation catching up) costs a draw a refresh, and the frames it
+ * skips go back to the page at once.
+ * @type {Map<HTMLCanvasElement, Electron.SharedTextureImported>}
+ */
+const offscreenPending = new Map();
+let offscreenDrawQueued = false;
+
+/**
+ * @param {number} id
+ * @param {Electron.SharedTextureImported} texture
+ * @param {boolean} popup a frame of the page's pop-up (a <select>'s list), not of the page
+ */
+function offscreenDraw(id, texture, popup) {
+  const canvas = (popup ? offscreenPopupCanvases : offscreenCanvases).get(id);
+  if (!canvas) {
+    texture.release();
+    return;
+  }
+  // The first frame since the last refresh is drawn now, for the screen's
+  // next picture to have it; any more before that refresh wait for it, the
+  // newest of them drawn then.
+  if (!offscreenDrawQueued) {
+    offscreenDrawQueued = true;
+    offscreenDrawNow(canvas, texture);
+    requestAnimationFrame(offscreenDrawPending);
+    return;
+  }
+  offscreenPending.get(canvas)?.release();
+  offscreenPending.set(canvas, texture);
+}
+
+/** The frames that came since the last refresh, drawn at this one. */
+function offscreenDrawPending() {
+  const frames = [...offscreenPending];
+  offscreenPending.clear();
+  for (const [target, newest] of frames) offscreenDrawNow(target, newest);
+  // Drawn something now: the next frame waits for the next refresh too.
+  if (frames.length > 0) requestAnimationFrame(offscreenDrawPending);
+  else offscreenDrawQueued = false;
+}
+
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {Electron.SharedTextureImported} texture
+ */
+function offscreenDrawNow(canvas, texture) {
+  const frame = texture.getVideoFrame();
+  try {
+    if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
+    if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
+    const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    if (context) {
+      context.globalCompositeOperation = 'copy';
+      context.drawImage(frame, 0, 0);
+    }
+  } finally {
+    frame.close();
+    texture.release();
+  }
+}
+
+/** The input events a page may be sent (see offscreen:input in electron/offscreen-pages.mts). */
+const OFFSCREEN_INPUT_TYPES = new Set(['mouseDown', 'mouseUp', 'mouseMove', 'mouseLeave', 'mouseWheel', 'keyDown', 'keyUp', 'imeComposition', 'insertText', 'touchStart', 'touchMove', 'touchEnd', 'touchCancel']);
+
+expose('offscreenPages', {
+  /**
+   * Make a page, as putting a <webview> in the document makes its guest.
+   * @param {{ partition: string, src: string, webpreferences?: string, allowPopups?: boolean, width: number, height: number, pixelRatio: number }} request
+   * @returns {Promise<number | null>} its id (its WebContents id), or null if refused
+   */
+  create: (request) => ipcRenderer.invoke('offscreen:create', {
+    partition: String(request.partition),
+    src: String(request.src),
+    webpreferences: typeof request.webpreferences === 'string' ? request.webpreferences : undefined,
+    allowPopups: request.allowPopups === true,
+    width: Number(request.width),
+    height: Number(request.height),
+    pixelRatio: Number(request.pixelRatio),
+  }),
+  /** @param {number} id */
+  destroy: (id) => {
+    for (const canvases of [offscreenCanvases, offscreenPopupCanvases]) {
+      const canvas = canvases.get(id);
+      if (!canvas) continue;
+      offscreenPending.get(canvas)?.release();
+      offscreenPending.delete(canvas);
+      canvases.delete(id);
+    }
+    ipcRenderer.send('offscreen:destroy', id);
+  },
+  /**
+   * Draw the page's frames into this canvas from now on, and its pop-ups' into the other.
+   * @param {number} id
+   * @param {HTMLCanvasElement} canvas
+   * @param {HTMLCanvasElement} popupCanvas
+   */
+  attachCanvas: (id, canvas, popupCanvas) => {
+    if (canvas instanceof HTMLCanvasElement) offscreenCanvases.set(id, canvas);
+    if (popupCanvas instanceof HTMLCanvasElement) offscreenPopupCanvases.set(id, popupCanvas);
+  },
+  /**
+   * The element's size in CSS pixels, and its devicePixelRatio.
+   * @param {number} id
+   * @param {number} width
+   * @param {number} height
+   * @param {number} pixelRatio
+   */
+  resize: (id, width, height, pixelRatio) => ipcRenderer.send('offscreen:resize', id, width, height, pixelRatio),
+  /**
+   * @param {number} id
+   * @param {boolean} visible
+   */
+  setVisible: (id, visible) => ipcRenderer.send('offscreen:visible', id, visible === true),
+  /**
+   * The user's input, in the element's CSS pixels.
+   * @param {number} id
+   * @param {{ type: string, [key: string]: unknown }} input
+   */
+  input: (id, input) => {
+    if (!input || !OFFSCREEN_INPUT_TYPES.has(input.type)) return;
+    /** @type {Record<string, unknown>} */
+    const event = { type: input.type };
+    for (const key of ['x', 'y', 'deltaX', 'deltaY', 'wheelTicksX', 'wheelTicksY', 'clickCount', 'buttons', 'keyCode', 'location', 'selectionStart', 'selectionEnd']) {
+      if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];
+    }
+    for (const key of ['button', 'key', 'code', 'text']) {
+      if (typeof input[key] === 'string') event[key] = input[key];
+    }
+    if (input.repeat === true) event.repeat = true;
+    if (input.precise === true) event.precise = true;
+    if (input.pinch === true) event.pinch = true;
+    if (input.locked === true) event.locked = true;
+    for (const key of ['movementX', 'movementY']) {
+      if (typeof input[key] === 'number' && Number.isFinite(input[key])) event[key] = input[key];
+    }
+    if (Array.isArray(input.modifiers)) event.modifiers = input.modifiers.filter((m) => typeof m === 'string');
+    if (Array.isArray(input.points)) {
+      // Each finger's numbers, and no more than hands have.
+      event.points = input.points.slice(0, 10).map((/** @type {Record<string, unknown>} */ p) => {
+        /** @type {Record<string, number>} */
+        const point = {};
+        for (const key of ['id', 'x', 'y', 'radiusX', 'radiusY', 'force']) {
+          if (typeof p?.[key] === 'number' && Number.isFinite(p[key])) point[key] = p[key];
+        }
+        return point;
+      });
+    }
+    ipcRenderer.send('offscreen:input', id, event);
+  },
+  /**
+   * A drag the page started (its drag-started event), carried on: over a
+   * page or an app (target, the point in its element's CSS pixels), or over
+   * the desktop's own surfaces (null); dropped there, or called off.
+   * @param {number} id
+   * @param {'over' | 'drop' | 'cancel'} type
+   * @param {{ kind: 'page' | 'guest', id: number, x: number, y: number } | null} target
+   * @param {string[]} modifiers
+   * @param {string} [effect] how a drop on the desktop's own surface went (copy, move, link), if it was taken
+   */
+  drag: (id, type, target, modifiers, effect) => {
+    if (type !== 'over' && type !== 'drop' && type !== 'cancel') return;
+    const to = target && (target.kind === 'page' || target.kind === 'guest') && [target.id, target.x, target.y].every(Number.isFinite)
+      ? { kind: target.kind, id: Number(target.id), x: Number(target.x), y: Number(target.y) }
+      : null;
+    ipcRenderer.send('offscreen:drag', id, type, to, Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : [],
+      typeof effect === 'string' ? effect : undefined);
+  },
+  /**
+   * A touch selection's handle dragged (its touch-selection event): that end
+   * of the selection goes to the text at a point in the element's CSS pixels.
+   * @param {number} id
+   * @param {'start' | 'end'} which
+   * @param {number} x
+   * @param {number} y
+   */
+  selectionHandle: (id, which, x, y) => {
+    if (which !== 'start' && which !== 'end') return;
+    ipcRenderer.send('offscreen:selection-handle', id, which, Number(x), Number(y));
+  },
+  /**
+   * Whether the element holds the pointer lock the page asked for (its
+   * pointer-lock event), or has let it go.
+   * @param {number} id
+   * @param {boolean} locked
+   */
+  pointerLock: (id, locked) => ipcRenderer.send('offscreen:pointer-lock', id, locked === true),
+  /**
+   * A drag from somewhere else (an app, the desktop) over the page, at a
+   * point in its element's CSS pixels: moving over it (its types, as data
+   * can't be read till the drop), leaving it, or dropped there (its data).
+   * @param {number} id
+   * @param {'over' | 'leave' | 'drop'} type
+   * @param {number} x
+   * @param {number} y
+   * @param {{ type: string, data: string }[]} items
+   * @param {number} operations the protocol's mask of what the drag allows
+   * @param {string[]} modifiers
+   */
+  dropInto: (id, type, x, y, items, operations, modifiers) => {
+    if (type !== 'over' && type !== 'leave' && type !== 'drop') return;
+    const list = Array.isArray(items)
+      ? items.filter((item) => typeof item?.type === 'string' && typeof item.data === 'string').map((item) => ({ type: item.type, data: item.data }))
+      : [];
+    ipcRenderer.send('offscreen:drop-into', id, type, Number(x), Number(y), list, Number(operations),
+      Array.isArray(modifiers) ? modifiers.filter((m) => typeof m === 'string') : []);
+  },
+  /**
+   * A screen reader acting on the page's mirror (its ax-tree event): click
+   * a node, or focus it, in the page.
+   * @param {number} id
+   * @param {number} dom the node's DOM node id, as the tree has it
+   * @param {'click' | 'focus'} action
+   */
+  ax: (id, dom, action) => {
+    if (!Number.isInteger(dom) || (action !== 'click' && action !== 'focus')) return;
+    ipcRenderer.send('offscreen:ax', id, dom, action);
+  },
+  /**
+   * A page's navigation and page controls, as a <webview>'s methods.
+   * @param {number} id
+   * @param {string} method
+   * @param {unknown[]} args
+   * @returns {Promise<unknown>}
+   */
+  call: (id, method, args) => ipcRenderer.invoke('offscreen:call', id, String(method), Array.isArray(args) ? args : []),
+  /**
+   * Every page's events, as a <webview>'s DOM events, with its navigation state.
+   * @param {(event: { id: number, type: string, detail: Record<string, unknown>, state: { url: string, canGoBack: boolean, canGoForward: boolean } | null }) => void} callback
+   * @returns {() => void}
+   */
+  onEvent: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ id: number, type: string, detail: Record<string, unknown>, state: { url: string, canGoBack: boolean, canGoForward: boolean } | null }} payload
+     */
+    const listener = (_event, payload) => {
+      if (payload && payload.type === 'destroyed') {
+        offscreenCanvases.delete(payload.id);
+        offscreenPopupCanvases.delete(payload.id);
+      }
+      callback(payload);
+    };
+    ipcRenderer.on('offscreen:event', listener);
+    return () => ipcRenderer.removeListener('offscreen:event', listener);
+  },
 });
 
 ipcRenderer.on('native-display:drop', (_event, buffer) => {
@@ -1277,6 +1580,20 @@ expose('datetime', {
   setTime: (time) => ipcRenderer.invoke('datetime:set-time', time),
 });
 
+// Computer name bridge (window.dinos.hostname), backed by the hostname:*
+// handlers in electron/hostname.mts: the name nearby devices and the network
+// see, which Settings > About shows and changes.
+expose('hostname', {
+  /** { name, hostname, canChange }. */
+  status: () => ipcRenderer.invoke('hostname:status'),
+
+  /**
+   * Rename the computer; its network name is made from the name.
+   * @param {string} name
+   */
+  setName: (name) => ipcRenderer.invoke('hostname:set-name', name),
+});
+
 // Accessibility bridge (window.dinos.accessibility), backed by
 // electron/accessibility.mts: Reduce motion, Reduce transparency and
 // Increase contrast, for web pages and apps (as CSS media features) and the
@@ -1292,12 +1609,12 @@ expose('accessibility', {
   status: () => ipcRenderer.invoke('accessibility:status'),
 
   /**
-   * @param {{ zoomKeys: boolean, colorFilter: string, stickyKeys: boolean, slowKeys: boolean, bounceKeys: boolean }} settings
+   * @param {{ zoomKeys: boolean, colorFilter: string, stickyKeys: boolean, slowKeys: boolean, bounceKeys: boolean, wobblyPip: boolean, hidePip: boolean }} settings
    */
   setScreen: (settings) => ipcRenderer.invoke('accessibility:screen', settings),
 });
 
-// Mouse bridge (window.dinos.mouse), backed by electron/mouse.mts: Settings →
+// Mouse bridge (window.dinos.mouse), backed by electron/mouse.mts: Settings >
 // Mouse, for din-shell to apply.
 expose('mouse', {
   /** { available }: whether the settings do anything here (under din-shell). */
@@ -1492,6 +1809,21 @@ expose('menus', {
    * @param {number} token
    */
   close: (token) => ipcRenderer.send('menus:close', token),
+  /**
+   * A menu main has put away (its page went on to something else). Returns an unsubscribe fn.
+   * @param {(token: number) => void} callback
+   */
+  onDismiss: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {unknown} token
+     */
+    const handler = (_event, token) => {
+      if (typeof token === 'number') callback(token);
+    };
+    ipcRenderer.on('menus:dismiss', handler);
+    return () => ipcRenderer.removeListener('menus:dismiss', handler);
+  },
 });
 
 // Tray bridge (window.dinos.tray), backed by the tray:* handlers in
@@ -2003,7 +2335,7 @@ expose('printing', {
 });
 
 // Drive bridge (window.dinos.drive), backed by electron/drive.mts: Din Drive,
-// the encrypted drive mounted at ~/Drive, for Settings → Drive and `din drive`.
+// the encrypted drive mounted at ~/Drive, for Settings > Drive and `din drive`.
 expose('drive', {
   /** Whether din-drive is installed, and the running drive's status. */
   state: () => ipcRenderer.invoke('drive:state'),
@@ -2025,7 +2357,7 @@ expose('drive', {
 });
 
 // Grammar bridge (window.dinos.grammar), backed by electron/grammar.mts:
-// checking grammar as you type in every text field, for Settings → Keyboard
+// checking grammar as you type in every text field, for Settings > Keyboard
 // and `din grammar`.
 expose('grammar', {
   /** The settings, how many issues are ignored, and the rules turned off. */
@@ -2133,7 +2465,7 @@ function listen(channel, callback) {
 const passwords = {};
 for (const method of [
   'state', 'create', 'createWithComputerPassword', 'unlock', 'lock', 'setAutoUnlock', 'forgetNever', 'changePassword',
-  'list', 'get', 'save', 'setFavorite', 'move', 'trash', 'restore', 'removePasskey', 'deleteForever', 'emptyTrash', 'createGroup', 'renameGroup',
+  'list', 'get', 'save', 'batch', 'setFavorite', 'move', 'trash', 'restore', 'removePasskey', 'deleteForever', 'emptyTrash', 'createGroup', 'renameGroup',
   'deleteGroup', 'import', 'generate', 'copy',
 ]) {
   passwords[method] = (...args) => ipcRenderer.invoke(`passwords:${method}`, ...args);
@@ -2146,6 +2478,10 @@ expose('passwords', {
   siteLogins: (url) => ipcRenderer.invoke('passwords:site-logins', url),
   /** @param {number} wcId @param {string} id */
   fillPage: (wcId, id) => ipcRenderer.invoke('passwords:fill-page', wcId, id),
+  /** @param {number} wcId @param {string} id */
+  fillPageCode: (wcId, id) => ipcRenderer.invoke('passwords:fill-page-code', wcId, id),
+  /** @param {number} wcId @param {number} wait */
+  fillPageRecentCode: (wcId, wait) => ipcRenderer.invoke('passwords:fill-page-recent-code', wcId, wait),
   /** @param {number} requestId @param {unknown} choice */
   choose: (requestId, choice) => ipcRenderer.invoke('passwords:choose', requestId, choice),
   /** @param {number} requestId @param {boolean} highlighted */
@@ -2180,7 +2516,7 @@ expose('passkeys', {
 });
 
 // Phones (window.dinos.phone), backed by electron/phone.mts: text messages
-// from the user's phones, and files they share, for Settings → Phone,
+// from the user's phones, and files they share, for Settings > Phone,
 // notifications and the `din phone` commands; Messages has them through its bridge port. Types
 // in src/lib/phone.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
@@ -2209,7 +2545,7 @@ expose('phone', {
 // through its bridge port. Types in src/lib/mail.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const mail = {};
-for (const method of ['accounts', 'mailboxes', 'messages', 'message', 'send', 'markAllRead', 'avatarLookups', 'setAvatarLookups', 'subscriptions', 'unsubscribe', 'labels', 'createLabel', 'updateLabel', 'deleteLabel', 'inboxTabs', 'setInboxTabs', 'tabRules', 'setTabRule', 'move', 'remove', 'rules', 'saveRule', 'deleteRule', 'orderRules', 'block', 'unblock', 'applyRules', 'syncRules', 'rulesScript', 'unseen', 'setAccountColor', 'setFillCodes']) {
+for (const method of ['accounts', 'mailboxes', 'messages', 'message', 'attachment', 'send', 'markAllRead', 'avatarLookups', 'setAvatarLookups', 'subscriptions', 'unsubscribe', 'labels', 'createLabel', 'updateLabel', 'deleteLabel', 'inboxTabs', 'setInboxTabs', 'tabRules', 'setTabRule', 'move', 'remove', 'rules', 'saveRule', 'deleteRule', 'orderRules', 'block', 'unblock', 'applyRules', 'syncRules', 'rulesScript', 'unseen', 'setAccountColor', 'setFillCodes']) {
   mail[method] = (...args) => ipcRenderer.invoke(`mail:${method}`, ...args);
 }
 expose('mail', {
@@ -2280,6 +2616,20 @@ expose('flasher', {
   onChanged: (callback) => listen('flasher:changed', callback),
 });
 
+// Trezor hardware wallets (window.dinos.trezor), backed by
+// electron/trezor.mts, for the `din wallet` commands; Wallet has it through
+// its bridge port. Types in src/lib/trezor.ts (TREZOR_METHODS).
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const trezor = {};
+for (const method of ['state', 'refresh', 'openHidden', 'publicKeys', 'address', 'signTx', 'signMessage', 'verifyMessage', 'applySettings', 'changePin', 'setup', 'backup', 'recover', 'wipe', 'lock', 'answer', 'cancel', 'saveWallet', 'removeWallet', 'setLabel', 'setServer', 'pair', 'unpair']) {
+  trezor[method] = (...args) => ipcRenderer.invoke(`trezor:${method}`, ...args);
+}
+expose('trezor', {
+  ...trezor,
+  /** @param {(state: unknown) => void} callback */
+  onChanged: (callback) => listen('trezor:changed', callback),
+});
+
 // Torrents (window.dinos.torrents), backed by electron/torrents.mts, for the
 // `din torrents` commands; the Torrents app has it through its bridge port.
 // Types in src/lib/torrents.ts.
@@ -2325,27 +2675,53 @@ expose('nsitePublish', {
   onProgress: (callback) => listen('nsite-publish:progress', callback),
 });
 
-// The Assistant's own browser (window.dinos.agentBrowser), backed by
-// electron/agent-browser.mts: hidden pages the `din web` commands drive, and
-// the window that shows one live. Types in src/lib/agentBrowser.ts.
+// The Assistant at work in the Web Browser's tabs (window.dinos.agentBrowser),
+// backed by electron/agent-browser.mts: what `din browser`'s tab commands
+// drive, and the tabs that say so over their page. Types in
+// src/lib/agentBrowser.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
 const agentBrowser = {};
-for (const method of ['list', 'open', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'press', 'scroll', 'wait', 'downloads', 'close', 'handOff', 'handBack', 'profiles', 'removeProfile', 'view', 'resize', 'input']) {
+for (const method of ['list', 'load', 'navigate', 'snapshot', 'text', 'screenshot', 'click', 'type', 'select', 'upload', 'press', 'scroll', 'wait', 'downloads', 'handOff', 'done', 'stop', 'setOutOfSight']) {
   agentBrowser[method] = (...args) => ipcRenderer.invoke(`agent-browser:${method}`, ...args);
 }
 expose('agentBrowser', {
   ...agentBrowser,
-  /** @param {(pages: unknown) => void} callback */
+  /** @param {(tabs: unknown) => void} callback */
   onChanged: (callback) => listen('agent-browser:changed', callback),
-  /** @param {(id: unknown) => void} callback */
-  onClosed: (callback) => listen('agent-browser:closed', callback),
-  /** @param {(handoff: unknown) => void} callback */
-  onHandoff: (callback) => listen('agent-browser:handoff', callback),
-  /** @param {(frame: unknown) => void} callback */
-  onFrame: (callback) => listen('agent-browser:frame', callback),
-  /** @param {(cursor: unknown) => void} callback */
-  onCursor: (callback) => listen('agent-browser:cursor', callback),
 });
+
+// The Assistant's own screen (window.dinos.agentScreen), backed by
+// electron/agent-screen.mts: a hidden display for the programs it tests,
+// which `din screen` sees and drives. Types in src/lib/agentScreen.ts.
+/** @type {Record<string, (...args: unknown[]) => unknown>} */
+const agentScreen = {};
+for (const method of ['status', 'environment', 'windows', 'screenshot', 'pressKeys', 'typeText', 'pointer', 'focus', 'close', 'resize', 'recordAudio', 'stop']) {
+  agentScreen[method] = (...args) => ipcRenderer.invoke(`agent-screen:${method}`, ...args);
+}
+expose('agentScreen', agentScreen);
+
+if (process.platform === 'linux') {
+  expose('fileSignatures', {
+    keys: () => ipcRenderer.invoke('file-signatures:keys'),
+    keyring: () => ipcRenderer.invoke('file-signatures:keyring'),
+    /** @param {string} name @param {string} email */
+    createKey: (name, email) => ipcRenderer.invoke('file-signatures:create-key', name, email),
+    /** @param {string} file */
+    prepareImport: (file) => ipcRenderer.invoke('file-signatures:prepare-import', file),
+    /** @param {string} file @param {string} digest */
+    importKeys: (file, digest) => ipcRenderer.invoke('file-signatures:import-keys', file, digest),
+    /** @param {string} fingerprint @param {string} file */
+    exportKey: (fingerprint, file) => ipcRenderer.invoke('file-signatures:export-key', fingerprint, file),
+    /** @param {string} fingerprint */
+    removeKey: (fingerprint) => ipcRenderer.invoke('file-signatures:remove-key', fingerprint),
+    /** @param {string} file */
+    prepare: (file) => ipcRenderer.invoke('file-signatures:prepare', file),
+    /** @param {string} file @param {string} fingerprint @param {string} version */
+    sign: (file, fingerprint, version) => ipcRenderer.invoke('file-signatures:sign', file, fingerprint, version),
+    /** @param {string} file @param {string} signature */
+    verify: (file, signature) => ipcRenderer.invoke('file-signatures:verify', file, signature),
+  });
+}
 
 // System Monitor bridge (window.dinos.systemMonitor), backed by
 // electron/system-monitor.mts: snapshots of what's running, pushed every few
@@ -2896,7 +3272,7 @@ expose('airplay', {
 
 // System packages bridge (window.dinos.packages), backed by
 // electron/system-packages.mts: installing what a feature needs from the host
-// system's package manager. Settings → Optional Features does the same off
+// system's package manager. Settings > Optional Features does the same off
 // DinOS, through the features bridge.
 expose('packages', {
   /**
@@ -2934,6 +3310,29 @@ expose('dictation', {
    * @param {string} text
    */
   insertIntoGuest: (wcId, text) => ipcRenderer.invoke('dictation:insert-guest', wcId, text),
+});
+
+// The emoji picker (see electron/emoji-picker.mts / src/lib/emojiPicker.ts).
+expose('emoji', {
+  /**
+   * Where the caret is in a web page's focused field, in its viewport's CSS
+   * pixels with the viewport's width, or null.
+   * @param {number} wcId The page's WebContents id.
+   */
+  caret: (wcId) => ipcRenderer.invoke('emoji:caret', wcId),
+  /**
+   * "Emoji…" chosen on a text field's right-click menu. Returns an unsubscribe fn.
+   * @param {(request: unknown) => void} callback
+   */
+  onOpen: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {unknown} request
+     */
+    const handler = (_event, request) => callback(request);
+    ipcRenderer.on('emoji:open', handler);
+    return () => ipcRenderer.removeListener('emoji:open', handler);
+  },
 });
 
 // Local models bridge (window.dinos.localModels), backed by
@@ -3024,15 +3423,20 @@ expose('assistant', {
   /** The models OpenCode's own interface used last. */
   recentModels: () => ipcRenderer.invoke('assistant:recentModels'),
 
-  /** The folders OpenCode finds skills in, their skills, and which are on (electron/assistant-skills.mts). */
-  skills: () => ipcRenderer.invoke('assistant:skills'),
+  /**
+   * The folders OpenCode finds skills in, their skills, and which are on,
+   * globally or in a project folder (electron/assistant-skills.mts).
+   * @param {string} [project]
+   */
+  skills: (project) => ipcRenderer.invoke('assistant:skills', project),
 
   /**
    * Add or remove a folder of skills, or turn skills on or off, in OpenCode's
    * config: resolves with how things stand after.
    * @param {{ op: 'addFolder', path: string } | { op: 'removeFolder', entry: string } | { op: 'setEnabled', ids: string[], enabled: boolean }} change
+   * @param {string} [project]
    */
-  changeSkills: (change) => ipcRenderer.invoke('assistant:skillsChange', change),
+  changeSkills: (change, project) => ipcRenderer.invoke('assistant:skillsChange', change, project),
 
   /** How much of the computer the agent's commands get (electron/agent-cpu.mts). */
   cpu: () => ipcRenderer.invoke('assistant:cpu'),
@@ -3432,6 +3836,40 @@ expose('browser', {
     ipcRenderer.invoke('browser:httpAuthAnswer', id, username, password),
 
   /**
+   * Subscribe to pages' alert(), confirm() and prompt() in tabs and web app
+   * windows (electron/page-dialogs.mts). The callback receives
+   * { wcId, dialog }, dialog null once it's answered or dropped.
+   * Returns an unsubscribe fn.
+   * @param {(update: { wcId: number, dialog: unknown }) => void} callback
+   */
+  onPageDialog: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ wcId: number, dialog: unknown }} update
+     */
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('browser:pageDialog', listener);
+    return () => ipcRenderer.removeListener('browser:pageDialog', listener);
+  },
+
+  /**
+   * The dialog a guest is showing now, or null.
+   * @param {number} wcId
+   */
+  pageDialogOf: (wcId) => ipcRenderer.invoke('browser:pageDialogOf', wcId),
+
+  /**
+   * Answer a page's dialog: OK (with prompt()'s text) or Cancel, and whether
+   * the page may show more.
+   * @param {number} id
+   * @param {boolean} ok
+   * @param {string | null} value
+   * @param {boolean} suppress
+   */
+  answerPageDialog: (id, ok, value, suppress) =>
+    ipcRenderer.invoke('browser:pageDialogAnswer', id, ok, value, suppress),
+
+  /**
    * Clear Chromium-side browsing data for the persistent browser session.
    * `cache` wipes the HTTP cache; `cookies` wipes cookies plus all site
    * storage (localStorage, IndexedDB, service workers, ...). Resolves when
@@ -3447,6 +3885,15 @@ expose('browser', {
    * @param {string} url
    */
   preconnect: (url) => ipcRenderer.send('browser:preconnect', url),
+
+  /**
+   * The search engine the user chose for the Web Browser, for a page's
+   * right-click "Search ... for": its name, and its results page with `%s`
+   * where the query goes.
+   * @param {string} name
+   * @param {string} url
+   */
+  setSearchEngine: (name, url) => ipcRenderer.send('browser:setSearchEngine', name, url),
 
   /**
    * Let a tab show a local file the user asked for, and the folder it's in,
@@ -3507,11 +3954,14 @@ expose('browser', {
   },
 
   /**
-   * Subscribe to download progress for browser tabs. Every download is saved
-   * to ~/Downloads; each update carries { id, wcId, url, filename, savePath,
-   * state, receivedBytes, totalBytes, paused }, where `state` is
-   * 'progressing' | 'completed' | 'cancelled' | 'interrupted'. The app filters
-   * by `wcId` to route the download to the window/tab that started it. Returns
+   * Subscribe to download progress for browser tabs. A download is reported
+   * once the user has picked where it goes (at once, when it goes straight to
+   * ~/Downloads); each update carries { id, wcId, url, filename, savePath,
+   * state, receivedBytes, totalBytes, paused, error }, where `state` is
+   * 'progressing' | 'completed' | 'cancelled' | 'interrupted' and `error`,
+   * on an 'interrupted' one, says why when that's known (it couldn't be
+   * moved where the user chose, or yt-dlp's reason). The app filters by
+   * `wcId` to route the download to the window/tab that started it. Returns
    * an unsubscribe fn.
    * @param {(info: import('../src/lib/browser').DownloadInfo) => void} callback
    */
@@ -3526,11 +3976,30 @@ expose('browser', {
   },
 
   /**
-   * Run a downloaded Windows program. Restricted to files under ~/Downloads
-   * in the main process.
+   * Run a downloaded Windows program. Restricted in the main process to
+   * files under ~/Downloads, or that a download the shelf still shows was
+   * saved to.
    * @param {string} savePath
    */
   openDownload: (savePath) => ipcRenderer.invoke('browser:openDownload', savePath),
+
+  /**
+   * The shelf no longer shows these downloads (dismissed, cleared, or their
+   * window closed): a program one saved outside ~/Downloads can't be run
+   * from it any more.
+   * @param {number[]} ids
+   */
+  forgetDownloads: (ids) => ipcRenderer.send('browser:forgetDownloads', ids),
+
+  /**
+   * Whether a download asks where to save it in Din's picker (Browser
+   * Settings > Ask where to save each download), or goes straight to
+   * ~/Downloads. Kept by main, in its data.
+   * @returns {Promise<boolean>}
+   */
+  getAskWhereToSave: () => ipcRenderer.invoke('browser:getAskWhereToSave'),
+  /** @param {boolean} ask */
+  setAskWhereToSave: (ask) => ipcRenderer.invoke('browser:setAskWhereToSave', ask),
 
   /**
    * Stop a download in flight (its `id` from onDownload). Its last report
@@ -3555,6 +4024,9 @@ expose('browser', {
    */
   isVideoPage: (url) => ipcRenderer.invoke('browser:isVideoPage', url),
 
+  /** @param {number} wcId @param {boolean} exit */
+  setPictureInPicture: (wcId, exit) => ipcRenderer.invoke('browser:setPictureInPicture', wcId, exit),
+
   /**
    * What a site (`origin`) has been allowed or blocked, and whether the user
    * accepted an untrusted certificate for its host. `isPrivate` reads the
@@ -3575,6 +4047,16 @@ expose('browser', {
    */
   setSitePermission: (origin, capability, allow, isPrivate) =>
     ipcRenderer.invoke('site-permissions:set', origin, capability, allow, isPrivate),
+
+  /**
+   * Take back a device the user chose for a site (by its key in getSiteInfo's
+   * devices). Resolves false if the site didn't have it.
+   * @param {string} origin
+   * @param {string} key
+   * @param {boolean} isPrivate
+   */
+  forgetSiteDevice: (origin, key, isPrivate) =>
+    ipcRenderer.invoke('site-permissions:forget-device', origin, key, isPrivate),
 
   /**
    * Delete one site's cookies and storage, in the private window's session
@@ -4311,7 +4793,7 @@ expose('blossomHost', {
 // The OS-level nsite store (window.dinos.nsiteStore), backed by the nsite:* handlers
 // in electron/nsite.mts: the signed manifests of the sites Din has opened, and
 // which of them are installed as apps. Hosts are always canonical
-// (`npub1…` or `<pubkeyB36><dtag>`); main rejects anything else.
+// (`npub1...` or `<pubkeyB36><dtag>`); main rejects anything else.
 expose('nsiteStore', {
   /** Summaries of every installed site. */
   installed: () => ipcRenderer.invoke('nsite:installed'),
@@ -4399,7 +4881,7 @@ expose('nappHost', {
 
 // What apps, nsites and web apps do while they're closed (window.dinos.periodicSync),
 // backed by the periodic-sync:* handlers in electron/periodic-sync.mts: their
-// schedules, for Settings → Background Activity and `din background`.
+// schedules, for Settings > Background Activity and `din background`.
 expose('periodicSync', {
   /** Whether anything runs at all, and every app's schedule. */
   status: () => ipcRenderer.invoke('periodic-sync:status'),
@@ -4542,7 +5024,8 @@ expose('filePickerHost', {
  * @typedef {(
  *   { requestId: number, kind: 'permission', origin: string, capabilities: string[], remembered: boolean } |
  *   { requestId: number, kind: 'extension-install', name: string, permissions: string[], hostPermissions: string[], more?: boolean } |
- *   { requestId: number, kind: 'extension-remove', name: string }
+ *   { requestId: number, kind: 'extension-remove', name: string } |
+ *   { requestId: number, kind: 'device', origin: string, deviceType: 'hid' | 'usb' | 'serial', devices: { id: string, name: string, detail: string }[] }
  * )} ShellPromptRequest
  */
 
@@ -4582,9 +5065,25 @@ expose('promptHost', {
   },
 
   /**
+   * Subscribe to a device chooser's devices changing as they're plugged in
+   * and out. Returns an unsubscribe fn.
+   * @param {(update: { requestId: number, devices: { id: string, name: string, detail: string }[] }) => void} callback
+   */
+  onUpdate: (callback) => {
+    /**
+     * @param {Electron.IpcRendererEvent} _event
+     * @param {{ requestId: number, devices: { id: string, name: string, detail: string }[] }} update
+     */
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('prompt:update', listener);
+    return () => ipcRenderer.removeListener('prompt:update', listener);
+  },
+
+  /**
    * Answer a prompt. `dismissed` marks a "no" the user didn't choose (Escape,
-   * a click outside), which a site permission doesn't remember as a Block.
-   * @param {{ requestId: number, allow: boolean, dismissed?: boolean }} response
+   * a click outside), which a site permission doesn't remember as a Block;
+   * `choice` is the id of the device a chooser's answer picked.
+   * @param {{ requestId: number, allow: boolean, dismissed?: boolean, choice?: string }} response
    */
   respond: (response) => ipcRenderer.send('prompt:response', response),
 });
@@ -4887,6 +5386,12 @@ expose('apps', {
    */
   grantPreview: (webContentsId) => ipcRenderer.invoke('dinos-apps:grantPreview', webContentsId),
   /**
+   * The app's manifest has `din.ownsZoomKeys`: Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 reach its page instead of zooming it.
+   * @param {number} webContentsId
+   * @returns {Promise<void>}
+   */
+  ownZoomKeys: (webContentsId) => ipcRenderer.invoke('dinos-apps:ownZoomKeys', webContentsId),
+  /**
    * An app's service worker opened a window (clients.openWindow: `url`) or
    * focused one (WindowClient.focus: `focus`), after a click on one of its
    * notifications. Returns an unsubscribe fn.
@@ -4937,7 +5442,7 @@ expose('apps', {
    */
   revoke: (webContentsId, permission) => ipcRenderer.invoke('dinos-apps:revoke', webContentsId, permission),
   /**
-   * A URL an app window can stream a file from (din-file://<token>/…), good
+   * A URL an app window can stream a file from (din-file://<token>/...), good
    * while that window's page stays loaded.
    * @param {number} webContentsId
    * @param {string} path

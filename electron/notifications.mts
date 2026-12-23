@@ -32,6 +32,7 @@
 // syntax only, like the rest of electron/.
 
 import { fileURLToPath } from 'node:url';
+import { isGuest } from './guest-kind.mts';
 import { ipcMain, nativeImage } from 'electron';
 import { decodeImage } from './image-decoder.mts';
 import { resolveIcon } from './icon-theme.mts';
@@ -368,7 +369,7 @@ function dropGuest(contents: Electron.WebContents): void {
 /** The top document of a web guest, or null for anything else. */
 function guestOrigin(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): string | null {
   const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame || event.sender.getType() !== 'webview') return null;
+  if (!frame || frame !== event.sender.mainFrame || !isGuest(event.sender)) return null;
   return frame.origin && frame.origin !== 'null' ? frame.origin : null;
 }
 

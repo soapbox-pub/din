@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PointMenu } from '@/components/desktop/dinHost/DataMenus';
 import { useAppContext } from '@/hooks/useAppContext';
 import { getMenusBridge, type ShownMenu } from '@/lib/menus';
-import { findGuest } from '@/platform/guest';
+import { findGuest, guestPointOnDesktop } from '@/platform/guest';
 
 interface OpenMenu extends ShownMenu {
   at: { x: number; y: number };
@@ -34,18 +34,29 @@ export function MenuHost() {
     const bridge = getMenusBridge();
     if (!bridge) return;
     return bridge.onShow((shown) => {
-      // Main has the point in the desktop window's DIPs, a page's included;
-      // the shell frame is scaled by the interface zoom.
+      // Main has the point in DIPs: the desktop window's, or a page's own
+      // for a page Din draws itself (guestPointOnDesktop); the shell frame
+      // is scaled by the interface zoom.
       const zoom = config.zoomLevel / 100;
-      const at = { x: shown.x / zoom, y: shown.y / zoom };
+      const guest = shown.guest !== null ? findGuest(shown.guest) : null;
+      const at = guestPointOnDesktop(guest, shown.x, shown.y, zoom);
       const active = document.activeElement;
       const returnTo =
-        shown.guest !== null ? findGuest(shown.guest) : active instanceof HTMLElement && active !== document.body ? active : null;
+        shown.guest !== null ? guest : active instanceof HTMLElement && active !== document.body ? active : null;
       if (latest.current !== null) bridge.close(latest.current);
       latest.current = shown.token;
       setMenu({ ...shown, at, returnTo });
     });
   }, [config.zoomLevel]);
+
+  // Main put it away (a finger held on a link went on to drag it).
+  useEffect(() => {
+    return getMenusBridge()?.onDismiss?.((token) => {
+      if (latest.current !== token) return;
+      latest.current = null;
+      setMenu((current) => (current?.token === token ? null : current));
+    });
+  }, []);
 
   if (!menu) return null;
   const bridge = getMenusBridge();

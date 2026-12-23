@@ -5,7 +5,9 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { Menubar as MenubarPrimitive } from "radix-ui"
 
 import { portalContainer } from "@/lib/portalContainer"
+import { screenBoundary } from "@/lib/screenBoundary"
 import { cn } from "@/lib/utils"
+import { useOverlayZoom } from "./overlayZoom"
 
 function Menubar({
   className,
@@ -70,15 +72,19 @@ function MenubarContent({
   align = "start",
   alignOffset = -4,
   sideOffset = 8,
+  style,
   ...props
 }: React.ComponentProps<typeof MenubarPrimitive.Content>) {
+  const zoomed = useOverlayZoom(style)
   return (
     <MenubarPortal>
       <MenubarPrimitive.Content
+        collisionBoundary={screenBoundary()}
         data-slot="menubar-content"
         align={align}
         alignOffset={alignOffset}
         sideOffset={sideOffset}
+        style={zoomed}
         className={cn(
           "z-50 min-w-48 origin-(--radix-menubar-content-transform-origin) overflow-hidden rounded-xl glass-surface p-1.5 text-popover-foreground data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
           className
@@ -243,15 +249,19 @@ function MenubarSubTrigger({
 
 function MenubarSubContent({
   className,
+  style,
   ...props
 }: React.ComponentProps<typeof MenubarPrimitive.SubContent>) {
+  const zoomed = useOverlayZoom(style)
   return (
     // In a portal of its own, like the menu it opens from: inside that
     // menu, its glass (backdrop-filter) and overflow clip it to the
     // menu's edges.
     <MenubarPrimitive.Portal container={portalContainer()}>
       <MenubarPrimitive.SubContent
+        collisionBoundary={screenBoundary()}
         data-slot="menubar-sub-content"
+        style={zoomed}
         className={cn(
           "z-50 min-w-32 origin-(--radix-menubar-content-transform-origin) overflow-hidden rounded-xl glass-surface p-1.5 text-popover-foreground data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
           className

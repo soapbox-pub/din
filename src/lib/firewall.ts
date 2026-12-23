@@ -21,6 +21,18 @@ export interface FirewallRule {
   name: string;
 }
 
+/** The SSH server, on DinOS: logging in from other devices with a key. */
+export interface RemoteLogin {
+  /** Whether it's set to run, from boot on. */
+  enabled: boolean;
+  /** Whether it's running now. */
+  running: boolean;
+  /** How many keys ~/.ssh/authorized_keys lets in. */
+  keys: number;
+  /** Who to log in as: the user Din runs as. */
+  user: string;
+}
+
 export interface FirewallStatus {
   /** Whether Din can change the firewall here (DinOS, or firewalld). */
   canChange: boolean;
@@ -30,6 +42,8 @@ export interface FirewallStatus {
   active: boolean | null;
   /** The ports the user has let in. */
   rules: FirewallRule[];
+  /** The SSH server, where Din turns it on and off (DinOS); null elsewhere. */
+  remoteLogin: RemoteLogin | null;
 }
 
 export type FirewallRuleKey = Pick<FirewallRule, 'protocol' | 'from' | 'to'>;
@@ -38,6 +52,8 @@ export interface FirewallBridge {
   status(): Promise<FirewallStatus>;
   allow(rule: FirewallRule): Promise<FirewallStatus>;
   remove(rule: FirewallRuleKey): Promise<FirewallStatus>;
+  /** Turn Remote Login, DinOS's SSH server, on or off. */
+  setRemoteLogin(on: boolean): Promise<FirewallStatus>;
   /** With firewalld: let in the ports Din's own features listen on (Quick Share, LocalSend, AirPlay). */
   allowFeatures(): Promise<FirewallStatus>;
   onStatus(callback: (status: FirewallStatus) => void): () => void;
@@ -48,6 +64,14 @@ declare global {
     /** Present only inside the Electron shell. */
     firewall?: FirewallBridge;
   }
+}
+
+/** What Remote Login is doing, for Settings and `din firewall remote-login`. */
+export function describeRemoteLogin(login: RemoteLogin): string {
+  if (!login.enabled) return 'Off';
+  if (!login.running) return 'On, but the SSH server isn’t running';
+  if (login.keys === 0) return 'On, but no key can log in yet: add a public key to ~/.ssh/authorized_keys';
+  return `On: log in as ${login.user} with ${login.keys === 1 ? 'the key' : `any of the ${login.keys} keys`} in ~/.ssh/authorized_keys`;
 }
 
 /** The firewall bridge, or undefined outside the Electron shell. */

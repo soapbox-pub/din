@@ -21,15 +21,16 @@ function toneOfPixels(rgba: Uint8ClampedArray): WallpaperTone {
   return dark * 2 >= samples ? 'dark' : 'light';
 }
 
-/** An image whose pixels can be read back off a canvas, if its server allows it. */
-function loadReadableImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.crossOrigin = 'anonymous';
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(`Couldn't read ${src}`));
-    image.src = src;
-  });
+/**
+ * The image's pixels, if its server allows reading them, as a bitmap of its
+ * own to close once read. Drawn as an Image instead, its full decode stayed
+ * in the canvas's image cache, and another in the page's: two more copies of
+ * the wallpaper (6 MB each at 1536x1024) for a strip of 128 samples.
+ */
+async function loadReadableImage(src: string): Promise<ImageBitmap> {
+  const response = await fetch(src, { mode: 'cors' });
+  if (!response.ok) throw new Error(`Couldn't read ${src}`);
+  return createImageBitmap(await response.blob());
 }
 
 interface Strip {
@@ -46,7 +47,7 @@ interface Strip {
 }
 
 /** The tone of the image along the top of the monitor, placed the way Wallpaper places it. */
-function readTone(image: HTMLImageElement, strip: Strip): WallpaperTone {
+function readTone(image: ImageBitmap, strip: Strip): WallpaperTone {
   const canvas = document.createElement('canvas');
   canvas.width = SAMPLES_WIDE;
   canvas.height = SAMPLES_TALL;
@@ -65,9 +66,9 @@ function readTone(image: HTMLImageElement, strip: Strip): WallpaperTone {
     ctx.fillRect(strip.x, strip.y, strip.width, strip.stripHeight);
   } else {
     // object-fit: cover, centered.
-    const scale = Math.max(strip.width / image.naturalWidth, strip.height / image.naturalHeight);
-    const left = (image.naturalWidth - strip.width / scale) / 2;
-    const top = (image.naturalHeight - strip.height / scale) / 2;
+    const scale = Math.max(strip.width / image.width, strip.height / image.height);
+    const left = (image.width - strip.width / scale) / 2;
+    const top = (image.height - strip.height / scale) / 2;
     ctx.drawImage(image, left, top, strip.width / scale, strip.stripHeight / scale, 0, 0, strip.width, strip.stripHeight);
   }
   return toneOfPixels(ctx.getImageData(0, 0, SAMPLES_WIDE, SAMPLES_TALL).data);
@@ -101,7 +102,13 @@ export function useWallpaperTone(stripHeight: number): WallpaperTone | null {
     if (!src) return;
     let live = true;
     loadReadableImage(src)
-      .then((image) => readTone(image, { x, y, width, height, stripHeight, backdrop, tile }))
+      .then((image) => {
+        try {
+          return readTone(image, { x, y, width, height, stripHeight, backdrop, tile });
+        } finally {
+          image.close();
+        }
+      })
       .catch(() => 'dark' as const)
       .then((tone) => {
         if (live) setRead({ key, tone });

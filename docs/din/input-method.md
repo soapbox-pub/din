@@ -5,6 +5,10 @@
 > does (the compositor's `zwp_input_method_v2`, with `text-input-v3` for
 > the apps), it answers the same API, so the same keyboard runs on both.
 
+On DinOS, the Japanese source in **Settings → Keyboard** uses Mozc for
+kana composition and kanji conversion in Din apps and web pages. Mozc
+uses Wayland text input and does not depend on `din.inputMethod`.
+
 A keyboard is a web page with a manifest, as every Din app is. Its
 manifest asks for `input-method`:
 

@@ -15,11 +15,13 @@ import {
   Settings2,
   Trash2,
   TriangleAlert,
+  Usb,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/useToast';
-import { getBrowserBridge, siteOriginOf, type SiteInfo } from '@/lib/browser';
+import { getBrowserBridge, siteOriginOf, type SiteDevice, type SiteInfo } from '@/lib/browser';
 import { getPopupsBridge } from '@/lib/popups';
 import { getAdblockBridge } from '@/lib/adblock';
 import { isOnionUrl } from '@/lib/tor';
@@ -263,10 +265,15 @@ export function SiteInfoButton({
   const allowed = answered.filter((c) => info?.permissions[c]);
   const refused = answered.filter((c) => info?.permissions[c] === false);
   // Short enough for its row: "Camera allowed", "2 allowed, 1 blocked", "Ask first".
+  const devices = info?.devices ?? [];
   const permissionSummary =
-    allowed.length === 1 && refused.length === 0
+    allowed.length === 1 && refused.length === 0 && devices.length === 0
       ? `${SITE_CAPABILITIES[allowed[0]].name} allowed`
-      : [allowed.length ? `${allowed.length} allowed` : '', refused.length ? `${refused.length} blocked` : '']
+      : [
+        allowed.length ? `${allowed.length} allowed` : '',
+        refused.length ? `${refused.length} blocked` : '',
+        devices.length ? `${devices.length} ${devices.length === 1 ? 'device' : 'devices'}` : '',
+      ]
         .filter(Boolean)
         .join(', ') || 'Ask first';
 
@@ -285,6 +292,13 @@ export function SiteInfoButton({
     });
     setChanged(true);
     bridge.setSitePermission(origin, capability, allow, isPrivate).catch(() => {});
+  };
+
+  const forgetDevice = (device: SiteDevice) => {
+    if (!bridge) return;
+    setInfo((prev) => (prev ? { ...prev, devices: prev.devices.filter((d) => d.key !== device.key) } : prev));
+    setChanged(true);
+    bridge.forgetSiteDevice(origin, device.key, isPrivate).catch(() => {});
   };
 
   const setAdsBlocked = (on: boolean) => {
@@ -481,6 +495,32 @@ export function SiteInfoButton({
           </li>
         )}
       </ul>
+
+      {devices.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs font-semibold">Devices</p>
+          <ul className="space-y-1">
+            {devices.map((device) => (
+              <li key={device.key} className="flex items-center gap-3 rounded-md py-1">
+                <Usb className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm">{device.name}</span>
+                  {device.detail && <span className="block truncate text-xs text-muted-foreground">{device.detail}</span>}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Forget ${device.name}`}
+                  title="Forget"
+                  onClick={() => forgetDevice(device)}
+                  className="grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground outline-none hover:bg-foreground/[0.07] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+                >
+                  <X className="size-4" strokeWidth={1.75} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {answered.length > 0 && (
         <Button

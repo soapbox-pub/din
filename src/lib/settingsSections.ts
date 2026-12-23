@@ -131,7 +131,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Appearance',
     name: 'Effects',
     icon: Sparkles,
-    search: ['Appearance', 'Motion and effects', 'Reduce motion', 'prefers-reduced-motion', 'Wobbly windows', 'Minimize effect', 'Close effect', 'Cursor', 'Cursor effects', 'Trail', 'Click effect', 'Show Mouse', 'Fire Paint', 'Water', 'Typing', 'Power mode', 'Shake the window', 'Compiz', 'animation', 'animations', 'motion', 'genie', 'magic lamp', 'burn', 'explode', 'sparks'],
+    search: ['Appearance', 'Motion and effects', 'Reduce motion', 'prefers-reduced-motion', 'Wobbly windows', 'Wobbly Picture-in-Picture', 'Minimize effect', 'Close effect', 'Cursor', 'Cursor effects', 'Trail', 'Click effect', 'Show Mouse', 'Fire Paint', 'Water', 'Typing', 'Power mode', 'Shake the window', 'Compiz', 'animation', 'animations', 'motion', 'genie', 'magic lamp', 'burn', 'explode', 'sparks'],
   },
   {
     id: 'windows',
@@ -152,7 +152,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Personal',
     name: 'Dock & Taskbar',
     icon: Dock,
-    search: ['Layout', 'Menu bar and Dock', 'Taskbar', 'Start menu', 'Size', 'Magnification', 'Magnification level', 'Background', 'None', 'Modern', 'Classic', 'magnify', 'zoom', 'launcher', 'shelf', 'macOS', 'Windows', 'Windows 7', 'Windows Vista', 'Windows XP', 'Slim', 'Tall', 'Combine buttons', 'Separate windows', 'Workspaces', 'Show windows from all workspaces', 'Start orb', 'top bar', 'panel'],
+    search: ['Layout', 'Menu bar and Dock', 'Menu bar only', 'Menu bar layout', 'Hide Dock', 'Dock alignment', 'Show unpinned running apps', 'Taskbar', 'Taskbar position', 'Taskbar layout', 'Taskbar items', 'Reorder taskbar items', 'Clock position', 'Center clock', 'Start menu', 'Size', 'Magnification', 'Magnification level', 'Background', 'None', 'Modern', 'Classic', 'magnify', 'zoom', 'launcher', 'shelf', 'macOS', 'Windows', 'Windows 7', 'Windows Vista', 'Windows XP', 'Slim', 'Tall', 'Combine buttons', 'Separate windows', 'Workspaces', 'Show windows from all workspaces', 'Start orb', 'top bar', 'panel'],
   },
   {
     id: 'notifications',
@@ -173,7 +173,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Devices',
     name: 'Display',
     icon: Monitor,
-    search: ['Zoom', 'Scale everything on the desktop up or down.', 'AirPlay', 'monitor', 'screen', 'resolution', 'refresh rate', 'arrange', 'mirror', 'scaling', 'external display', 'projector', 'TV'],
+    search: ['Zoom', 'Scale everything on the desktop up or down.', 'App zoom', 'Zoom another app', 'Reset zoom', 'Zoom in', 'Zoom out', 'Ctrl+Shift+=', 'Ctrl+Shift+-', 'Ctrl+Shift+0', 'AirPlay', 'monitor', 'screen', 'resolution', 'refresh rate', 'arrange', 'mirror', 'scaling', 'external display', 'projector', 'TV'],
   },
   {
     id: 'brightness',
@@ -264,7 +264,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'System',
     name: 'Firewall',
     icon: Shield,
-    search: ['Allowed ports', 'Allow a port', 'What it’s for', 'Port', 'Protocol', 'TCP', 'UDP', 'open a port', 'port forwarding', 'incoming connections', 'LocalSend', 'game server', 'server', 'iptables', 'security', 'network'],
+    search: ['Allowed ports', 'Allow a port', 'What it’s for', 'Port', 'Protocol', 'TCP', 'UDP', 'Remote Login', 'SSH', 'sshd', 'authorized_keys', 'open a port', 'port forwarding', 'incoming connections', 'LocalSend', 'game server', 'server', 'iptables', 'security', 'network'],
   },
   {
     id: 'datetime',
@@ -291,6 +291,7 @@ export const SECTIONS: SettingsSection[] = [
     icon: Info,
     search: [
       'Updates', 'Firmware', 'version', 'update', 'upgrade', 'restart', 'DinOS', 'system information',
+      'Name', 'Computer name', 'Rename', 'hostname', 'device name',
       'Update automatically', 'commit', 'source', 'branch', 'fork', 'repository',
       'Login screen', 'Use Din as your desktop', 'Log in to Din by default', 'Roll back', 'Remove from login screen',
       'session', 'display manager', 'GDM', 'LightDM', 'desktop environment',

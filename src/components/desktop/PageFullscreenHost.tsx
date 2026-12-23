@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useMonitors } from '@/contexts/MonitorsContext';
 import { contains, getMonitorsBridge, type Monitor } from '@/lib/monitors';
 import { setFullscreenMonitors } from '@/lib/pageFullscreen';
-import { guestElements, guestFrame, guestId, isGuestElement, isGuestFullscreen } from '@/platform/guest';
+import { fitOffscreenGuest, guestElements, guestFrame, guestId, isGuestElement, isGuestFullscreen, isOffscreenGuest, type GuestElement } from '@/platform/guest';
 
 interface PageFullscreenBridge {
   fit(webContentsId: number, width: number, height: number): Promise<void>;
@@ -44,6 +44,19 @@ interface FittedPage {
 
 const BUTTONS = ['left', 'middle', 'right'] as const;
 
+/**
+ * Whether one monitor shows the whole of Din's window, so a fullscreen page
+ * can fill the window as it is. Not with several, nor where the window runs
+ * on past the monitor (din-shell's area for the Assistant's windows, beside
+ * the displays): the page would spread over what no screen shows.
+ */
+function fillsWindow(monitors: Monitor[]): boolean {
+  if (monitors.length !== 1) return monitors.length === 0;
+  const [m] = monitors;
+  // A pixel lost to rounding is no matter.
+  return m.x <= 1 && m.y <= 1 && m.x + m.width >= window.innerWidth - 1 && m.y + m.height >= window.innerHeight - 1;
+}
+
 /** The modifiers (and held buttons) of a mouse event, as Electron names them. */
 function modifiersOf(event: MouseEvent): string[] {
   const modifiers: string[] = [];
@@ -60,8 +73,13 @@ function modifiersOf(event: MouseEvent): string[] {
 /**
  * Keeps a fullscreen web page on its own monitor.
  *
+ * (Or on the one monitor, where Din's window runs on past it: din-shell's
+ * area for the Assistant's windows, which no screen shows. A page filling
+ * the window would spread over that too.)
+ *
  * A page in a <webview> that goes fullscreen (a video's fullscreen button)
- * makes the webview's frame fullscreen in the shell's page, and the shell's
+ * makes the webview's frame fullscreen in the shell's page (a frame inside
+ * the page too: electron/guest-fullscreen.mts), and the shell's
  * page spans every monitor. Chromium pins that frame to the whole page with
  * styles nothing can override but `translate` and `clip-path`, so with
  * several monitors this moves the frame onto the monitor its window is on
@@ -119,6 +137,8 @@ export function PageFullscreenHost() {
     // The fullscreen pages laid out at a monitor's size, which only leaving
     // fullscreen undoes in the main process.
     const emulated = new Set<number>();
+    // Pages Din draws itself, laid out at their monitor's size (fitOffscreenGuest).
+    let fittedOffscreen = new Set<GuestElement>();
 
     /** The page whose frame EVENT landed on in the desktop, which it was meant for. */
     const pageFor = (event: Event): FittedPage | undefined => {
@@ -190,9 +210,16 @@ export function PageFullscreenHost() {
       ];
       const pageIds = new Set(hosts.map((host) => (isGuestElement(host) ? guestId(host) : null)));
       for (const id of emulated) if (!pageIds.has(id)) emulated.delete(id);
-      if (monitorsRef.current.length < 2) {
-        // Down to one monitor under pages fitted to another: they fill the
-        // whole window again.
+      const wasFittedOffscreen = fittedOffscreen;
+      fittedOffscreen = new Set();
+      // Those no longer fitted fill their element again.
+      const releaseOffscreen = () => {
+        for (const el of wasFittedOffscreen) if (!fittedOffscreen.has(el)) fitOffscreenGuest(el, null);
+      };
+      if (fillsWindow(monitorsRef.current)) {
+        releaseOffscreen();
+        // Down to one monitor, the whole window, under pages fitted to
+        // another: they fill the window again.
         for (const id of emulated) fit(id, window.innerWidth, window.innerHeight);
         return;
       }
@@ -200,13 +227,18 @@ export function PageFullscreenHost() {
       const covered: Monitor[] = [];
       for (const host of hosts) {
         const page = isGuestElement(host);
-        const frame = page ? guestFrame(host) : host;
+        // A page Din draws itself is its own frame, and takes its input itself.
+        const offscreen = page && isOffscreenGuest(host);
+        const frame = page && !offscreen ? guestFrame(host) : host;
         if (!frame) continue;
 
         // The window's monitor: the one under the middle of the webview, which
-        // keeps its place in the window while its frame is fullscreen (or of
-        // the native app's Din window, likewise).
-        const box = (page ? host : (host.closest('section') ?? host)).getBoundingClientRect();
+        // keeps its place in the window while its frame is fullscreen, or of
+        // the Din window of a page Din draws itself or a native app, which is
+        // itself the fullscreen element, so its own box is the whole of Din's
+        // window, across every monitor (its middle on whichever monitor that
+        // falls on, not the one it was on).
+        const box = (page && !offscreen ? host : (host.closest('section') ?? host)).getBoundingClientRect();
         const cx = box.x + box.width / 2;
         const cy = box.y + box.height / 2;
         const monitor: Monitor =
@@ -214,25 +246,34 @@ export function PageFullscreenHost() {
           monitorsRef.current.find((m) => m.primary) ??
           monitorsRef.current[0];
 
-        if (page && !host.shadowRoot?.getElementById(STYLE_ID)) {
+        if (page && !offscreen && !host.shadowRoot?.getElementById(STYLE_ID)) {
           const style = document.createElement('style');
           style.id = STYLE_ID;
           style.textContent = 'iframe::backdrop { background: transparent; }';
           host.shadowRoot?.append(style);
         }
-        frame.style.translate = `${monitor.x}px ${monitor.y}px`;
+        // The frame takes its window's zoom (an app zoomed with Ctrl+Shift+=)
+        // into the top layer, which scales these lengths, so it's undone.
+        const zoom = frame.currentCSSZoom || 1;
+        frame.style.translate = `${monitor.x / zoom}px ${monitor.y / zoom}px`;
         // The frame still has the page's size; past the monitor's edge is the
         // rest of the page's view, which isn't drawn.
-        frame.style.clipPath = `inset(0px ${Math.max(0, window.innerWidth - monitor.width)}px ${Math.max(0, window.innerHeight - monitor.height)}px 0px)`;
+        frame.style.clipPath = `inset(0px ${Math.max(0, window.innerWidth - monitor.width) / zoom}px ${Math.max(0, window.innerHeight - monitor.height) / zoom}px 0px)`;
         fitted.add(frame);
         if (!covered.includes(monitor)) covered.push(monitor);
 
+        if (offscreen) {
+          fitOffscreenGuest(host, { width: monitor.width, height: monitor.height });
+          fittedOffscreen.add(host);
+          continue;
+        }
         const pageId = page ? guestId(host) : null;
         if (pageId !== null) {
           fit(pageId, monitor.width, monitor.height);
           pages.set(frame, { host, pageId, monitor });
         }
       }
+      releaseOffscreen();
       if (covered.length === 0) return;
       setFullscreenMonitors(covered);
 
@@ -263,10 +304,17 @@ export function PageFullscreenHost() {
     };
 
     document.addEventListener('fullscreenchange', onChange);
+    // The window can grow past the monitors (din-shell's area for the
+    // Assistant) without their changing.
+    const onResize = () => {
+      if (document.fullscreenElement) onChange();
+    };
+    window.addEventListener('resize', onResize);
     refitRef.current = onChange;
     return () => {
       refitRef.current = null;
       document.removeEventListener('fullscreenchange', onChange);
+      window.removeEventListener('resize', onResize);
       layer?.removeEventListener('cancel', onCancel);
       for (const type of pointerTypes) window.removeEventListener(type, onPointer, true);
       for (const type of mouseTypes) window.removeEventListener(type, onMouse as EventListener, true);

@@ -155,6 +155,15 @@ impl State {
     pub fn poll_xdnd(&mut self) {
         if self.xdnd.as_mut().is_some_and(|xdnd| !xdnd.poll()) {
             self.xdnd = None;
+            if self.drop_waiting == Some(crate::state::DropTarget::X11) {
+                self.tell_drop(false);
+            }
+        }
+        // An X app's answer to a drop.
+        if self.drop_waiting == Some(crate::state::DropTarget::X11)
+            && let Some(taken) = self.xdnd.as_mut().and_then(|xdnd| xdnd.take_result())
+        {
+            self.tell_drop(taken);
         }
     }
 

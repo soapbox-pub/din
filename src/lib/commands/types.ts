@@ -126,6 +126,7 @@ export interface CommandContext {
   readonly windows: readonly WindowState[];
   readonly actions: WindowActions;
   readonly apps: InstalledAppsManager;
+  setAppPinned(id: string, keep: boolean): void;
   readonly widgets: WidgetsContextValue;
   readonly desktopIcons: DesktopIconsContextValue;
   /** The workspace each monitor shows, by work area id. */
@@ -142,6 +143,8 @@ export interface CommandContext {
   readonly schemeLinks?: SchemeLinksControl;
   /** The signed-in account's signer, for what signs without publishing (a NIP-98 request). */
   readonly signer?: NostrSigner;
+  /** Every account signed in to Din with its signer, the signed-in one first, for commands that act as another (--as). */
+  readonly accounts?: readonly { pubkey: string; signer: NostrSigner }[];
   /** Sign and publish an event as the signed-in account. */
   publish(template: { kind: number; content: string; tags: string[][] }): Promise<unknown>;
   /** Upload a file to the account's Blossom servers; resolves with its NIP-94 tags. */
@@ -156,6 +159,12 @@ export interface CommandContext {
   openUrl(url: string): void;
   /** Ask the user on screen; resolves with their answer. For what gives trust away or can't be undone. */
   confirm(request: { title: string; description: string; action: string; destructive?: boolean }): Promise<boolean>;
+  /**
+   * Ask on screen with two ways to say yes: `action` (Allow) and the broader
+   * `alternative` (Allow All for This Conversation). Resolves with the one
+   * pressed, or null for Don't Allow.
+   */
+  choose?(request: { title: string; description: string; action: string; alternative: string }): Promise<'action' | 'alternative' | null>;
   /** Say how a long command is getting on, for the `din` command to show while it waits. */
   progress?(update: CommandProgress): void;
   /** Where the command was run, for relative paths; empty when unknown. */

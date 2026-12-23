@@ -67,6 +67,27 @@ export interface HttpAuthPrompt {
   retry: boolean;
 }
 
+/**
+ * A page's alert(), confirm() or prompt() (electron/page-dialogs.mts). The
+ * page waits until the user answers, or the tab goes elsewhere.
+ */
+export interface PageDialog {
+  id: number;
+  /** The guest's WebContents id (matches Tab.wcId). */
+  wcId: number;
+  type: 'alert' | 'confirm' | 'prompt';
+  /** The page's text: untrusted, shown as plain text. */
+  message: string;
+  /** prompt()'s default answer. */
+  defaultValue: string;
+  /** The address of the frame that asked. */
+  url: string;
+  /** A frame of another origin than the page asked. */
+  embedded: boolean;
+  /** The page has shown a dialog before, so this one may stop it showing more. */
+  canSuppress: boolean;
+}
+
 /** A find-in-page match report for a browser tab. */
 export interface FindResult {
   /** The searched tab guest's WebContents id (matches Tab.wcId). */
@@ -86,7 +107,7 @@ export type DownloadState =
   | 'cancelled'
   | 'interrupted';
 
-/** A progress report for a file a browser tab is downloading to ~/Downloads. */
+/** A progress report for a file a browser tab is downloading to where the user chose. */
 export interface DownloadInfo {
   /** Stable id for this download across its updates. */
   id: number;
@@ -96,7 +117,7 @@ export interface DownloadInfo {
   url: string;
   /** The final (de-duplicated) file name on disk. */
   filename: string;
-  /** Absolute path the file is being written to (under ~/Downloads). */
+  /** Absolute path the file is being saved to. */
   savePath: string;
   /** Current lifecycle state. */
   state: DownloadState;
@@ -163,6 +184,15 @@ export interface BrowserBridge {
   /** Sign in to a waiting prompt; its request goes on with these. */
   answerHttpAuth(id: number, username: string, password: string): Promise<void>;
   /**
+   * Subscribe to pages' alert(), confirm() and prompt(); `dialog` is null
+   * once one is answered or dropped. Returns an unsubscribe fn.
+   */
+  onPageDialog(callback: (update: { wcId: number; dialog: PageDialog | null }) => void): () => void;
+  /** The dialog a guest is showing now, or null. */
+  pageDialogOf(wcId: number): Promise<PageDialog | null>;
+  /** Answer a page's dialog; `suppress` stops the page showing more until it's left. */
+  answerPageDialog(id: number, ok: boolean, value: string | null, suppress: boolean): Promise<void>;
+  /**
    * Clear Chromium-side browsing data for the persistent browser session.
    * `cache` wipes the HTTP cache; `cookies` wipes cookies plus all site
    * storage (localStorage, IndexedDB, service workers, ...). The app's own
@@ -177,6 +207,12 @@ export interface BrowserBridge {
    * ahead of a likely navigation there. Never for private or Tor windows.
    */
   preconnect(url: string): void;
+  /**
+   * Tell main the search engine chosen (src/lib/searchEngine.ts), for a
+   * page's right-click "Search … for": its name, and its results page with
+   * `%s` where the query goes.
+   */
+  setSearchEngine(name: string, url: string): void;
   /**
    * Let tabs show a `file:` URL the user asked for, and the folder it's in:
    * tabs refuse every other local file. In the persistent session, or
@@ -198,13 +234,18 @@ export interface BrowserBridge {
    */
   onFilesDropped(callback: (drop: { wcId: number; paths: string[] }) => void): () => void;
   /**
-   * Subscribe to download progress for browser tabs. Every download saves to
-   * ~/Downloads; updates arrive keyed by a stable `id`, tagged with the
-   * initiating tab's `wcId`. Returns an unsubscribe fn.
+   * Subscribe to download progress for browser tabs. A download saves where
+   * the user picks (or to ~/Downloads); updates arrive keyed by a stable
+   * `id`, tagged with the initiating tab's `wcId`. Returns an unsubscribe fn.
    */
   onDownload(callback: (info: DownloadInfo) => void): () => void;
   /** Run a completed download that is a Windows program. */
   openDownload(savePath: string): Promise<void>;
+  /** The shelf no longer shows these downloads: their files can't be run from it. */
+  forgetDownloads(ids: number[]): void;
+  /** Whether a download asks where to save it, or goes straight to ~/Downloads. */
+  getAskWhereToSave(): Promise<boolean>;
+  setAskWhereToSave(ask: boolean): Promise<void>;
   /** Stop a download in flight; its last update arrives as 'cancelled'. */
   cancelDownload(id: number): Promise<void>;
   /**
@@ -222,6 +263,8 @@ export interface BrowserBridge {
    * its site extractors claims it. No request is made; false without yt-dlp.
    */
   isVideoPage(url: string): Promise<boolean>;
+  /** Float a playing video from this tab or return it to the page. */
+  setPictureInPicture(wcId: number, exit: boolean): Promise<boolean>;
   /**
    * What a site (`origin`, e.g. `https://meet.example`) has been allowed or
    * blocked. `isPrivate` reads the private window's answers instead.
@@ -234,6 +277,11 @@ export interface BrowserBridge {
     allow: boolean | null,
     isPrivate: boolean,
   ): Promise<void>;
+  /**
+   * Take back a device the user chose for a site in a device chooser (its
+   * `key` in getSiteInfo's devices). Resolves false if the site didn't have it.
+   */
+  forgetSiteDevice(origin: string, key: string, isPrivate: boolean): Promise<boolean>;
   /**
    * Delete a site's cookies (its subdomains' too) and storage: localStorage,
    * IndexedDB, service workers, cache storage. Its permissions stay.
@@ -257,6 +305,21 @@ export interface SiteInfo {
   permissions: Partial<Record<SiteCapability, boolean>>;
   /** Whether the user chose to trust an invalid certificate for its host. */
   certificateException: boolean;
+  /** Devices the user chose for it in a device chooser, until Din quits. */
+  devices: SiteDevice[];
+}
+
+/** What kind of device a page asked for: WebHID, WebUSB or Web Serial. */
+export type SiteDeviceType = 'hid' | 'usb' | 'serial';
+
+/** A device the user gave a site in a device chooser. */
+export interface SiteDevice {
+  /** What it's forgotten by. */
+  key: string;
+  type: SiteDeviceType;
+  name: string;
+  /** Its vendor and product ids (`2dc8:3019`, `USB 2dc8:3019`) or port, or empty. */
+  detail: string;
 }
 
 declare global {

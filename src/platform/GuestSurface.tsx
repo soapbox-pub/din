@@ -4,14 +4,18 @@ import { activeFileDrag, dropStaleFileDrag, fileDragActive, subscribeFileDrag } 
 import { useAppContext } from '@/hooks/useAppContext';
 import { useWindowVisible } from '@/contexts/WindowVisibleContext';
 import {
+  adoptGuest,
   createGuest,
   guest,
   GUEST_EVENTS,
   guestId,
   guestSessionReady,
+  handOffGuest,
   isGuestFullscreen,
   prepareGuestSession,
+  setGuestHidden,
   type GuestElement,
+  type GuestHandoff,
   type GuestLoadOptions,
 } from '@/platform/guest';
 
@@ -37,6 +41,12 @@ export interface GuestSurfaceHandle {
   executeJavaScript(code: string): Promise<unknown>;
   /** Style the current document: Din's own styles only (the blank page's backdrop). */
   insertCSS(css: string): Promise<void>;
+  /**
+   * Hand the page on, alive, to a surface made with it as `adopt` (a tab
+   * moving to another window); this one then lets go of it as it unmounts.
+   * Null where the page can't move (a <webview>'s).
+   */
+  handOff(): GuestHandoff | null;
 }
 
 /** A network-level load failure of the main frame. */
@@ -57,8 +67,19 @@ export interface GuestSurfaceProps {
   webpreferences?: string;
   /** Let the page open windows (main routes them). Fixed. */
   allowPopups?: boolean;
+  /**
+   * A page Din draws itself, which never holds the keyboard (createGuest's
+   * `offscreen`), where the shell can. Fixed.
+   */
+  offscreen?: boolean;
   /** Classes for the guest element. Fixed. */
   guestClassName?: string;
+  /**
+   * A page handed off by another surface (handOff()) to show instead of
+   * making one; `src`, `partition` and the rest are then the page's own
+   * already. Fixed.
+   */
+  adopt?: GuestHandoff | null;
   className?: string;
   style?: CSSProperties;
   /** The page's own zoom on top of the interface zoom. */
@@ -122,6 +143,7 @@ export function GuestSurface({ ref, ...props }: GuestSurfaceProps) {
     insertCSS: async (css) => {
       await inner.current?.insertCSS(css);
     },
+    handOff: () => inner.current?.handOff() ?? null,
   }), []);
   useEffect(() => {
     if (ready) return;
@@ -145,7 +167,9 @@ function PreparedGuestSurface({
   partition,
   webpreferences,
   allowPopups = false,
+  offscreen = false,
   guestClassName = 'h-full w-full',
+  adopt = null,
   className,
   style,
   pageZoom = 1,
@@ -169,17 +193,26 @@ function PreparedGuestSurface({
   const zoomFactor = (config.zoomLevel / 100) * pageZoom;
   const containerRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<GuestElement | null>(null);
-  const initial = useRef({ src, partition, webpreferences, allowPopups, guestClassName });
+  const initial = useRef({ src, partition, webpreferences, allowPopups, offscreen, guestClassName, adopt });
 
   // Built off-DOM and appended fully configured: see createGuest.
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container || elRef.current) return;
+    const adopted = initial.current.adopt ? adoptGuest(initial.current.adopt, container) : null;
+    if (adopted) {
+      elRef.current = adopted;
+      return () => {
+        adopted.remove();
+        elRef.current = null;
+      };
+    }
     const el = createGuest({
       src: initial.current.src,
       partition: initial.current.partition,
       webpreferences: initial.current.webpreferences,
       allowPopups: initial.current.allowPopups,
+      offscreen: initial.current.offscreen,
       className: initial.current.guestClassName,
     });
     elRef.current = el;
@@ -210,6 +243,7 @@ function PreparedGuestSurface({
     insertCSS: async (css) => {
       if (elRef.current) await guest.insertCSS(elRef.current, css);
     },
+    handOff: () => (elRef.current ? handOffGuest(elRef.current) : null),
   }), []);
 
   useGuestEvent(elRef, GUEST_EVENTS.loadStart, onLoadStart && (() => onLoadStart()));
@@ -266,6 +300,8 @@ function PreparedGuestSurface({
       const id = guestId(el);
       if (id !== null) onAttach(id);
     };
+    // An adopted page came attached.
+    attached();
     el.addEventListener(GUEST_EVENTS.attach, attached);
     el.addEventListener(GUEST_EVENTS.domReady, attached);
     return () => {
@@ -293,12 +329,8 @@ function PreparedGuestSurface({
   // guestVisibility in electron/main.mts). Restated once it attaches.
   useEffect(() => {
     const el = elRef.current;
-    const bridge = window.dinos?.guestVisibility;
-    if (!el || !bridge) return;
-    const report = () => {
-      const id = guestId(el);
-      if (id !== null) bridge.set(id, pageHidden);
-    };
+    if (!el) return;
+    const report = () => setGuestHidden(el, pageHidden);
     report();
     el.addEventListener(GUEST_EVENTS.attach, report);
     el.addEventListener(GUEST_EVENTS.domReady, report);

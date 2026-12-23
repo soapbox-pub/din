@@ -184,13 +184,17 @@ export function localFileUrl(input: string): string | null {
 /**
  * Turn a query-or-URL string into a navigable http/https/nsite URL, or one of
  * the browser's own internal pages. If it looks like a bare search term, hand
- * it to a search engine instead. Bare loopback
+ * it to the search engine, whose results page `searchEngineUrl` is, with `%s`
+ * where the query goes (`getSearchEngine().url`, src/lib/searchEngine.ts).
+ * Bare loopback
  * addresses (`localhost:8080`, `127.0.0.1:3000`, `[::1]:8080`) default to
  * `http:` since that's what dev servers speak, and so do `.onion` addresses
- * since that's what most onion services speak; every other schemeless input
- * defaults to `https:`.
+ * since that's what most onion services speak. As in Chrome, a single word
+ * ending in `/` (`router/`, `nas:5000/`) is a host to visit, not a search, and
+ * a dotless one, an intranet name, defaults to `http:` too; every other
+ * schemeless input defaults to `https:`.
  */
-export function resolveNavigation(input: string): string | null {
+export function resolveNavigation(input: string, searchEngineUrl: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
@@ -204,7 +208,7 @@ export function resolveNavigation(input: string): string | null {
   // `view-source:<url>` shows a page's source, as in Chrome. The inner
   // address resolves like any other, so `view-source:example.com` works.
   if (isViewSourceUrl(trimmed)) {
-    const inner = resolveNavigation(trimmed.slice(VIEW_SOURCE_PREFIX.length));
+    const inner = resolveNavigation(trimmed.slice(VIEW_SOURCE_PREFIX.length), searchEngineUrl);
     return inner ? viewSourceUrl(inner) : null;
   }
 
@@ -233,17 +237,20 @@ export function resolveNavigation(input: string): string | null {
   const isLoopback =
     /^(localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?)(:\d+)?(\/.*)?$/i.test(trimmed);
   const looksLikeDomain = /^[^\s]+\.[^\s]{2,}(\/.*)?$/i.test(trimmed);
+  // A trailing `/` says it's an address, as it does in Chrome's omnibox.
+  const endsInSlash = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d+)?\/(?:\S*\/)?$/i.test(trimmed);
+  const isIntranet = endsInSlash && /^[a-z0-9-]+(?::\d+)?\//i.test(trimmed);
   // Onion services are mostly plain http: Tor already encrypts and
   // authenticates the connection end to end.
   const isOnion = /^[^\s/:]+\.onion\.?(:\d+)?([/?#].*)?$/i.test(trimmed);
 
-  if (hasScheme || isLoopback || looksLikeDomain) {
+  if (hasScheme || isLoopback || looksLikeDomain || endsInSlash) {
     const candidate = hasScheme
       ? trimmed
-      : `${isLoopback || isOnion ? 'http' : 'https'}://${trimmed}`;
+      : `${isLoopback || isOnion || isIntranet ? 'http' : 'https'}://${trimmed}`;
     const sanitized = sanitizeNavigationUrl(candidate);
     if (sanitized) return sanitized;
   }
 
-  return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
+  return searchEngineUrl.replace('%s', encodeURIComponent(trimmed));
 }

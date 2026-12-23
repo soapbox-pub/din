@@ -22,6 +22,7 @@
 // syntax only, like the rest of electron/.
 
 import { ipcMain } from 'electron';
+import { isGuest } from './guest-kind.mts';
 import { DBusConnection, DBusError, Variant, unwrap } from './dbus.mts';
 
 const SYSTEM_BUS = process.env.DBUS_SYSTEM_BUS_ADDRESS || 'unix:path=/run/dbus/system_bus_socket';
@@ -217,7 +218,7 @@ export function locateHere(): Promise<GeoFix> {
 /** The top document of a web guest, or null for anything else. */
 function guestOrigin(event: Electron.IpcMainInvokeEvent): string | null {
   const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame || event.sender.getType() !== 'webview') return null;
+  if (!frame || frame !== event.sender.mainFrame || !isGuest(event.sender)) return null;
   return frame.origin && frame.origin !== 'null' ? frame.origin : null;
 }
 

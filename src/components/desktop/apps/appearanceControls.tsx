@@ -11,6 +11,8 @@ import { useReducedMotion } from '@/shared/reducedMotion';
 import { SettingsToken } from '@/shared/settingsChrome';
 import { PREVIEW_APPS, PREVIEW_WALLPAPER, settingsCard, settingsChoiceClass } from '@/shared/settingsChromeStyles';
 import { SettingsGroupContext } from '@/shared/settingsContexts';
+import { getAccessibilityBridge } from '@/lib/accessibility';
+import { useQuery } from '@tanstack/react-query';
 
 /**
  * The controls for how Din looks and moves that Settings and Customize both
@@ -157,6 +159,7 @@ export function GlassPicker() {
 /** The desktop's layouts. */
 const DESKTOP_LAYOUTS: { value: DesktopLayout; name: string }[] = [
   { value: 'dock', name: 'Menu bar and Dock' },
+  { value: 'menu-bar', name: 'Menu bar only' },
   { value: 'taskbar', name: 'Taskbar' },
 ];
 
@@ -164,7 +167,13 @@ const DESKTOP_LAYOUTS: { value: DesktopLayout; name: string }[] = [
 function LayoutPreview({ layout }: { layout: DesktopLayout }) {
   return (
     <span aria-hidden className={cn('relative flex h-20 w-full flex-col overflow-hidden rounded-lg', PREVIEW_WALLPAPER)}>
-      {layout === 'dock' && <span className="h-2 w-full shrink-0 bg-linear-to-b from-black/30 to-transparent" />}
+      {layout !== 'taskbar' && (
+        <span className="grid h-3 w-full shrink-0 grid-cols-3 items-center bg-black/35 px-1.5">
+          <span className="h-1 w-2.5 rounded-full bg-white/70" />
+          <span className="mx-auto h-1 w-3 rounded-full bg-white/55" />
+          <span className="ml-auto h-1 w-3 rounded-full bg-white/70" />
+        </span>
+      )}
       <span className="relative flex-1">
         <span className="absolute top-3 left-1/4 h-8 w-1/2 rounded-sm bg-white/80 shadow" />
       </span>
@@ -174,7 +183,7 @@ function LayoutPreview({ layout }: { layout: DesktopLayout }) {
             <span key={color} className={cn('size-3 rounded-[3px]', color)} />
           ))}
         </span>
-      ) : (
+      ) : layout === 'taskbar' && (
         <span className="flex h-4 w-full shrink-0 items-center gap-1 bg-black/45 px-1">
           <span className="size-3 rounded-full bg-card ring-1 ring-white/40" />
           {PREVIEW_APPS.map((color) => (
@@ -192,7 +201,7 @@ export function LayoutPicker() {
   const { config, updateConfig } = useAppContext();
   return (
     <>
-      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Desktop layout">
+      <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Desktop layout">
         {DESKTOP_LAYOUTS.map((option) => {
           const active = config.desktopLayout === option.value;
           return (
@@ -204,7 +213,7 @@ export function LayoutPicker() {
               onClick={() => updateConfig((current) => ({ ...current, desktopLayout: option.value }))}
               className={cn(
                 settingsChoiceClass(active),
-                'flex min-w-0 flex-col items-center gap-2 p-2',
+                'flex min-w-0 flex-col items-center gap-2 p-2 text-center',
               )}
             >
               <LayoutPreview layout={option.value} />
@@ -214,7 +223,7 @@ export function LayoutPicker() {
         })}
       </div>
       <p className="text-xs text-muted-foreground">
-        The taskbar puts the Start menu, your apps and windows, and the status icons and clock in one bar along an edge of the screen, Windows style. It keeps the Dock’s pinned apps, and apps’ menus move into their windows.
+        Choose a menu bar with or without the Dock, or put your apps and status icons together on a taskbar.
       </p>
     </>
   );
@@ -301,6 +310,26 @@ export function WobblyWindowsRow() {
       description="Windows wriggle like jelly while you drag them, Compiz style."
       checked={config.wobblyWindows}
       onCheckedChange={(checked) => updateConfig((current) => ({ ...current, wobblyWindows: checked }))}
+    />
+  );
+}
+
+export function WobblyPipRow() {
+  const { config, updateConfig } = useAppContext();
+  const id = useId();
+  const { data: onDinOS } = useQuery({
+    queryKey: ['accessibility', 'screen'],
+    queryFn: async () => (await getAccessibilityBridge()?.status())?.screen ?? false,
+  });
+  if (!onDinOS) return null;
+  return (
+    <SettingSwitchRow
+      id={id}
+      icon={Waves}
+      label="Wobbly Picture-in-Picture"
+      description="The floating video window wobbles as you drag it."
+      checked={config.wobblyPip}
+      onCheckedChange={(wobblyPip) => updateConfig((current) => ({ ...current, wobblyPip }))}
     />
   );
 }

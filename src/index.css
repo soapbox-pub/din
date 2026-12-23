@@ -307,6 +307,18 @@
   }
 }
 
+/* While a window gesture holds the pointer (holdWindowPointer in
+   src/lib/windowGestures.ts), nothing but the element holding it is hit-tested,
+   so the pointer crossing what's under it doesn't change :hover on every
+   frame of a drag. pointer-events is inherited, and one of the properties
+   Blink passes down without recomputing anything else. */
+:root[data-window-pointer] body {
+  pointer-events: none;
+}
+:root[data-window-pointer] [data-pointer-holder] {
+  pointer-events: auto;
+}
+
 /* Tabs and search fields of Liquid glass (glass-control): a lit bead of the
    glass, its sheen where the pointer is; the chosen tab and a field being
    typed in raised out of it. Unlayered, so it wins over the controls' own

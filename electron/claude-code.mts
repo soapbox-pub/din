@@ -5,7 +5,9 @@
 // missing, sign it in, and connect OpenCode to it.
 //
 // Claude Code is the user's install in ~/.local/bin, from Anthropic's
-// installer, which updates itself, as OpenCode's does in ~/.opencode.
+// installer. It updates itself only when run as a CLI, so Din runs its
+// `claude update` now and then (updateClaude), and has OpenCode ask it for
+// its models again when its version has changed (assistant.mts).
 // Signing in is `claude auth login`, run here with no terminal: BROWSER
 // names a little script that hands back the sign-in page, which the shell
 // opens in Din's browser, and its redirect to Claude Code's own localhost
@@ -155,6 +157,55 @@ export function installClaude(env: NodeJS.ProcessEnv): Promise<void> {
     }
   })();
   return installing;
+}
+
+/** Where Anthropic's installer keeps Claude Code's versions, which ~/.local/bin/claude points into. */
+const VERSIONS_DIR = path.join(os.homedir(), '.local/share/claude/versions');
+let updatingClaude: Promise<string | null> | null = null;
+
+/** The installed Claude Code's version, asked of it, or null where it isn't installed. */
+export async function claudeVersionNow(env: NodeJS.ProcessEnv): Promise<string | null> {
+  const binary = findClaude();
+  if (!binary) return null;
+  return /(\d+\.\d+\.\d+[\w.-]*)/.exec((await capture(binary, ['--version'], env)).stdout)?.[1] ?? null;
+}
+
+/**
+ * Bring Claude Code up to its newest release with its own `claude update`,
+ * and say the version it's at after. Claude Code updates itself only while
+ * it runs as a CLI of its own and its autoUpdates setting is on; run by the
+ * Agent SDK, as the assistant runs it, it may never, and its list of models
+ * (which OpenCode shows) stays the one it shipped with. Only Anthropic's
+ * install is updated, the one in ~/.local/bin that installClaude makes, never
+ * one a package manager put on PATH; DISABLE_AUTOUPDATER turns it off, as for
+ * Claude Code itself. A conversation running keeps the version it started
+ * with; the next one starts on the new one.
+ */
+export function updateClaude(env: NodeJS.ProcessEnv): Promise<string | null> {
+  updatingClaude ??= (async () => {
+    try {
+      const binary = findClaude();
+      if (!binary) return null;
+      let real: string;
+      try {
+        real = fs.realpathSync(binary);
+      } catch {
+        return null;
+      }
+      if (!env.DISABLE_AUTOUPDATER && path.dirname(real) === VERSIONS_DIR) {
+        await new Promise<void>((resolve) => {
+          execFile(binary, ['update'], { env, timeout: INSTALL_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+            if (error) console.warn('[claude-code] claude update:', lastLine(stderr || stdout) || error.message);
+            resolve();
+          });
+        });
+      }
+      return await claudeVersionNow(env);
+    } finally {
+      updatingClaude = null;
+    }
+  })();
+  return updatingClaude;
 }
 
 /**

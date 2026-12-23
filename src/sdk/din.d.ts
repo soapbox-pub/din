@@ -30,10 +30,12 @@ import type { MailBridge } from '@/lib/mail';
 import type { VolumesBridge } from '@/lib/volumes';
 import type { DriveSetupBridge } from '@/lib/drive';
 import type { PasswordsBridge } from '@/lib/passwords';
+import type { GpgBridge } from '@/shared/fileSignatures';
 import type { PhoneAppBridge } from '@/lib/phone';
 import type { VmsBridge } from '@/lib/vms';
 import type { GamesBridge } from '@/lib/games';
 import type { FlasherBridge } from '@/lib/flasher';
+import type { TrezorBridge } from '@/lib/trezor';
 import type { TorrentsBridge } from '@/lib/torrents';
 import type { ServersBridge } from '@/lib/servers';
 import type { CaptureBridge } from '@/lib/capture';
@@ -1200,6 +1202,12 @@ export type Permission =
   | 'phone'
   /** The password vault: its items, locking, generating (`din.system.passwords`). Passwords. */
   | 'passwords'
+  /**
+   * The GnuPG keyring (`din.system.gpg`): listing, making, importing and
+   * removing keys, and a key's public half. Never signing, and no paths.
+   * Built-in apps only. Passwords.
+   */
+  | 'gpg'
   /** QEMU virtual machines in ~/VMs: running them, their screens, snapshots (`din.system.vms`). Virtual Machines. */
   | 'vms'
   /** The games in ~/roms, and playing them full screen in emulators Din sets up (`din.system.games`). Games. */
@@ -1210,6 +1218,13 @@ export type Permission =
    * apps only. USB Flasher.
    */
   | 'flasher'
+  /**
+   * Trezor hardware wallets (`din.system.trezor`): the ones plugged in, their
+   * keys and addresses, signing transactions and messages after the device
+   * shows them, the device's settings, and the wallets kept watch-only.
+   * Built-in apps only. Wallet.
+   */
+  | 'trezor'
   /**
    * BitTorrent transfers, from .torrent files and magnet: links, by Din's
    * own Transmission (`din.system.torrents`): adding them to any folder,
@@ -1337,9 +1352,12 @@ export interface DinSystem {
   /** Phones' messages. Adding, pairing and forgetting phones are Settings', not the app's. */
   phone?: PhoneAppBridge;
   passwords?: PasswordsBridge;
+  /** The GnuPG keyring Files signs with: keys, never signing. */
+  gpg?: GpgBridge;
   vms?: VmsBridge;
   games?: GamesBridge;
   flasher?: FlasherBridge;
+  trezor?: TrezorBridge;
   torrents?: TorrentsBridge;
   servers?: ServersBridge;
   capture?: CaptureBridge;
@@ -1442,5 +1460,12 @@ export interface DinManifest {
      * no port, no wildcard, https only. Built-in apps only. Games.
      */
     fetch?: string[];
+    /**
+     * Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 are the app's own (the
+     * office apps' Superscript, Terminal's font size) instead of zooming
+     * its windows; it still zooms from its title bar's right-click menu,
+     * Settings → Display and `din apps zoom`.
+     */
+    ownsZoomKeys?: boolean;
   };
 }

@@ -171,10 +171,10 @@ export interface AssistantBridge {
   claudeCancel(): Promise<void>;
   /** How much of the Claude plan is used; `fresh` asks Anthropic now rather than within the last 30 seconds. */
   claudeUsage(fresh?: boolean): Promise<ClaudeUsage>;
-  /** The folders OpenCode finds skills in, their skills, and which are on. The desktop's only. */
-  skills(): Promise<SkillSettings>;
-  /** Change them, in OpenCode's config: how things stand after. The desktop's only. */
-  changeSkills(change: SkillChange): Promise<SkillSettings>;
+  /** The folders OpenCode finds skills in, their skills, and which are on, globally or in a PROJECT folder. The desktop's only. */
+  skills(project?: string): Promise<SkillSettings>;
+  /** Change them, in OpenCode's config (the PROJECT's own, given one): how things stand after. The desktop's only. */
+  changeSkills(change: SkillChange, project?: string): Promise<SkillSettings>;
   /** How much of the computer the agent's commands get (src/lib/agentCpu.ts). The desktop's only. */
   cpu(): Promise<AgentCpuStatus>;
   /** Choose it, where it's `available`: how things stand after. The desktop's only. */

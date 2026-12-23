@@ -286,6 +286,10 @@ function link(gl: WebGLRenderingContext, vertex: string, fragment: string): WebG
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.linkProgram(program);
+  // Flagged now, they go with the program: the context outlives the effect
+  // (keepCanvas), and shaders left alive would pile up in it, four an effect.
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
   return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
 }
 
@@ -304,6 +308,8 @@ export interface EffectRenderer {
   draw(p: number): void;
   /** Free the WebGL context. */
   release(): void;
+  /** Free what this effect made (texture, buffers, programs), keeping the context for the next. */
+  free(): void;
 }
 
 /**
@@ -453,18 +459,56 @@ export function createEffectRenderer(
     }
   };
 
-  return { draw, release };
+  const free = () => {
+    gl.deleteTexture(texture);
+    gl.deleteBuffer(meshBuffer);
+    gl.deleteBuffer(particleBuffer);
+    gl.deleteProgram(meshProgram);
+    gl.deleteProgram(particleProgram);
+  };
+
+  return { draw, release, free };
+}
+
+/**
+ * The canvas of the last effect played, its WebGL context kept for the next:
+ * creating one (a command buffer in the GPU process and the round trips
+ * that set it up) held the main thread 14 ms before a minimize's first
+ * frame. Kept at 1x1 between effects, so its drawing buffer is all it
+ * holds. One at a time; effects playing together make their own.
+ */
+let spare: { canvas: HTMLCanvasElement; gl: WebGLRenderingContext } | null = null;
+
+function takeCanvas(): HTMLCanvasElement {
+  const kept = spare;
+  spare = null;
+  return kept && !kept.gl.isContextLost() ? kept.canvas : document.createElement('canvas');
+}
+
+/** Done with an effect on `canvas`: keep its context for the next, or let it go. */
+function keepCanvas(canvas: HTMLCanvasElement, renderer: EffectRenderer): void {
+  const gl = canvas.getContext('webgl');
+  if (spare || !gl || gl.isContextLost()) {
+    renderer.release();
+    return;
+  }
+  renderer.free();
+  canvas.removeAttribute('style');
+  delete canvas.dataset.windowEffect;
+  canvas.width = 1;
+  canvas.height = 1;
+  spare = { canvas, gl };
 }
 
 /**
  * Draw `effect` once, on a tiny canvas no one sees, so the first time a
  * window plays it Chromium has its shaders compiled (in the GPU process's
- * program cache, which outlives the context) and its WebGL warmed up: the
- * first minimize or restore after Din starts otherwise paid for that before
- * its first frame.
+ * program cache, which outlives the context) and a WebGL context ready
+ * (the spare): the first minimize or restore after Din starts otherwise
+ * paid for both before its first frame.
  */
 export function warmUpWindowEffect(effect: WindowEffect): void {
-  const canvas = document.createElement('canvas');
+  const canvas = takeCanvas();
   const image = document.createElement('canvas');
   image.width = 4;
   image.height = 4;
@@ -473,7 +517,7 @@ export function warmUpWindowEffect(effect: WindowEffect): void {
   const renderer = createEffectRenderer(canvas, image, effect, { width: 8, height: 8 }, 1, win, target, 1);
   if (!renderer) return;
   renderer.draw(0.5);
-  renderer.release();
+  keepCanvas(canvas, renderer);
 }
 
 /**
@@ -500,7 +544,7 @@ export function runWindowEffect(
   const viewW = parent.clientWidth;
   const viewH = parent.clientHeight + above;
 
-  const canvas = document.createElement('canvas');
+  const canvas = takeCanvas();
   canvas.style.position = 'absolute';
   canvas.style.left = '0';
   canvas.style.top = `${-above}px`;
@@ -516,14 +560,17 @@ export function runWindowEffect(
   const aim = above && target ? { ...target, y: target.y + above } : target;
   const renderer = createEffectRenderer(canvas, image, effect, view, window.devicePixelRatio || 1, shifted, aim, seed);
   if (!renderer) return null;
-  const { draw, release } = renderer;
+  const { draw } = renderer;
 
   parent.appendChild(canvas);
   let raf = 0;
+  let over = false;
   const teardown = () => {
     cancelAnimationFrame(raf);
+    if (over) return;
+    over = true;
     canvas.remove();
-    release();
+    keepCanvas(canvas, renderer);
   };
   // The final frame outlives the timeline by a few frames. After a restore
   // it is the whole window, covering the live one while Chromium rasterizes

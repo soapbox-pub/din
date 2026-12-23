@@ -63,8 +63,8 @@ import type { Kdbx, KdbxEntry, KdbxGroup } from 'kdbxweb';
 import { getDomain } from 'tldts-experimental';
 import type { KdfRequest } from './passwords-kdf.mts';
 import { parseCsvExport, parseJsonExport, type ImportedItem, type ParsedExport } from './passwords-import.mts';
-import { onCode, recentCodes } from './verification-codes.mts';
-import { CARD_FIELDS, CARD_TAG, cardSummary, formatExpiry, parseCard, readCard, type CardDetails, type CardSummary } from './passwords-cards.mts';
+import { onCode, recentCodes, type CodeSource, type VerificationCode } from './verification-codes.mts';
+import { CARD_FIELDS, CARD_TAG, cardSummary, digitsOf, formatExpiry, luhn, parseCard, parseExpiry, readCard, type CardDetails, type CardSummary } from './passwords-cards.mts';
 import { sealingMethod, seal, unseal } from './sealing.mts';
 import { deleteSecret, lookupSecret, storeSecret, type SecretLookup } from './secret-service.mts';
 
@@ -426,7 +426,7 @@ function notifyChanged(): void {
 async function writeSealedKey(secret: Buffer): Promise<void> {
   await fs.mkdir(path.dirname(SEALED_KEY_FILE), { recursive: true, mode: 0o700 });
   const tmp = `${SEALED_KEY_FILE}.tmp`;
-  await fs.writeFile(tmp, seal(secret.toString('utf8')), { mode: 0o600 });
+  await fs.writeFile(tmp, await seal(secret.toString('utf8')), { mode: 0o600 });
   await fs.rename(tmp, SEALED_KEY_FILE);
 }
 
@@ -440,7 +440,7 @@ async function keptKey(): Promise<SecretLookup> {
   }
   if (sealed !== null) {
     try {
-      const secret = Buffer.from(unseal(sealed.trim()), 'utf8');
+      const secret = Buffer.from(await unseal(sealed.trim()), 'utf8');
       // One left in the keyring by a start without dindaemon.
       void deleteSecret(KEYRING_ATTRIBUTES);
       return { state: 'found', secret };
@@ -968,6 +968,163 @@ function restore(db: Kdbx, entry: KdbxEntry): void {
 }
 
 // ---------------------------------------------------------------------------
+// Batches: many changes, checked first, then made and saved once
+// ---------------------------------------------------------------------------
+
+/**
+ * One change in a batch. A folder made in it is named by `ref` ("new:<ref>")
+ * where later operations take a folder's id, so one batch can make a folder
+ * and put items in it.
+ */
+export type PasswordsOperation =
+  | { op: 'save'; item: PasswordItemInput }
+  | { op: 'move'; id: string; groupId: string }
+  | { op: 'favorite'; id: string; favorite: boolean }
+  | { op: 'trash'; id: string }
+  | { op: 'restore'; id: string }
+  | { op: 'createGroup'; name: string; parentId?: string; ref?: string }
+  | { op: 'renameGroup'; id: string; name: string }
+  | { op: 'deleteGroup'; id: string };
+
+export interface PasswordsBatchResult {
+  /** Each operation's id: the item saved, or the folder made; '' for the rest. */
+  ids: string[];
+}
+
+const MAX_BATCH = 10_000;
+
+function parseOperations(raw: unknown): PasswordsOperation[] {
+  if (!Array.isArray(raw) || raw.length > MAX_BATCH) throw new Error('Not a batch');
+  const str = (v: unknown, name: string) => {
+    if (typeof v !== 'string' || !v) throw new Error(`An operation is missing its ${name}`);
+    return v;
+  };
+  return raw.map((o: unknown): PasswordsOperation => {
+    const r = (o ?? {}) as Record<string, unknown>;
+    switch (r.op) {
+      case 'save': return { op: 'save', item: parseInput(r.item) };
+      case 'move': return { op: 'move', id: str(r.id, 'id'), groupId: str(r.groupId, 'folder') };
+      case 'favorite': return { op: 'favorite', id: str(r.id, 'id'), favorite: r.favorite === true };
+      case 'trash': return { op: 'trash', id: str(r.id, 'id') };
+      case 'restore': return { op: 'restore', id: str(r.id, 'id') };
+      case 'createGroup': return {
+        op: 'createGroup',
+        name: text(r.name, 'name'),
+        parentId: typeof r.parentId === 'string' && r.parentId ? r.parentId : undefined,
+        ref: typeof r.ref === 'string' && r.ref ? r.ref : undefined,
+      };
+      case 'renameGroup': return { op: 'renameGroup', id: str(r.id, 'id'), name: text(r.name, 'name') };
+      case 'deleteGroup': return { op: 'deleteGroup', id: str(r.id, 'id') };
+      default: throw new Error(`Not an operation: ${String(r.op)}`);
+    }
+  });
+}
+
+/**
+ * Check every operation against the vault before any is made, so a batch
+ * with a bad id changes nothing: kdbxweb can't take changes back.
+ */
+function checkBatch(db: Kdbx, ops: PasswordsOperation[]): void {
+  const refs = new Set<string>();
+  const entry = (id: string) => findEntry(db, id);
+  const group = (id: string | undefined, what: string) => {
+    if (id === undefined) return;
+    if (id.startsWith('new:')) {
+      if (!refs.has(id.slice(4))) throw new Error(`${what}: no folder ${id} is made before it`);
+      return;
+    }
+    const g = findGroup(db, id);
+    if (inTrash(db, g)) throw new Error(`${what}: that folder is in Recently Deleted`);
+  };
+  ops.forEach((o, i) => {
+    const what = `Operation ${i + 1} (${o.op})`;
+    try {
+      switch (o.op) {
+        case 'save':
+          if (o.item.id) entry(o.item.id);
+          group(o.item.groupId, what);
+          break;
+        case 'move':
+          entry(o.id);
+          group(o.groupId, what);
+          break;
+        case 'favorite':
+        case 'trash':
+        case 'restore':
+          entry(o.id);
+          break;
+        case 'createGroup':
+          group(o.parentId, what);
+          if (o.ref) refs.add(o.ref);
+          break;
+        case 'renameGroup':
+          group(o.id, what);
+          break;
+        case 'deleteGroup': {
+          if (o.id.startsWith('new:')) break;
+          const g = findGroup(db, o.id);
+          if (g === db.getDefaultGroup() || g === recycleBin(db)) throw new Error('that folder can\'t be deleted');
+          break;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(message.startsWith(what) ? message : `${what}: ${message}`, { cause: error });
+    }
+  });
+}
+
+function applyBatch(db: Kdbx, ops: PasswordsOperation[]): PasswordsBatchResult {
+  checkBatch(db, ops);
+  const made = new Map<string, string>();
+  const groupId = (id: string) => (id.startsWith('new:') ? made.get(id.slice(4)) ?? id : id);
+  const ids = ops.map((o): string => {
+    switch (o.op) {
+      case 'save':
+        return saveItem(db, o.item.groupId ? { ...o.item, groupId: groupId(o.item.groupId) } : o.item);
+      case 'move':
+        db.move(findEntry(db, o.id), findGroup(db, groupId(o.groupId)));
+        return '';
+      case 'favorite': {
+        const entry = findEntry(db, o.id);
+        setFavorite(entry, o.favorite);
+        entry.times.update();
+        return '';
+      }
+      case 'trash': {
+        const entry = findEntry(db, o.id);
+        // Already deleted: left there. Deleting for good isn't a batch's.
+        if (!inTrash(db, entry.parentGroup)) db.remove(entry);
+        return '';
+      }
+      case 'restore': {
+        const entry = findEntry(db, o.id);
+        if (inTrash(db, entry.parentGroup)) restore(db, entry);
+        return '';
+      }
+      case 'createGroup': {
+        const parent = o.parentId ? findGroup(db, groupId(o.parentId)) : db.getDefaultGroup();
+        const id = db.createGroup(parent, o.name.trim() || 'New Folder').uuid.id;
+        if (o.ref) made.set(o.ref, id);
+        return id;
+      }
+      case 'renameGroup': {
+        const group = findGroup(db, groupId(o.id));
+        group.name = o.name.trim() || group.name;
+        group.times.update();
+        return '';
+      }
+      case 'deleteGroup': {
+        const group = findGroup(db, groupId(o.id));
+        if (!inTrash(db, group)) db.remove(group);
+        return '';
+      }
+    }
+  });
+  return { ids };
+}
+
+// ---------------------------------------------------------------------------
 // Importing
 // ---------------------------------------------------------------------------
 
@@ -1240,18 +1397,18 @@ function totp(uri: string, now = Date.now()): string {
 let clipboardTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Put a value on the clipboard; a secret is taken off again in a minute and a half, if it's still there. */
-function copy(value: string, secret: boolean): void {
-  clipboard.writeText(value);
+async function copy(value: string, secret: boolean): Promise<void> {
   if (clipboardTimer) clearTimeout(clipboardTimer);
   clipboardTimer = null;
+  await clipboard.writeText(value);
   if (!secret) return;
-  clipboardTimer = setTimeout(() => {
+  clipboardTimer = setTimeout(async () => {
     clipboardTimer = null;
-    if (clipboard.readText() === value) clipboard.clear();
+    if (await clipboard.readText() === value) clipboard.clear();
   }, CLIPBOARD_CLEAR_MS);
 }
 
-function copyField(entry: KdbxEntry, field: CopyField): void {
+function copyField(entry: KdbxEntry, field: CopyField): Promise<void> {
   if (field === 'username') return copy(fieldText(entry, 'UserName'), false);
   if (field === 'password') return copy(fieldText(entry, 'Password'), true);
   if (field === 'otp') return copy(totp(otpOf(entry)), true);
@@ -1479,10 +1636,20 @@ interface Offer {
   username: string;
   password: string;
   updateId: string | null;
+  /** A card the page took, to save as a card rather than a login. */
+  card: CardDetails | null;
   timer: ReturnType<typeof setTimeout>;
 }
 
 const offers = new Map<number, Offer>();
+
+/** The card fields the user typed in a page's frames lately, by what each takes (cc-number, cc-exp…). */
+const typedCards = new WeakMap<WebContents, { fields: Map<string, string>; at: number }>();
+const CARD_KINDS = new Set(['cc-name', 'cc-given-name', 'cc-family-name', 'cc-number', 'cc-exp', 'cc-exp-month', 'cc-exp-year', 'cc-csc']);
+/** A card typed longer ago than this isn't the one a submit is for. */
+const TYPED_CARD_TTL_MS = 30 * 60_000;
+/** How long after a submit the frames' last card fields have to arrive (each frame is its own process). */
+const CARD_SUBMIT_SETTLE_MS = 400;
 let nextOfferId = 1;
 const watched = new WeakSet<WebContents>();
 
@@ -1611,7 +1778,7 @@ function cardsIn(db: Kdbx): { id: string; title: string; brand: string; last4: s
 
 async function onField(event: Electron.IpcMainEvent, raw: unknown): Promise<void> {
   const sender = webSender(event);
-  if (!sender) return;
+  if (!sender || options?.isOutOfSight(sender.contents)) return;
   const r = (raw ?? {}) as Record<string, unknown>;
   const kind = typeof r.kind === 'string' && FIELD_KINDS.includes(r.kind) ? (r.kind as FieldKind) : null;
   const fieldRect = parseRect(r.rect);
@@ -1709,7 +1876,7 @@ function codeArrived(): void {
 function onSubmitted(event: Electron.IpcMainEvent, raw: unknown): void {
   const sender = webSender(event);
   const db = vault?.db;
-  if (!sender || !db) return;
+  if (!sender || !db || options?.isOutOfSight(sender.contents)) return;
   const r = (raw ?? {}) as Record<string, unknown>;
   const username = typeof r.username === 'string' ? r.username.trim().slice(0, 1024) : '';
   const password = typeof r.password === 'string' && r.password.length <= 1024 ? r.password : '';
@@ -1730,6 +1897,7 @@ function onSubmitted(event: Electron.IpcMainEvent, raw: unknown): void {
     username,
     password,
     updateId: update ? update.uuid.id : null,
+    card: null,
     timer: setTimeout(() => {
       offers.delete(id);
       options?.sendToShell('passwords:offer-gone', { offerId: id });
@@ -1743,6 +1911,87 @@ function onSubmitted(event: Electron.IpcMainEvent, raw: unknown): void {
     username,
     update: !!update,
   });
+}
+
+/** A frame's card fields the user typed in, kept for when the page submits. */
+function onCardFields(event: Electron.IpcMainEvent, raw: unknown): void {
+  const sender = webSender(event);
+  if (!sender) return;
+  const list = Array.isArray((raw as { fields?: unknown } | null)?.fields) ? (raw as { fields: unknown[] }).fields : [];
+  const now = Date.now();
+  let typed = typedCards.get(sender.contents);
+  if (!typed || now - typed.at > TYPED_CARD_TTL_MS) typedCards.set(sender.contents, (typed = { fields: new Map(), at: now }));
+  typed.at = now;
+  for (const f of list.slice(0, 16)) {
+    const { kind, value } = (f ?? {}) as { kind?: unknown; value?: unknown };
+    if (typeof kind === 'string' && CARD_KINDS.has(kind) && typeof value === 'string' && value.length <= 200) typed.fields.set(kind, value.trim());
+  }
+}
+
+/** The card the user typed in a page's frames, if it's a whole one: a number that checks out. */
+function typedCard(contents: WebContents): CardDetails | null {
+  const typed = typedCards.get(contents);
+  if (!typed || Date.now() - typed.at > TYPED_CARD_TTL_MS) return null;
+  const get = (kind: string) => typed.fields.get(kind) ?? '';
+  const number = digitsOf(get('cc-number'));
+  if (number.length < 12 || number.length > 19 || !luhn(number)) return null;
+  let expiry = parseExpiry(get('cc-exp'));
+  if (!expiry.expMonth) {
+    const month = Number.parseInt(digitsOf(get('cc-exp-month')), 10);
+    const y = digitsOf(get('cc-exp-year'));
+    const year = y.length === 4 ? y : y.length === 2 ? `20${y}` : '';
+    expiry = { expMonth: month >= 1 && month <= 12 ? String(month).padStart(2, '0') : '', expYear: year };
+  }
+  const code = digitsOf(get('cc-csc'));
+  const holder = get('cc-name') || [get('cc-given-name'), get('cc-family-name')].filter(Boolean).join(' ');
+  return { holder: holder.slice(0, 200), number, ...expiry, code: /^\d{3,4}$/.test(code) ? code : '' };
+}
+
+/** A page submitted: offer to save the card typed in it, unless the vault has it. */
+function onCardSubmit(event: Electron.IpcMainEvent): void {
+  const sender = webSender(event);
+  if (!sender) return;
+  const contents = sender.contents;
+  setTimeout(() => {
+    const db = vault?.db;
+    if (!db || contents.isDestroyed() || options?.isOutOfSight(contents)) return;
+    const card = typedCard(contents);
+    if (!card) return;
+    typedCards.delete(contents);
+    for (const entry of db.getDefaultGroup().allEntries()) {
+      if (inTrash(db, entry.parentGroup)) continue;
+      if (cardOf(entry)?.card.number === card.number) return;
+    }
+    // Where the card was asked for: the page, not its payment provider's frame.
+    const url = contents.getURL();
+    const origin = isWebUrl(url) ? originOf(url) : null;
+    if (!origin) return;
+    dropOffers(contents);
+    watch(contents);
+    const id = nextOfferId++;
+    offers.set(id, {
+      id,
+      contents,
+      url,
+      origin,
+      username: '',
+      password: '',
+      updateId: null,
+      card,
+      timer: setTimeout(() => {
+        offers.delete(id);
+        options?.sendToShell('passwords:offer-gone', { offerId: id });
+      }, OFFER_TTL_MS),
+    });
+    options?.sendToShell('passwords:offer', {
+      offerId: id,
+      wcId: contents.id,
+      site: siteOf(url)?.host ?? '',
+      username: '',
+      update: false,
+      card: cardSummary(card),
+    });
+  }, CARD_SUBMIT_SETTLE_MS);
 }
 
 /** What the desktop picked from the suggestions. */
@@ -1787,24 +2036,118 @@ function choose(requestId: unknown, raw: unknown): void {
   }
 }
 
-/** Fill a login into whichever of a page's frames are on its site (the toolbar's Fill). */
-function fillPage(wcId: unknown, id: unknown): number {
-  const db = openVault();
+/** A page's frames on a login's site, which alone may get what it holds. */
+function framesFor(wcId: unknown, entry: KdbxEntry): WebFrameMain[] {
   const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
-  if (!contents || contents.isDestroyed() || !options?.isAutofillGuest(contents)) return 0;
-  const entry = findEntry(db, id);
+  if (!contents || contents.isDestroyed() || !options?.isAutofillGuest(contents)) return [];
   const urls = urlsOf(entry);
-  let sent = 0;
-  for (const frame of contents.mainFrame.framesInSubtree) {
-    if (!isWebUrl(frame.url) || !urls.some((saved) => siteMatches(saved, frame.url))) continue;
-    sendToFrame(frame, 'passwords:fill', {
-      username: fieldText(entry, 'UserName'),
-      password: fieldText(entry, 'Password'),
-      generated: false,
-    });
-    sent++;
+  return contents.mainFrame.framesInSubtree.filter((frame) => isWebUrl(frame.url) && urls.some((saved) => siteMatches(saved, frame.url)));
+}
+
+/** What a fill put in a page: the frames asked, and which fields took it in any of them. */
+export interface FillResult {
+  frames: number;
+  username: boolean;
+  password: boolean;
+  code: boolean;
+}
+
+let fillRequests = 0;
+const fillAnswers = new Map<number, { frames: WebFrameMain[]; got: Set<WebFrameMain>; result: FillResult; done: () => void }>();
+
+/**
+ * Send each frame its fill and wait for what each says went in: a frame
+ * that found no form says so, and one that never answers (gone, or a page
+ * without the preload) is waited for a couple of seconds at most.
+ */
+function fillFrames(frames: WebFrameMain[], channel: string, message: Record<string, unknown>): Promise<FillResult> {
+  const result: FillResult = { frames: frames.length, username: false, password: false, code: false };
+  if (frames.length === 0) return Promise.resolve(result);
+  const request = ++fillRequests;
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      fillAnswers.delete(request);
+      resolve(result);
+    };
+    const timer = setTimeout(done, 2500);
+    fillAnswers.set(request, { frames, got: new Set(), result, done });
+    for (const frame of frames) sendToFrame(frame, channel, { ...message, request });
+  });
+}
+
+function onFilled(event: Electron.IpcMainEvent, raw: unknown): void {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const pending = typeof r.request === 'number' ? fillAnswers.get(r.request) : undefined;
+  const frame = pending?.frames.find((f) => sameFrame(event.senderFrame, f));
+  if (!pending || !frame || pending.got.has(frame)) return;
+  pending.got.add(frame);
+  if (r.username === true) pending.result.username = true;
+  if (r.password === true) pending.result.password = true;
+  if (r.code === true) pending.result.code = true;
+  if (pending.got.size === pending.frames.length) pending.done();
+}
+
+/** Fill a login into whichever of a page's frames are on its site (the toolbar's Fill, and din browser fill-login). */
+function fillPage(wcId: unknown, id: unknown): Promise<FillResult> {
+  const entry = findEntry(openVault(), id);
+  return fillFrames(framesFor(wcId, entry), 'passwords:fill', {
+    username: fieldText(entry, 'UserName'),
+    password: fieldText(entry, 'Password'),
+    generated: false,
+  });
+}
+
+/**
+ * Fill a login's current verification code into a page's code field, in
+ * the frames on its site (din browser fill-login --code). Throws when the
+ * login has no code.
+ */
+function fillPageCode(wcId: unknown, id: unknown): Promise<FillResult> {
+  const entry = findEntry(openVault(), id);
+  const uri = otpOf(entry);
+  if (!uri) throw new Error('That login has no verification code');
+  return fillFrames(framesFor(wcId, entry), 'passwords:fill-code', { code: totp(uri) });
+}
+
+/** What filling a code from a text or an email did, and whose code it was. */
+export interface CodeFillResult extends FillResult {
+  /** Who sent it and when, without the code: null when none came. */
+  sent: { source: CodeSource; from: string; time: number } | null;
+}
+
+/**
+ * Fill the newest verification code from the user's texts or mail (those
+ * the autofill offers, verification-codes.mts) into a page's code field,
+ * in its frames of the page's own origin (din browser fill-login --code, on
+ * a page whose code went to the phone or an inbox rather than Passwords).
+ * With none lately, waits up to `wait` ms for one to arrive.
+ */
+async function fillPageRecentCode(wcId: unknown, wait: unknown): Promise<CodeFillResult> {
+  const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
+  if (!contents || contents.isDestroyed() || !options?.isAutofillGuest(contents)) {
+    return { frames: 0, username: false, password: false, code: false, sent: null };
   }
-  return sent;
+  let found: VerificationCode | undefined = recentCodes()[0];
+  if (!found) {
+    const ms = typeof wait === 'number' && wait > 0 ? Math.min(wait, 5 * 60_000) : 0;
+    found = await new Promise<VerificationCode | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        off();
+        resolve(undefined);
+      }, ms);
+      const off = onCode((code) => {
+        clearTimeout(timer);
+        off();
+        resolve(code);
+      });
+    });
+  }
+  if (!found || contents.isDestroyed()) return { frames: 0, username: false, password: false, code: false, sent: null };
+  const origin = originOf(contents.mainFrame.url);
+  const frames = contents.mainFrame.framesInSubtree.filter((frame) => isWebUrl(frame.url) && originOf(frame.url) === origin);
+  const result = await fillFrames(frames, 'passwords:fill-code', { code: found.code });
+  return { ...result, sent: { source: found.source, from: found.from, time: found.time } };
 }
 
 async function answerOffer(offerId: unknown, answer: unknown, username: unknown): Promise<void> {
@@ -1812,7 +2155,7 @@ async function answerOffer(offerId: unknown, answer: unknown, username: unknown)
   if (!offer) return;
   clearTimeout(offer.timer);
   offers.delete(offer.id);
-  if (answer === 'never') {
+  if (answer === 'never' && !offer.card) {
     if (!settings.never.includes(offer.origin)) settings.never.push(offer.origin);
     await saveSettings();
     notifyChanged();
@@ -1823,7 +2166,20 @@ async function answerOffer(offerId: unknown, answer: unknown, username: unknown)
     const db = openVault();
     await refresh();
     const name = typeof username === 'string' ? username.trim().slice(0, 1024) : offer.username;
-    if (offer.updateId) {
+    if (offer.card) {
+      const { brand, last4 } = cardSummary(offer.card);
+      saveItem(db, {
+        title: `${brand} ${last4}`,
+        username: '',
+        password: '',
+        url: '',
+        notes: '',
+        otpUri: '',
+        fields: [],
+        favorite: false,
+        card: offer.card,
+      });
+    } else if (offer.updateId) {
       const entry = findEntry(db, offer.updateId);
       entry.pushHistory();
       trimHistory(db, entry);
@@ -1857,6 +2213,12 @@ interface Options {
   sendToShell: (channel: string, payload: unknown) => void;
   /** Web pages the browser autofills: tabs (private ones too) and installed web apps. */
   isAutofillGuest: (contents: WebContents) => boolean;
+  /**
+   * Tabs in the Assistant's windows, out of the user's sight: they're still
+   * filled (din browser fill-login), but nothing is drawn for them, which
+   * would show on the user's screen over a page they can't see.
+   */
+  isOutOfSight: (contents: WebContents) => boolean;
 }
 
 function password(value: unknown): string {
@@ -1923,6 +2285,7 @@ export function registerPasswordsHandlers(opts: Options): void {
     return item(db, findEntry(db, id));
   }));
   handle('save', edit((db, raw) => saveItem(db, parseInput(raw))));
+  handle('batch', edit((db, raw) => applyBatch(db, parseOperations(raw))));
   handle('setFavorite', edit((db, id, on) => {
     const entry = findEntry(db, id);
     setFavorite(entry, on === true);
@@ -1966,7 +2329,7 @@ export function registerPasswordsHandlers(opts: Options): void {
   handle('generate', (raw) => generatePassword((raw ?? {}) as GenerateOptions));
   handle('copy', (id, field) => serial(async () => {
     const db = openVault();
-    copyField(findEntry(db, id), field as CopyField);
+    await copyField(findEntry(db, id), field as CopyField);
   }));
 
   // The browser's: what the toolbar shows for a page, and the autofill.
@@ -1979,6 +2342,14 @@ export function registerPasswordsHandlers(opts: Options): void {
   ipcMain.handle('passwords:fill-page', (event, wcId: unknown, id: unknown) => {
     assertDesktop(event);
     return fillPage(wcId, id);
+  });
+  ipcMain.handle('passwords:fill-page-code', (event, wcId: unknown, id: unknown) => {
+    assertDesktop(event);
+    return fillPageCode(wcId, id);
+  });
+  ipcMain.handle('passwords:fill-page-recent-code', (event, wcId: unknown, wait: unknown) => {
+    assertDesktop(event);
+    return fillPageRecentCode(wcId, wait);
   });
   ipcMain.handle('passwords:choose', (event, requestId: unknown, choice: unknown) => {
     assertDesktop(event);
@@ -2014,7 +2385,10 @@ export function registerPasswordsHandlers(opts: Options): void {
       options?.sendToShell('passwords:key', { requestId: s.requestId, key });
     }
   });
+  ipcMain.on('passwords:filled', (event, raw: unknown) => onFilled(event, raw));
   ipcMain.on('passwords:submitted', (event, raw: unknown) => onSubmitted(event, raw));
+  ipcMain.on('passwords:card-fields', (event, raw: unknown) => onCardFields(event, raw));
+  ipcMain.on('passwords:card-submit', (event) => onCardSubmit(event));
   ipcMain.on('passwords:frame-located', (event, raw: unknown) => {
     const r = (raw ?? {}) as Record<string, unknown>;
     const pending = typeof r.id === 'number' ? locating.get(r.id) : undefined;

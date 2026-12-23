@@ -40,6 +40,7 @@
 // syntax only, like the rest of electron/.
 
 import { app, ipcMain, net, powerMonitor, webContents } from 'electron';
+import { isGuest } from './guest-kind.mts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -207,7 +208,7 @@ interface Caller {
 function pageCaller(event: Electron.IpcMainInvokeEvent): Caller | null {
   const contents = event.sender;
   const frame = event.senderFrame;
-  if (!frame || contents.getType() !== 'webview' || contents.session !== options.session()) return null;
+  if (!frame || !isGuest(contents) || contents.session !== options.session()) return null;
   const origin = frame.origin;
   if (!originOf(frame.url) || contents.mainFrame.origin !== origin) return null;
   return { origin, scope: null, installed: frame === contents.mainFrame && options.isInstalledApp(contents) };
@@ -581,7 +582,7 @@ function focusWindow(caller: Caller, scope: string, url: unknown): void {
   }
   const target = webContents
     .getAllWebContents()
-    .find((c) => !c.isDestroyed() && c.getType() === 'webview' && c.session === options.session() && c.getURL() === url);
+    .find((c) => !c.isDestroyed() && isGuest(c) && c.session === options.session() && c.getURL() === url);
   if (target) options.sendToShell('web-push:focus', { webContentsId: target.id });
 }
 

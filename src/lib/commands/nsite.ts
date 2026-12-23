@@ -22,6 +22,7 @@ import {
 } from '@/lib/nsitePublish';
 import { getNsitePublishBridge, type NsiteSiteConfig } from '@/lib/nsitePublishBridge';
 import { normalizeBlossomUrl, normalizeRelayUrl } from '@/lib/relayLists';
+import { actingAccount, accountSummary, AS_PARAM, chooseAccount, type ActingAccount } from './accounts';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { call, command, need } from './util';
 
@@ -57,9 +58,19 @@ function rememberFolder(key: string, folder: string): void {
   }
 }
 
-function signedIn(ctx: CommandContext): { pubkey: string; signer: NonNullable<CommandContext['signer']> } {
-  if (!ctx.pubkey || !ctx.signer) throw new CommandError('No one is signed in');
-  return { pubkey: ctx.pubkey, signer: ctx.signer };
+/** Who an account is in what a command says: “you”, or another signed-in account by name. */
+function whom(ctx: CommandContext, account: ActingAccount): string {
+  if (account.current) return 'you';
+  const { name, npub } = accountSummary(ctx, account.pubkey);
+  return name ? `${name} (${npub.slice(0, 12)}…)` : npub;
+}
+
+/** The Blossom servers an account uploads to, as its settings (or, for another account, its list) say. */
+function accountServers(ctx: CommandContext, account: ActingAccount): string[] {
+  return getEffectiveBlossomServers(
+    { servers: account.servers, updatedAt: 0 },
+    ctx.config.useAppBlossomServers || !account.servers.length,
+  );
 }
 
 function relayAccess(ctx: CommandContext) {
@@ -67,15 +78,17 @@ function relayAccess(ctx: CommandContext) {
   return { query: ctx.queryRelays, broadcast: ctx.broadcast };
 }
 
+type RelayList = ActingAccount['relays'];
+
 /** The relays a site is published to: --relay, else its nsyte config's, else the account's write relays. */
-function writeRelays(ctx: CommandContext, flag: string[], config?: NsiteSiteConfig | null): string[] {
-  const urls = flag.length ? flag : config?.relays?.length ? config.relays : ctx.config.relayMetadata.relays.filter((r) => r.write).map((r) => r.url);
+function writeRelays(accountRelays: RelayList, flag: string[], config?: NsiteSiteConfig | null): string[] {
+  const urls = flag.length ? flag : config?.relays?.length ? config.relays : accountRelays.filter((r) => r.write).map((r) => r.url);
   return [...new Set(urls.map(normalizeRelayUrl))];
 }
 
 /** The relays sites are looked for on: --relay, else every relay of the account's. */
-function readRelays(ctx: CommandContext, flag: string[]): string[] {
-  const urls = flag.length ? flag : ctx.config.relayMetadata.relays.map((r) => r.url);
+function readRelays(accountRelays: RelayList, flag: string[]): string[] {
+  const urls = flag.length ? flag : accountRelays.map((r) => r.url);
   return [...new Set(urls.map(normalizeRelayUrl))];
 }
 
@@ -93,8 +106,8 @@ function siteName(name: string | undefined, root: boolean | undefined, config?: 
   return identifier;
 }
 
-function siteLabel(identifier: string | undefined): string {
-  return identifier ? `the site ${identifier}` : 'your root site';
+function siteLabel(identifier: string | undefined, owner = 'your'): string {
+  return identifier ? `the site ${identifier}` : `${owner} root site`;
 }
 
 function date(seconds: number): string {
@@ -132,7 +145,7 @@ function changes(published: NostrEvent | undefined, paths: { path: string; sha25
 }
 
 /** A site someone names: an npub (with --name), a canonical host, or an nsite:// or gateway URL. */
-function siteOf(raw: string, name: string | undefined): { pubkey: string; identifier?: string } {
+function siteOf(raw: string, name: string | undefined, ctx?: CommandContext): { pubkey: string; identifier?: string } {
   let value = raw.trim().replace(/^nostr:/, '');
   if (value.startsWith('npub1') && !value.includes('.')) {
     try {
@@ -159,6 +172,8 @@ function siteOf(raw: string, name: string | undefined): { pubkey: string; identi
     // Read as a host below.
   }
   const site = parseCanonicalNsiteHost(value.split('.')[0].toLowerCase());
+  // Else the name (or NIP-05) of an account signed in to Din.
+  if (!site && ctx && !/[/:]/.test(raw) && (!raw.includes('.') || raw.includes('@'))) return { pubkey: chooseAccount(ctx, raw).pubkey, identifier: name };
   if (!site) throw new CommandError(`${raw} isn’t a site: give an npub (with --name for a named site), its address, or its nsite:// or gateway URL`, 'usage');
   return { pubkey: site.pubkey, identifier: site.dtag ?? undefined };
 }
@@ -187,10 +202,14 @@ export const nsiteArea: Area = {
       { name: 'concurrency', type: 'integer', optional: true, min: 1, max: 16, help: 'Uploads at a time to each server (default: 4)' },
       { name: 'dry-run', type: 'boolean', optional: true, help: 'Say what would be published, and the manifest, without uploading or publishing anything' },
       { name: 'open', type: 'boolean', optional: true, help: 'Open the site once it’s published' },
+      AS_PARAM,
     ], async (args, ctx) => {
-      const { pubkey, signer } = signedIn(ctx);
       const relays = relayAccess(ctx);
       const bridge = need(getNsitePublishBridge(), 'Publishing a folder');
+      const account = await actingAccount(ctx, args.optString('as'));
+      const { pubkey, signer } = account;
+      const by = whom(ctx, account);
+      const owner = account.current ? 'your' : `${by}’s`;
       ctx.progress?.({ text: 'Reading the folder' });
       const scan = await call(bridge.scan(args.string('folder'), {
         cwd: ctx.cwd || undefined,
@@ -200,9 +219,9 @@ export const nsiteArea: Area = {
         const config = scan.config;
         const identifier = siteName(args.optString('name'), args.optBool('root'), config);
         const flagServers = args.list('server');
-        const rawServers = flagServers.length ? flagServers : config?.servers?.length ? config.servers : getEffectiveBlossomServers(ctx.config.blossomServerMetadata, ctx.config.useAppBlossomServers);
+        const rawServers = flagServers.length ? flagServers : config?.servers?.length ? config.servers : accountServers(ctx, account);
         const servers = [...new Set(rawServers.map((s) => normalizeBlossomUrl(s)).filter((s): s is string => !!s))];
-        const publishRelays = writeRelays(ctx, args.list('relay'), config);
+        const publishRelays = writeRelays(account.relays, args.list('relay'), config);
         const gateway = args.optString('gateway') ?? config?.gateways?.[0] ?? DEFAULT_GATEWAY;
         const source = args.optString('source') ?? config?.source;
         if (source && !/^(https|nostr):\/\//.test(source)) throw new CommandError('--source takes an https:// or nostr:// URL', 'usage');
@@ -235,6 +254,7 @@ export const nsiteArea: Area = {
         const url = gatewayUrl(pubkey, identifier, gateway);
         const summary = {
           site: identifier ?? null,
+          npub: nip19.npubEncode(pubkey),
           folder: scan.root,
           files: plan.paths.length,
           size,
@@ -253,7 +273,7 @@ export const nsiteArea: Area = {
           return {
             data: { ...summary, unchanged: plan.unchanged, replaces: plan.published ?? null, manifest: plan.manifest },
             text: [
-              `Would publish ${scan.root} as ${siteLabel(identifier)}: ${plan.paths.length} files, ${bytes(size)}, ${plan.unchanged ? 'the same as what’s published' : changes(plan.published, plan.paths)}`,
+              `Would publish ${scan.root} as ${siteLabel(identifier, owner)}${account.current ? '' : `, signed by ${by}`}: ${plan.paths.length} files, ${bytes(size)}, ${plan.unchanged ? 'the same as what’s published' : changes(plan.published, plan.paths)}`,
               ...missingIndex,
               ...skippedText,
               `${url}`,
@@ -271,8 +291,8 @@ export const nsiteArea: Area = {
             ? ` It replaces the site published there ${date(plan.published.created_at)}, ${manifestPaths(plan.published).size} files${identifier ? '' : ': an account has one root site'}.`
             : '';
           const ok = await ctx.confirm({
-            title: `Publish ${scan.root.split('/').pop() || scan.root} as ${siteLabel(identifier)}?`,
-            description: `A command asked to publish ${scan.root} (${plan.paths.length} files, ${bytes(size)}) on Nostr as ${siteLabel(identifier)}, signed by you, at ${url}. Its files go to your Blossom servers as they are: anyone can read them.${replacing} Publishing this folder there again won’t ask.`,
+            title: `Publish ${scan.root.split('/').pop() || scan.root} as ${siteLabel(identifier, owner)}?`,
+            description: `A command asked to publish ${scan.root} (${plan.paths.length} files, ${bytes(size)}) on Nostr as ${siteLabel(identifier, owner)}, signed by ${by}, at ${url}. Its files go to ${account.current ? 'your' : 'its'} Blossom servers as they are: anyone can read them.${replacing} Publishing this folder there again won’t ask.`,
             action: 'Publish',
             destructive: !!plan.published && !identifier,
           });
@@ -292,7 +312,7 @@ export const nsiteArea: Area = {
           progress: (text, percent) => ctx.progress?.({ text, percent }),
         }));
         rememberFolder(key, scan.root);
-        await bridge.accept(outcome.event, getEffectiveBlossomServers(ctx.config.blossomServerMetadata, ctx.config.useAppBlossomServers)).catch(() => false);
+        await bridge.accept(outcome.event, accountServers(ctx, account)).catch(() => false);
         if (args.optBool('open')) ctx.openUrl(summary.nsite);
 
         const snapshot = outcome.snapshot ? { id: outcome.snapshot.event.id, url: snapshotUrl(outcome.snapshot.event.id, gateway), relays: outcome.snapshot.relays } : null;
@@ -309,8 +329,8 @@ export const nsiteArea: Area = {
           },
           text: [
             outcome.changed
-              ? `Published ${siteLabel(identifier)}: ${plan.paths.length} files, ${outcome.uploaded} upload${outcome.uploaded === 1 ? '' : 's'}${outcome.alreadyThere ? `, ${outcome.alreadyThere} already on every server` : ''}`
-              : `Nothing changed in ${siteLabel(identifier)}: sent what’s published to the relays again`,
+              ? `Published ${siteLabel(identifier, owner)}${account.current ? '' : ` as ${by}`}: ${plan.paths.length} files, ${outcome.uploaded} upload${outcome.uploaded === 1 ? '' : 's'}${outcome.alreadyThere ? `, ${outcome.alreadyThere} already on every server` : ''}`
+              : `Nothing changed in ${siteLabel(identifier, owner)}: sent what’s published to the relays again`,
             ...missingIndex,
             ...skippedText,
             ...outcome.problems.map((p) => `  ${p.server} didn’t take ${p.files} file${p.files === 1 ? '' : 's'}: ${p.error}`),
@@ -331,34 +351,36 @@ export const nsiteArea: Area = {
       RELAY,
       GATEWAY,
       { name: 'dry-run', type: 'boolean', optional: true, help: 'Show the snapshot without publishing it' },
+      AS_PARAM,
     ], async (args, ctx) => {
-      const { pubkey, signer } = signedIn(ctx);
       const relays = relayAccess(ctx);
       const identifier = siteName(args.optString('name'), args.optBool('root'));
-      const targets = writeRelays(ctx, args.list('relay'));
-      const lookIn = [...new Set([...targets, ...readRelays(ctx, args.list('relay'))])];
+      const account = await actingAccount(ctx, args.optString('as'));
+      const { pubkey, signer } = account;
+      const targets = writeRelays(account.relays, args.list('relay'));
+      const lookIn = [...new Set([...targets, ...readRelays(account.relays, args.list('relay'))])];
       ctx.progress?.({ text: 'Reading the site as it’s published now' });
       const manifest = newestManifest(await call(relays.query(lookIn, [manifestFilter(pubkey, identifier)])), pubkey, identifier);
-      if (!manifest) throw new CommandError(`You have no ${identifier ? `site named ${identifier}` : 'root site'} on your relays to keep a version of`);
+      if (!manifest) throw new CommandError(`${account.current ? 'You have' : `${whom(ctx, account)} has`} no ${identifier ? `site named ${identifier}` : 'root site'} on ${account.current ? 'your' : 'its'} relays to keep a version of`);
       const template = await call(buildSnapshot(manifest));
       if (args.optBool('dry-run')) return { data: template, text: JSON.stringify(template, null, 2) };
       const event = await call(signer.signEvent(template));
       const answers = await relays.broadcast(event, targets);
       if (!answers.some((a) => a.ok)) throw new CommandError(`No relay took the snapshot\n${relaySummary(answers)}`);
       const url = snapshotUrl(event.id, args.optString('gateway') ?? DEFAULT_GATEWAY);
-      return { data: { id: event.id, url, event, relays: answers }, text: `Kept this version of ${siteLabel(identifier)} (${date(manifest.created_at)}): ${url}\n${relaySummary(answers)}` };
+      return { data: { id: event.id, url, event, relays: answers }, text: `Kept this version of ${siteLabel(identifier, account.current ? 'your' : `${whom(ctx, account)}’s`)} (${date(manifest.created_at)}): ${url}\n${relaySummary(answers)}` };
     }),
 
     command('nsite', 'list', 'The sites an account publishes, yours by default: its root site and named ones, with their addresses', [
-      { name: 'who', type: 'string', positional: true, optional: true, help: 'Whose: an npub (default: you)' },
+      { name: 'who', type: 'string', positional: true, optional: true, help: 'Whose: an npub, or the name of an account signed in to Din (default: you)' },
       RELAY,
       GATEWAY,
     ], async (args, ctx) => {
       const relays = relayAccess(ctx);
       const who = args.optString('who');
-      const pubkey = who ? siteOf(who, undefined).pubkey : signedIn(ctx).pubkey;
+      const pubkey = who ? siteOf(who, undefined, ctx).pubkey : chooseAccount(ctx, undefined).pubkey;
       ctx.progress?.({ text: 'Looking for sites' });
-      const events = await call(relays.query(readRelays(ctx, args.list('relay')), [
+      const events = await call(relays.query(readRelays(ctx.config.relayMetadata.relays, args.list('relay')), [
         { kinds: [NSITE_ROOT_KIND, NSITE_NAMED_KIND], authors: [pubkey], limit: 200 },
         { kinds: [5], authors: [pubkey], '#k': [String(NSITE_ROOT_KIND), String(NSITE_NAMED_KIND)], limit: 200 },
       ]));
@@ -394,7 +416,7 @@ export const nsiteArea: Area = {
     }),
 
     command('nsite', 'show', 'A site’s files and what its manifest says: one of yours, or anyone’s by its address', [
-      { name: 'site', type: 'string', positional: true, optional: true, help: 'Whose: an npub (with --name for a named site), its nsite:// or gateway URL, or its address (default: yours)' },
+      { name: 'site', type: 'string', positional: true, optional: true, help: 'Whose: an npub or a signed-in account’s name (with --name for a named site), its nsite:// or gateway URL, or its address (default: yours)' },
       NAME,
       RELAY,
       GATEWAY,
@@ -406,9 +428,9 @@ export const nsiteArea: Area = {
         if (problem) throw new CommandError(problem, 'usage');
       }
       const raw = args.optString('site');
-      const target = raw ? siteOf(raw, name) : { pubkey: signedIn(ctx).pubkey, identifier: name };
+      const target = raw ? siteOf(raw, name, ctx) : { pubkey: chooseAccount(ctx, undefined).pubkey, identifier: name };
       ctx.progress?.({ text: 'Looking for the site' });
-      const events = await call(relays.query(readRelays(ctx, args.list('relay')), [manifestFilter(target.pubkey, target.identifier)]));
+      const events = await call(relays.query(readRelays(ctx.config.relayMetadata.relays, args.list('relay')), [manifestFilter(target.pubkey, target.identifier)]));
       const manifest = newestManifest(events, target.pubkey, target.identifier);
       if (!manifest) throw new CommandError(`${target.identifier ? `There’s no site named ${target.identifier}` : 'There’s no root site'} there on ${args.list('relay').length ? 'those relays' : 'your relays'}`);
       const values = (n: string) => manifest.tags.filter(([t]) => t === n).map(([, v]) => v);
@@ -447,18 +469,22 @@ export const nsiteArea: Area = {
       NAME,
       ROOT,
       RELAY,
+      AS_PARAM,
     ], async (args, ctx) => {
-      const { pubkey, signer } = signedIn(ctx);
       const relays = relayAccess(ctx);
       if (!args.optString('name') && !args.optBool('root')) throw new CommandError('Say which: --name <site>, or --root for your root site', 'usage');
       const identifier = siteName(args.optString('name'), args.optBool('root'));
-      const targets = writeRelays(ctx, args.list('relay'));
-      const lookIn = [...new Set([...targets, ...readRelays(ctx, args.list('relay'))])];
+      const account = await actingAccount(ctx, args.optString('as'));
+      const { pubkey, signer } = account;
+      const by = whom(ctx, account);
+      const owner = account.current ? 'your' : `${by}’s`;
+      const targets = writeRelays(account.relays, args.list('relay'));
+      const lookIn = [...new Set([...targets, ...readRelays(account.relays, args.list('relay'))])];
       const manifest = newestManifest(await call(relays.query(lookIn, [manifestFilter(pubkey, identifier)])).catch(() => []), pubkey, identifier);
-      if (!manifest) throw new CommandError(`You have no ${identifier ? `site named ${identifier}` : 'root site'} on your relays`);
+      if (!manifest) throw new CommandError(`${account.current ? 'You have' : `${by} has`} no ${identifier ? `site named ${identifier}` : 'root site'} on ${account.current ? 'your' : 'its'} relays`);
       const ok = await ctx.confirm({
-        title: `Delete ${siteLabel(identifier)}?`,
-        description: `A command asked to delete ${siteLabel(identifier)} (${manifestPaths(manifest).size} files, published ${date(manifest.created_at)}) at ${gatewayUrl(pubkey, identifier)}. Relays and gateways that honor deletion requests stop serving it; others may keep it.`,
+        title: `Delete ${siteLabel(identifier, owner)}${account.current || !identifier ? '' : ` of ${by}`}?`,
+        description: `A command asked to delete ${siteLabel(identifier, owner)}${account.current ? '' : `, signed by ${by}`} (${manifestPaths(manifest).size} files, published ${date(manifest.created_at)}) at ${gatewayUrl(pubkey, identifier)}. Relays and gateways that honor deletion requests stop serving it; others may keep it.`,
         action: 'Delete',
         destructive: true,
       });
@@ -473,7 +499,7 @@ export const nsiteArea: Area = {
       } catch {
         // Only means the next publish there doesn't ask.
       }
-      return { data: { event, relays: answers }, text: `Asked for ${siteLabel(identifier)} to be deleted\n${relaySummary(answers)}` };
+      return { data: { event, relays: answers }, text: `Asked for ${siteLabel(identifier, owner)} to be deleted\n${relaySummary(answers)}` };
     }),
   ],
 };

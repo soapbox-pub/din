@@ -6,12 +6,12 @@
 use smithay::{
     backend::renderer::{
         element::{
-            Kind,
+            AsRenderElements, Element, Kind,
             memory::MemoryRenderBufferRenderElement,
             render_elements,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             texture::{TextureBuffer, TextureRenderElement},
-            utils::RescaleRenderElement,
+            utils::{CropRenderElement, RescaleRenderElement},
         },
         gles::{GlesRenderer, GlesTexture},
     },
@@ -19,9 +19,10 @@ use smithay::{
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     utils::{Logical, Point, Rectangle, Scale},
     wayland::compositor::with_states,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
 };
 
-use super::{cursor::Cursors, state::DndIcon};
+use super::{cursor::Cursors, pip_wobble::{PipDeformation, PipShader, WobblySurface}, state::DndIcon};
 
 /// The boot screen's background, under everything, so the screen goes from
 /// the boot screen to Din without a black frame between.
@@ -30,6 +31,7 @@ pub const BACKDROP: [f32; 4] = [0.043, 0.059, 0.078, 1.0];
 render_elements! {
     pub SceneElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Wobbly=WobblySurface,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Texture=TextureRenderElement<GlesTexture>,
 }
@@ -37,12 +39,16 @@ render_elements! {
 render_elements! {
     pub OutputElement<=GlesRenderer>;
     Scene=SceneElement,
+    Cropped=CropRenderElement<SceneElement>,
     Zoomed=RescaleRenderElement<SceneElement>,
 }
 
 /// What a frame is drawn from.
 pub struct Scene<'a> {
     pub space: &'a Space<Window>,
+    pub pip: Option<&'a Window>,
+    pub hide_pip: bool,
+    pub pip_wobble: Option<(PipDeformation, PipShader)>,
     /// Where the pointer is, if it's drawn at all.
     pub pointer: Option<Point<f64, Logical>>,
     pub cursor_status: &'a CursorImageStatus,
@@ -51,6 +57,7 @@ pub struct Scene<'a> {
     /// the pointer draws the theme's arrow that big in place of any other.
     pub magnify: f64,
     pub dnd_icon: Option<&'a DndIcon>,
+    pub input_popup: Option<(WlSurface, Point<i32, Logical>)>,
     /// How many times the screen's magnified about the pointer; 1 isn't.
     pub zoom: f64,
     /// A full-screen game's frame over Din's window, and where (direct.rs).
@@ -156,6 +163,28 @@ pub fn elements(
         }
     }
 
+    if let Some((surface, at)) = &scene.input_popup {
+        elements.extend(render_elements_from_surface_tree(
+            renderer, surface, (*at - origin).to_physical_precise_round(scale_xy), scale_xy, 1.0, Kind::Unspecified,
+        ));
+    }
+
+    let window_elements = |window: &Window, renderer: &mut GlesRenderer| {
+        let Some(location) = scene.space.element_location(window) else { return Vec::new() };
+        let location = (location - window.geometry().loc - origin).to_physical_precise_round(scale_xy);
+        AsRenderElements::<GlesRenderer>::render_elements::<SceneElement>(window, renderer, location, scale_xy, 1.0)
+    };
+    if let Some(pip) = scene.pip.filter(|_| !scene.hide_pip) {
+        if let (Some((deformation, shader)), Some(location)) = (&scene.pip_wobble, scene.space.element_location(pip)) {
+            let bounds = Rectangle::new(location - origin, pip.geometry().size).to_physical_precise_round(scale_xy);
+            elements.extend(window_elements(pip, renderer).into_iter().map(|element| match element {
+                SceneElement::Surface(surface) => SceneElement::Wobbly(WobblySurface::new(surface, scale_xy, bounds, *deformation, shader)),
+                element => element,
+            }));
+        } else {
+            elements.extend(window_elements(pip, renderer));
+        }
+    }
     if let Some((buffer, rect)) = scene.direct.filter(|(_, rect)| rect.overlaps(area)) {
         let location = (rect.loc - origin).to_f64().to_physical(scale_xy);
         elements.push(SceneElement::Texture(TextureRenderElement::from_texture_buffer(
@@ -168,14 +197,8 @@ pub fn elements(
         )));
     }
 
-    for window in scene.space.elements() {
-        let Some(location) = scene.space.element_location(window) else { continue };
-        let location = (location - window.geometry().loc - origin).to_physical_precise_round(scale_xy);
-        elements.extend(
-            smithay::backend::renderer::element::AsRenderElements::<GlesRenderer>::render_elements::<SceneElement>(
-                window, renderer, location, scale_xy, 1.0,
-            ),
-        );
+    for window in scene.space.elements().rev().filter(|window| Some(*window) != scene.pip) {
+        elements.extend(window_elements(window, renderer));
     }
 
     // Zoomed about the pointer, which so stays over what it's pointing at:
@@ -190,6 +213,24 @@ pub fn elements(
                 .map(|e| OutputElement::Zoomed(RescaleRenderElement::from_element(e, about, scene.zoom)))
                 .collect()
         }
-        None => elements.into_iter().map(OutputElement::Scene).collect(),
+        // Each cut to AREA, as the display shows it: Din's window covers
+        // every display and the Assistant's area beside them (shell.rs), so
+        // whole it's bigger than this one, and the display's primary plane
+        // takes only a buffer that fits it. Cut to it, Din's buffer is still
+        // scanned out as it is there, from where this display's part of it
+        // starts, rather than on an overlay plane above one more buffer.
+        None => {
+            let bounds = Rectangle::from_size(area.size.to_physical_precise_round(scale_xy));
+            elements
+                .into_iter()
+                .filter_map(|e| {
+                    if bounds.contains_rect(e.geometry(scale_xy)) {
+                        Some(OutputElement::Scene(e))
+                    } else {
+                        CropRenderElement::from_element(e, scale_xy, bounds).map(OutputElement::Cropped)
+                    }
+                })
+                .collect()
+        }
     }
 }

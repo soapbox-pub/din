@@ -189,6 +189,11 @@ function useSlashCommands(directory: string | undefined, own: SlashCommand[]): S
 /** Where each conversation was left scrolled, for coming back to its tab. */
 const scrollPositions = new Map<string, { top: number; stuck: boolean }>();
 
+/** How tall a question folds to: about the composer's height. */
+const FOLDED_FORM = 56;
+/** Between a question and the bottom of the conversation. */
+const FORM_GAP = 8;
+
 const LIST_WIDTH_KEY = 'din.assistant.list-width';
 const DEFAULT_LIST_WIDTH = SIDEBAR_WIDTH;
 const MIN_LIST_WIDTH = 192;
@@ -1250,6 +1255,27 @@ function Conversation({
   // Set during a smooth jump to the bottom, so the scrolls on the way don't
   // bring the button back.
   const jumping = useRef(false);
+  // A question sits at the end of the conversation, over room kept for it
+  // at its full height, so the conversation's length never changes with it.
+  // Scrolling up, the text comes down over that room and squeezes it to a
+  // line the composer's height (FOLDED_FORM); scrolling down opens it again,
+  // a pixel at a time, without a re-render.
+  const [formsHeight, setFormsHeight] = useState(0);
+  const formsRef = useRef<HTMLDivElement>(null);
+  const formsClip = useRef<HTMLDivElement>(null);
+  const foldForms = useCallback(() => {
+    const el = scrollRef.current;
+    const clip = formsClip.current;
+    const full = formsRef.current?.offsetHeight ?? 0;
+    if (!el || !clip || full === 0) return;
+    const below = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const folded = Math.min(FOLDED_FORM, full);
+    const height = Math.max(folded, full - below);
+    const fold = full > folded ? (full - height) / (full - folded) : 0;
+    clip.style.height = `${height}px`;
+    clip.style.setProperty('--fold', fold.toFixed(3));
+    clip.dataset.fold = fold <= 0 ? 'open' : fold >= 0.95 ? 'folded' : 'between';
+  }, []);
   const markSeen = useMarkSeenSession(sessionID, scrollRef);
   const jumpToBottom = () => {
     const el = scrollRef.current;
@@ -1295,7 +1321,25 @@ function Conversation({
       el.scrollTop = restoreTop.current;
       restoreTop.current = null;
     }
-  }, [messages, queued, permissions.length, forms.length, passwords.length, secretRequests.length, running]);
+  }, [messages, queued, permissions.length, forms.length, passwords.length, secretRequests.length, running, formsHeight]);
+  // The room kept for the questions follows their height (a step longer than
+  // the last, a window narrower), and they're folded to match where it's left.
+  useLayoutEffect(() => {
+    const card = formsRef.current;
+    if (!card) {
+      setFormsHeight(0);
+      return;
+    }
+    const measure = () => {
+      setFormsHeight(card.offsetHeight);
+      foldForms();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [forms.length, foldForms]);
+  useLayoutEffect(foldForms);
 
   useImperativeHandle(ref, () => ({
     find: () => {
@@ -1408,6 +1452,7 @@ function Conversation({
             const el = e.currentTarget;
             if (prepending.current) prepending.current = { ...prepending.current, top: el.scrollTop, height: el.scrollHeight };
             if (el.scrollTop > 0) toTop.current = false;
+            foldForms();
             const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
             if (jumping.current && !bottom) return;
             jumping.current = false;
@@ -1466,9 +1511,32 @@ function Conversation({
               </>
             )}
           </div>
+          {forms.length > 0 && (
+            <>
+              <div aria-hidden style={{ height: formsHeight + FORM_GAP }} />
+              {/* Held at the bottom of the view; what shows of it grows up from there. */}
+              <div className="sticky bottom-0 h-0">
+                <div className="relative mx-auto h-0 w-full max-w-3xl">
+                  <div
+                    ref={formsClip}
+                    data-fold="open"
+                    // Solid underneath the card's tint, so the conversation doesn't show through.
+                    className="group/fold absolute inset-x-4 bottom-2 overflow-hidden rounded-xl bg-background @2xl/assistant:inset-x-6"
+                    style={{ height: formsHeight || undefined }}
+                  >
+                    <div ref={formsRef} className="absolute inset-x-0 bottom-0 space-y-3">
+                      {forms.map((form) => (
+                        <FormCard key={form.id} form={form} onExpand={jumpToBottom} />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
         </div>
         {finding && <FindBar ref={findBarRef} scrollRef={scrollRef} onClose={closeFind} />}
-        {!stuck && (
+        {!stuck && forms.length === 0 && (
           <Button
             variant="outline"
             size="icon"
@@ -1488,9 +1556,6 @@ function Conversation({
           stopping={stopping} onOpen={onOpenSession} onStop={stopTask} />
         {permissions.map((request) => (
           <PermissionCard key={request.id} request={request} />
-        ))}
-        {forms.map((form) => (
-          <FormCard key={form.id} form={form} />
         ))}
         {passwords.map((request, i) => (
           <PasswordCard

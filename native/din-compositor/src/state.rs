@@ -378,6 +378,9 @@ pub struct State {
     /// Drags into X apps, which take them by XDND, not Wayland's data
     /// device (xdnd.rs); connected on the first drag over one.
     pub xdnd: Option<crate::xdnd::Xdnd>,
+    /// A drop from the shell waiting on what its app did with it: an X
+    /// app's (XDND's answer), or a Wayland one's (the data device's).
+    pub drop_waiting: Option<DropTarget>,
     /// Files being dragged in from the shell (they stay readable after the
     /// drop, until the app has them), and whether the drag is under way.
     pub drag: Option<Arc<Contents>>,
@@ -502,6 +505,7 @@ impl State {
             xfocus: None,
             xdisplay: None,
             xdnd: None,
+            drop_waiting: None,
             drag: None,
             dragging: false,
             pointer_focus: None,
@@ -737,6 +741,15 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // The Assistant's programs come here only through `din screen run
+        // --visible` (agent.rs).
+        if let Some(client) = surface.wl_surface().client() {
+            if crate::agent::refused(&self.dh, &client, true) {
+                eprintln!("din-compositor: refused a window of one of the Assistant's programs");
+                surface.xdg_toplevel().post_error(0u32, crate::agent::REFUSAL);
+                return;
+            }
+        }
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::TiledLeft);
             state.states.set(xdg_toplevel::State::TiledRight);
@@ -1030,6 +1043,34 @@ impl ServerDndGrabHandler for State {
 
     fn cancelled(&mut self, _seat: Seat<Self>) {
         self.dragging = false;
+        // Dropped on a Wayland app that took none of it.
+        if self.drop_waiting == Some(DropTarget::Wayland) {
+            self.tell_drop(false);
+        }
+    }
+
+    /// The app has what was dropped on it.
+    fn finished(&mut self, _seat: Seat<Self>) {
+        if self.drop_waiting == Some(DropTarget::Wayland) {
+            self.tell_drop(true);
+        }
+    }
+}
+
+/// Which kind of app a drop from the shell went to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DropTarget {
+    Wayland,
+    X11,
+}
+
+impl State {
+    /// Tell the shell what the app did with a drop: took it (a copy, the
+    /// one action offered) or not, so the page it came from hears how it
+    /// went (its dragend's dropEffect).
+    pub fn tell_drop(&mut self, taken: bool) {
+        self.drop_waiting = None;
+        self.wire.json(serde_json::json!({ "type": "drag-result", "action": if taken { "copy" } else { "none" } }));
     }
 }
 

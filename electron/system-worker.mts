@@ -72,13 +72,16 @@ function run(request: Extract<Request, { type: 'run' }>): void {
 }
 
 /**
- * Runs a monitor so that it dies with this process. Utility processes are
- * killed outright when Din exits, with no chance to clean up, and the
- * monitors would outlive them. So each runs under a shell that holds a pipe
- * from this process (as fd 3: background jobs get /dev/null for stdin): the
- * kernel closes it however this process ends, `read` returns, and the
- * monitor is killed. If the monitor exits first, the shell exits with its
- * status (127: the tool isn't installed) and the watch restarts.
+ * Runs a monitor so that it dies with Din, however Din ends (killed outright
+ * included), when nothing else would stop it. Where util-linux's setpriv
+ * is, the monitor is started with the kernel set to kill it when the thread
+ * that started it goes (--pdeathsig: the services host's), and is
+ * the only process it costs. Elsewhere it runs under a shell that holds a
+ * pipe from this process (as fd 3: background jobs get /dev/null for
+ * stdin): the kernel closes it however this process ends, `read` returns,
+ * and the monitor is killed; that's two shells beside each monitor, half a
+ * megabyte each. Either way, a missing tool exits 127, and anything else
+ * that ends the monitor restarts the watch.
  */
 const MONITOR_WRAPPER = [
   'exec 3<&0',
@@ -90,10 +93,14 @@ const MONITOR_WRAPPER = [
   'exit "$status"',
 ].join('; ');
 
+/** Whether setpriv is missing, once trying it has said so. */
+let noSetpriv = false;
+
 function watch(request: Extract<Request, { type: 'watch' }>): void {
-  const child = spawn('sh', ['-c', MONITOR_WRAPPER, request.file, ...request.args], {
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  const viaSetpriv = !noSetpriv;
+  const child = viaSetpriv
+    ? spawn('setpriv', ['--pdeathsig', 'KILL', '--', request.file, ...request.args], { stdio: ['ignore', 'pipe', 'ignore'] })
+    : spawn('sh', ['-c', MONITOR_WRAPPER, request.file, ...request.args], { stdio: ['pipe', 'pipe', 'ignore'] });
   let missing = false;
   child.on('error', () => {
     missing = true;
@@ -104,6 +111,12 @@ function watch(request: Extract<Request, { type: 'watch' }>): void {
     });
   }
   child.on('close', (code) => {
+    if (viaSetpriv && missing) {
+      // setpriv itself isn't there: the shell's way, from now on.
+      noSetpriv = true;
+      watch(request);
+      return;
+    }
     // The tool isn't installed: nothing to watch, and no point retrying.
     if (code === 127) missing = true;
     if (!missing) setTimeout(() => watch(request), WATCH_RESTART_MS);

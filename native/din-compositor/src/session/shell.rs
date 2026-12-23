@@ -1,15 +1,25 @@
-//! Windows: Din's, which covers the whole layout, and its popups.
+//! Din's desktop, its popups, and Chromium's video Picture-in-Picture.
 //!
-//! The first window to show is Din, the whole desktop, and the only one ever
-//! shown. Any other (Chromium's detached DevTools, a native dialog) would
-//! cover it fullscreen and take the input with no way back, so it's asked to
-//! close instead. Once Din's window is gone, the next one can take its place.
+//! Din covers the whole layout. The video window floats above it, outside
+//! Din's workspaces. Other toplevels are asked to close.
 //!
 //! Each display has a scale of its own (Din's per-display zoom, set through
 //! output management), and Din's one window spans them all, so it's told to
 //! draw at the densest one's: sharp there, and scaled down on the others as
 //! they're composited, the way a hidpi screen beside a low-dpi one works on
 //! a Mac.
+//!
+//! Din's window also covers the Assistant's area: a stretch past the
+//! layout's right edge that no display shows, where Din puts the web pages
+//! the Assistant works in out of the user's sight. Din draws them there as
+//! it draws any window, at full speed, and whatever is drawn for them (a
+//! page's menus, the Passwords autofill) lands there too, never on a screen.
+//! It's not a display: not on the layout, in output management or in screen
+//! copies, and the pointer never goes there. Its size is
+//! DIN_ASSISTANT_AREA (WIDTHxHEIGHT, 1280x800 by default, 0 for none), made
+//! no taller than the layout, which Din is told in the same variable; it's
+//! there from Din's first frame and only moves with the layout, so it never
+//! shifts the screen on its own.
 
 use smithay::{
     delegate_compositor, delegate_xdg_decoration, delegate_xdg_shell,
@@ -29,7 +39,7 @@ use smithay::{
             protocol::{wl_output, wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Rectangle, SERIAL_COUNTER, Serial, Transform},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
     wayland::{
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
@@ -38,7 +48,8 @@ use smithay::{
         dmabuf::get_dmabuf,
         fractional_scale::with_fractional_scale,
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
             decoration::XdgDecorationHandler,
         },
     },
@@ -46,7 +57,38 @@ use smithay::{
 };
 use tracing::info;
 
-use super::state::{ClientState, State};
+use super::{pip_wobble::PipWobble, state::{ClientState, State}};
+
+/// The Assistant's area unless DIN_ASSISTANT_AREA says otherwise: the size
+/// of its browser windows (src/lib/commands/browserTabs.ts).
+const ASSISTANT_AREA: (i32, i32) = (1280, 800);
+
+/// The Assistant's area's size, from DIN_ASSISTANT_AREA: WIDTHxHEIGHT, or 0
+/// (or off) for none.
+pub fn assistant_area_from_env() -> Option<Size<i32, Logical>> {
+    parse_assistant_area(std::env::var("DIN_ASSISTANT_AREA").ok().as_deref())
+}
+
+fn parse_assistant_area(value: Option<&str>) -> Option<Size<i32, Logical>> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Some(ASSISTANT_AREA.into());
+    };
+    if value == "0" || value == "off" {
+        return None;
+    }
+    let (w, h) = value.split_once('x')?;
+    let (w, h) = (w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?);
+    ((1..=4096).contains(&w) && (1..=4096).contains(&h)).then(|| (w, h).into())
+}
+
+/// Where an area of SIZE goes beside LAYOUT: past its right edge, level
+/// with its top, no taller than it.
+pub fn assistant_rect(layout: Rectangle<i32, Logical>, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (layout.loc.x + layout.size.w, layout.loc.y).into(),
+        (size.w, size.h.min(layout.size.h).max(1)).into(),
+    )
+}
 
 /// What a toplevel has been told so far.
 #[derive(Default)]
@@ -56,10 +98,78 @@ pub struct Pending {
     pub fullscreen: bool,
 }
 
+pub struct PipGrab {
+    button: u32,
+    pointer_start: Point<f64, Logical>,
+    start: Rectangle<i32, Logical>,
+    action: PipAction,
+}
+
+#[derive(Clone, Copy)]
+enum PipAction {
+    Move,
+    Resize { x: i32, y: i32 },
+}
+
+pub struct PipResizeAnchor {
+    start: Rectangle<i32, Logical>,
+    x: i32,
+    y: i32,
+    finished: Option<Serial>,
+}
+
+impl PipResizeAnchor {
+    fn offset(change: i32, direction: i32) -> i32 {
+        match direction {
+            -1 => change,
+            0 => change / 2,
+            _ => 0,
+        }
+    }
+
+    fn position(&self, size: Size<i32, Logical>) -> Point<i32, Logical> {
+        // Smithay Size subtraction clamps negative differences to zero.
+        let dx = self.start.size.w - size.w;
+        let dy = self.start.size.h - size.h;
+        self.start.loc + Point::from((Self::offset(dx, self.x), Self::offset(dy, self.y)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_assistant_area_is_past_the_layout_and_no_taller() {
+        assert_eq!(parse_assistant_area(None), Some((1280, 800).into()));
+        assert_eq!(parse_assistant_area(Some("0")), None);
+        assert_eq!(parse_assistant_area(Some("off")), None);
+        assert_eq!(parse_assistant_area(Some("1024x768")), Some((1024, 768).into()));
+        assert_eq!(parse_assistant_area(Some("huge")), None);
+        let layout = Rectangle::new((0, 0).into(), (2880, 720).into());
+        assert_eq!(
+            assistant_rect(layout, (1280, 800).into()),
+            Rectangle::new((2880, 0).into(), (1280, 720).into()),
+        );
+    }
+
+    #[test]
+    fn growing_from_the_top_left_keeps_the_bottom_right_fixed() {
+        let anchor = PipResizeAnchor {
+            start: Rectangle::new((328, 389).into(), (284, 160).into()),
+            x: -1,
+            y: -1,
+            finished: None,
+        };
+        assert_eq!(anchor.position((521, 293).into()), (91, 256).into());
+        assert_eq!(anchor.position((142, 80).into()), (470, 469).into());
+    }
+}
+
 impl State {
     /// Din's window, once it's shown.
     pub fn din(&self) -> Option<&Window> {
-        self.space.elements().next()
+        self.space.elements().find(|window| Some(*window) != self.pip.as_ref())
     }
 
     /// The layout changed: Din's window moves and resizes to cover it, the
@@ -73,6 +183,7 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
+        self.place_pip(None);
         if let Some(pointer) = self.seat.get_pointer() {
             let location = pointer.current_location();
             let clamped = self.clamp_to_layout(location);
@@ -114,7 +225,7 @@ impl State {
     }
 
     fn configure_din(&self, toplevel: &ToplevelSurface) {
-        let layout = self.layout_box();
+        let layout = self.din_box();
         let fullscreen = self.pending.fullscreen;
         toplevel.with_pending_state(|state| {
             state.size = Some(layout.size);
@@ -133,15 +244,165 @@ impl State {
         });
     }
 
-    /// Shows a toplevel that has its first buffer: as Din if there's no Din
-    /// yet, else it's asked to close.
+    /// Chromium's native video overlay shares Din's Wayland connection.
+    /// Electron 43 sends an empty app ID and the overlay's initial minimum
+    /// size (kMinWindowSize in video_overlay_window_views.cc). Its title is
+    /// translated, so don't use it to identify the window. A page's Document
+    /// Picture-in-Picture can't pass for one: Electron 43 opens its page with
+    /// no window of its own, and no toplevel reaches us.
+    fn is_pip(&self, toplevel: &ToplevelSurface) -> bool {
+        let surface = toplevel.wl_surface();
+        let Some(din) = self.din().and_then(Window::toplevel) else { return false };
+        if surface.client().is_none_or(|client| din.wl_surface().client().as_ref() != Some(&client)) {
+            return false;
+        }
+        with_states(surface, |states| {
+            let blank_app_id = states.data_map.get::<XdgToplevelSurfaceData>()
+                .is_some_and(|data| data.lock().unwrap().app_id.as_deref() == Some(""));
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let state = cached.current();
+            blank_app_id && state.min_size == (284, 160).into()
+                && state.max_size.w >= 284 && state.max_size.h >= 160
+        })
+    }
+
+    fn place_pip(&mut self, requested: Option<Point<i32, Logical>>) {
+        let Some(window) = self.pip.clone() else { return };
+        let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
+        let size = window.geometry().size;
+        let position = requested.or_else(|| self.space.element_location(&window));
+        let point = position.map_or(pointer, |pos| {
+            self.clamp_to_layout((pos + size.downscale(2)).to_f64())
+        });
+        let area = self.space.output_under(point).next()
+            .and_then(|output| self.space.output_geometry(output)).unwrap_or_else(|| self.layout_box());
+        let limit = area.loc + Point::from(((area.size.w - size.w).max(0), (area.size.h - size.h).max(0)));
+        let position = position.unwrap_or_else(|| limit - Point::from((16, 56)));
+        let position = (position.x.clamp(area.loc.x, limit.x), position.y.clamp(area.loc.y, limit.y));
+        if self.space.element_location(&window) != Some(position.into()) {
+            self.space.map_element(window, position, false);
+            self.queue_redraw_all();
+        }
+    }
+
+    pub fn update_pip_grab(&mut self, pointer: Point<f64, Logical>) {
+        let Some(grab) = &self.pip_grab else { return };
+        let delta = (pointer - grab.pointer_start).to_i32_round();
+        let Some(window) = self.pip.clone() else { return };
+        match grab.action {
+            PipAction::Move => {
+                let before = self.space.element_location(&window).unwrap_or(grab.start.loc);
+                self.place_pip(Some(grab.start.loc + delta));
+                let motion = self.space.element_location(&window).unwrap_or(before) - before;
+                if let Some(wobble) = &mut self.pip_wobble {
+                    wobble.moved(motion.to_f64(), self.clock.now().into());
+                }
+            }
+            PipAction::Resize { x, y } => {
+                let Some(surface) = window.toplevel() else { return };
+                let start = grab.start;
+                let center = (start.loc + start.size.downscale(2)).to_f64();
+                let area = self.space.output_under(center).next()
+                    .and_then(|output| self.space.output_geometry(output)).unwrap_or_else(|| self.layout_box());
+                let cap = |direction, origin: i32, size: i32, low: i32, high: i32| match direction {
+                    -1 => origin + size - low,
+                    1 => high - origin,
+                    _ => size + 2 * (origin - low).min(high - origin - size),
+                };
+                let limit = (
+                    cap(x, start.loc.x, start.size.w, area.loc.x, area.loc.x + area.size.w),
+                    cap(y, start.loc.y, start.size.h, area.loc.y, area.loc.y + area.size.h),
+                );
+                let (min, max) = with_states(surface.wl_surface(), |states| {
+                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                    let state = cached.current();
+                    (state.min_size, state.max_size)
+                });
+                let h = f64::from(start.size.h);
+                let ratio = self.pip_ratio.unwrap_or(f64::from(start.size.w) / h);
+                // Project pointer movement onto the allowed resize direction.
+                let (dx, dy) = (f64::from(x) * ratio, f64::from(y));
+                let change = (dx * f64::from(delta.x) + dy * f64::from(delta.y)) / (dx * dx + dy * dy);
+                let bound = |max: i32, limit: i32| f64::from(if max > 0 { limit.min(max) } else { limit });
+                let low = f64::from(min.h.max(1)).max(f64::from(min.w.max(1)) / ratio);
+                let high = bound(max.h, limit.1).min(bound(max.w, limit.0) / ratio);
+                let height = (h + change).clamp(low, high.max(low));
+                let size = ((height * ratio).round() as i32, height.round() as i32);
+                surface.with_pending_state(|state| {
+                    state.states.set(xdg_toplevel::State::Resizing);
+                    state.size = Some(size.into());
+                });
+                surface.send_pending_configure();
+            }
+        }
+    }
+
+    pub fn finish_pip_grab(&mut self, button: u32) {
+        if self.pip_grab.as_ref().is_some_and(|grab| grab.button == button) {
+            let grab = self.pip_grab.take().unwrap();
+            if let Some(wobble) = &mut self.pip_wobble {
+                wobble.release(self.clock.now().into());
+                self.queue_redraw_all();
+            }
+            if matches!(grab.action, PipAction::Resize { .. }) {
+                if let Some(surface) = self.pip.as_ref().and_then(Window::toplevel) {
+                    surface.with_pending_state(|state| state.states.unset(xdg_toplevel::State::Resizing));
+                    if let Some(anchor) = &mut self.pip_resize_anchor {
+                        anchor.finished = surface.send_pending_configure();
+                        if anchor.finished.is_none() {
+                            self.pip_resize_anchor = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn cancel_pip_grab(&mut self) {
+        if let Some(button) = self.pip_grab.as_ref().map(|grab| grab.button) {
+            self.finish_pip_grab(button);
+        }
+    }
+
+    fn start_pip_grab(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial, action: PipAction) {
+        if self.accessibility.settings.hide_pip { return; }
+        let Some(window) = self.pip.as_ref().filter(|w| w.toplevel() == Some(&surface)) else { return };
+        let Some(pointer) = Seat::<State>::from_resource(&seat).and_then(|s| s.get_pointer()) else { return };
+        if !pointer.has_grab(serial) || self.pip_grab.is_some() { return; }
+        let Some(grab) = pointer.grab_start_data() else { return };
+        if grab.focus.as_ref().is_none_or(|(focus, _)| focus != surface.wl_surface()) { return; }
+        let Some(loc) = self.space.element_location(window) else { return };
+        let start = Rectangle::new(loc, window.geometry().size);
+        if start.is_empty() { return; }
+        let had_wobble = self.pip_wobble.is_some();
+        self.pip_wobble = (matches!(action, PipAction::Move) && self.accessibility.settings.wobbly_pip)
+            .then(|| PipWobble::new(start.size, grab.location - loc.to_f64(), self.clock.now().into()));
+        self.pip_grab = Some(PipGrab { button: grab.button, pointer_start: grab.location, start, action });
+        self.pip_resize_anchor = match action {
+            PipAction::Resize { x, y } => {
+                self.pip_ratio.get_or_insert(f64::from(start.size.w) / f64::from(start.size.h));
+                Some(PipResizeAnchor { start, x, y, finished: None })
+            }
+            PipAction::Move => None,
+        };
+        if had_wobble {
+            self.queue_redraw_all();
+        }
+    }
+
     fn map_toplevel(&mut self, window: Window) {
         let Some(toplevel) = window.toplevel().cloned() else { return };
         if self.din().is_some() {
-            let title = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+            if self.pip.is_none() && self.is_pip(&toplevel) {
+                window.override_z_index(u8::MAX);
+                self.pip = Some(window);
+                self.place_pip(None);
+                return;
+            }
+            let title = with_states(toplevel.wl_surface(), |states| {
                 states
                     .data_map
-                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                    .get::<XdgToplevelSurfaceData>()
                     .and_then(|data| data.lock().unwrap().title.clone())
             });
             info!("refusing a second window ({:?})", title.unwrap_or_default());
@@ -170,16 +431,22 @@ impl State {
             return;
         };
         let Some(window_loc) = self.space.element_location(window) else { return };
-        // Where the popup is anchored, on the layout; it's kept on that display.
+        // Where the popup is anchored, on the layout; it's kept on that
+        // display, or in the Assistant's area, never brought from there
+        // onto a screen.
         let parent = get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         let anchor = popup.with_pending_state(|state| state.positioner.anchor_rect);
         let point = (window_loc + parent + anchor.loc).to_f64() + anchor.size.to_f64().downscale(2.0);
         let target = self
-            .space
-            .output_under(point)
-            .next()
-            .or_else(|| self.space.outputs().next())
-            .and_then(|o| self.space.output_geometry(o))
+            .assistant_box()
+            .filter(|area| area.to_f64().contains(point))
+            .or_else(|| {
+                self.space
+                    .output_under(point)
+                    .next()
+                    .or_else(|| self.space.outputs().next())
+                    .and_then(|o| self.space.output_geometry(o))
+            })
             .unwrap_or_else(|| self.layout_box());
         let target = Rectangle::new(target.loc - window_loc - parent, target.size);
         popup.with_pending_state(|state| {
@@ -257,6 +524,7 @@ impl CompositorHandler for State {
                 root = parent;
             }
             self.tell_scale(&root);
+            let previous_size = self.pip.as_ref().map(|w| w.geometry().size);
             if let Some(window) = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root)) {
                 window.on_commit();
             } else if let Some(index) = self
@@ -268,13 +536,33 @@ impl CompositorHandler for State {
                 let window = self.pending.windows[index].clone();
                 let toplevel = window.toplevel().unwrap().clone();
                 if !toplevel.is_initial_configure_sent() {
-                    self.configure_din(&toplevel);
+                    if self.din().is_none() {
+                        self.configure_din(&toplevel);
+                    }
                     toplevel.send_configure();
                 } else if with_renderer_surface_state(&root, |s| s.buffer().is_some()).unwrap_or(false) {
                     self.pending.windows.remove(index);
                     window.on_commit();
                     self.map_toplevel(window);
                 }
+            }
+            if let Some(window) = self.pip.as_ref().filter(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root)) {
+                let size = window.geometry().size;
+                let position = self.pip_resize_anchor.as_ref().map(|anchor| anchor.position(size));
+                if position.is_none() && previous_size != Some(size) {
+                    self.pip_ratio = None;
+                    self.pip_wobble = None;
+                }
+                // Chromium can commit the final size after release.
+                let finished = self.pip_resize_anchor.as_ref().and_then(|a| a.finished);
+                if finished.is_some_and(|serial| with_states(&root, |states| {
+                    states.data_map.get::<XdgToplevelSurfaceData>()
+                        .and_then(|data| data.lock().unwrap().current_serial)
+                        .is_some_and(|current| current >= serial)
+                })) {
+                    self.pip_resize_anchor = None;
+                }
+                self.place_pip(position);
             }
         }
         self.popups.commit(surface);
@@ -293,6 +581,15 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Never the Assistant's programs, which would take Din's place
+        // (agent.rs); `din screen run --visible` puts them in Din instead.
+        if let Some(client) = surface.wl_surface().client() {
+            if crate::agent::refused(&self.dh, &client, false) {
+                info!("refused a window of one of the Assistant's programs");
+                surface.xdg_toplevel().post_error(0u32, crate::agent::REFUSAL);
+                return;
+            }
+        }
         self.pending.windows.push(Window::new_wayland_window(surface));
     }
 
@@ -300,11 +597,41 @@ impl XdgShellHandler for State {
         self.pending.windows.retain(|w| w.toplevel() != Some(&surface));
         let window = self.space.elements().find(|w| w.toplevel() == Some(&surface)).cloned();
         if let Some(window) = window {
-            info!("Din's window is gone");
             self.space.unmap_elem(&window);
-            self.pending.fullscreen = false;
+            if self.pip.as_ref() == Some(&window) {
+                self.pip = None;
+            } else {
+                info!("Din's window is gone");
+                if let Some(pip) = self.pip.take() {
+                    self.space.unmap_elem(&pip);
+                    if let Some(toplevel) = pip.toplevel() {
+                        toplevel.send_close();
+                    }
+                }
+                self.pending.fullscreen = false;
+            }
+            self.pip_grab = None;
+            self.pip_resize_anchor = None;
+            self.pip_wobble = None;
+            self.pip_ratio = None;
             self.queue_redraw_all();
         }
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        self.start_pip_grab(surface, seat, serial, PipAction::Move);
+    }
+
+    fn resize_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial, edge: xdg_toplevel::ResizeEdge) {
+        use xdg_toplevel::ResizeEdge as E;
+        let (x, y) = match edge {
+            E::Left => (-1, 0), E::Right => (1, 0),
+            E::Top => (0, -1), E::Bottom => (0, 1),
+            E::TopLeft => (-1, -1), E::TopRight => (1, -1),
+            E::BottomLeft => (-1, 1), E::BottomRight => (1, 1),
+            _ => return,
+        };
+        self.start_pip_grab(surface, seat, serial, PipAction::Resize { x, y });
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -350,6 +677,7 @@ impl XdgShellHandler for State {
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
+        if self.din().and_then(Window::toplevel).is_some_and(|din| din != &surface) { return; }
         self.pending.fullscreen = true;
         self.configure_din(&surface);
         if surface.is_initial_configure_sent() {
@@ -358,6 +686,7 @@ impl XdgShellHandler for State {
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if self.din().and_then(Window::toplevel).is_some_and(|din| din != &surface) { return; }
         self.pending.fullscreen = false;
         self.configure_din(&surface);
         if surface.is_initial_configure_sent() {

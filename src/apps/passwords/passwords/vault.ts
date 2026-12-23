@@ -94,7 +94,9 @@ export type Section =
   | { type: 'notes' }
   | { type: 'cards' }
   | { type: 'folder'; id: string }
-  | { type: 'trash' };
+  | { type: 'trash' }
+  /** GnuPG's keys, not the vault's (gpgKeys.ts). */
+  | { type: 'keys' };
 
 export function sameSection(a: Section, b: Section): boolean {
   return a.type === b.type && (a.type !== 'folder' || (b.type === 'folder' && a.id === b.id));
@@ -135,6 +137,8 @@ export function itemsIn(list: PasswordList, section: Section): PasswordSummary[]
     }
     case 'trash':
       return list.items.filter((i) => i.trashed);
+    case 'keys':
+      return [];
   }
 }
 
@@ -152,6 +156,8 @@ export function sectionTitle(section: Section, list: PasswordList | undefined): 
       return 'Cards';
     case 'trash':
       return 'Recently Deleted';
+    case 'keys':
+      return 'Keys';
     case 'folder':
       return list?.groups.find((g) => g.id === section.id)?.name || 'Folder';
   }

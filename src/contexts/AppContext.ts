@@ -2,6 +2,7 @@ import { createContext } from "react";
 import type { DesktopTheme, ProfileThemeMetadata } from "@/lib/profileTheme";
 import type { DesktopIconSize } from "@/lib/desktopIcons";
 import type { ColorFilter } from "@/lib/accessibility";
+import type { MenuBarLayout, TaskbarAlignment, TaskbarLayout } from "@/lib/taskbarItems";
 
 export type Theme = "dark" | "light" | "system";
 
@@ -9,10 +10,9 @@ export type Theme = "dark" | "light" | "system";
 export type ClockFormat = "auto" | "12" | "24";
 
 /**
- * How the desktop is laid out: a menu bar along the top and the Dock along
- * the bottom, or one taskbar along the bottom with a Start menu, Windows style.
+ * The menu bar with or without the Dock, or a single taskbar.
  */
-export type DesktopLayout = "dock" | "taskbar";
+export type DesktopLayout = "dock" | "menu-bar" | "taskbar";
 
 /** What the Dock sits on: nothing, or a macOS Dock's backdrop of today or of old. */
 export type DockStyle = "none" | "modern" | "classic";
@@ -99,6 +99,11 @@ export interface AppConfig {
    * the system prefers reduced motion.
    */
   wobblyWindows: boolean;
+  /**
+   * Picture-in-Picture's window wobbles as it's dragged and springs as it's
+   * let go (din-shell's, DinOS only), unless the system prefers reduced motion.
+   */
+  wobblyPip: boolean;
   /**
    * When true (default), the computer runs in the performance power mode
    * while a game is in full screen, and goes back to the mode it was in
@@ -231,6 +236,8 @@ export interface AppConfig {
    * frosted panel since Big Sur) or classic (Leopard's glass shelf).
    */
   dockStyle: DockStyle;
+  dockAlignment: TaskbarAlignment;
+  dockShowRunningApps: boolean;
   /**
    * Apps whose badge the Dock and taskbar don't show, by app id, until the
    * user shows it again (src/lib/hiddenBadges.ts). Their notifications still
@@ -248,6 +255,8 @@ export interface AppConfig {
   taskbarPosition: TaskbarPosition;
   /** Whether the taskbar has a button per app, its windows combined, or one per window. */
   taskbarButtons: TaskbarButtons;
+  taskbarLayout: TaskbarLayout;
+  menuBarLayout: MenuBarLayout;
   /** Whether what's in ~/Desktop shows as icons on the wallpaper (docs/desktop-icons.md). */
   desktopIcons: boolean;
   /**
@@ -316,6 +325,11 @@ export interface AppConfig {
   assistantDirectory: string;
   /** Whether the assistant's replies color their headings, emphasis, code and links. */
   assistantColorfulReplies: boolean;
+  /**
+   * Whether the Assistant may see the user's own Web Browser tabs and work
+   * in them (`din browser`); off, it has only the windows it opens itself.
+   */
+  assistantBrowserTabs: boolean;
   /**
    * When the assistant reads its replies aloud, in Din's voice: never, when
    * the message it answers was spoken (dictated), or always, for the

@@ -134,9 +134,9 @@ in
 
     electron = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.electron_43;
-      defaultText = lib.literalExpression "pkgs.electron_43";
-      description = "The Electron Din runs on (43.7.8 or later; os/flake.nix says why).";
+      default = pkgs.electron_45;
+      defaultText = lib.literalExpression "pkgs.electron_45";
+      description = "The Electron Din runs on (45, or at least 43.7.8; os/flake.nix says why).";
     };
 
     extraElectronFlags = lib.mkOption {

@@ -9,20 +9,24 @@ import { networkArea } from './network';
 import { driveArea } from './drive';
 import { extensionsArea } from './extensions';
 import { featuresArea } from './features';
+import { filesArea } from './files';
 import { firewallArea } from './firewall';
+import { gpgArea } from './gpg';
 import { installerArea } from './installer';
 import { cursorsArea, iconsArea, skinsArea } from './looks';
 import { brightnessArea, datetimeArea, displayArea, keyboardArea, powerArea, printersArea, soundArea } from './devices';
 import { areaHelp, checkArgs, commandHelp, formatData, overviewHelp, parseArgv, specOf } from './parse';
 import { mailArea } from './mail';
+import { passwordsArea } from './passwords';
 import { phoneArea } from './phone';
 import { settingsArea } from './settings';
 import { shortcutsArea } from './shortcuts';
 import { shareArea } from './share';
 import { studioArea } from './studio';
 import { cameraArea } from './camera';
-import { firmwareArea, lockArea, nostrArea, updateArea } from './system';
+import { firmwareArea, lockArea, nameArea, nostrArea, updateArea } from './system';
 import { vmsArea } from './vms';
+import { screenArea } from './screen';
 import { gamesArea } from './games';
 import { flasherArea } from './flasher';
 import { torrentsArea } from './torrents';
@@ -30,9 +34,9 @@ import { serversArea } from './servers';
 import { nsiteArea } from './nsite';
 import { speakArea } from './speech';
 import { grammarArea } from './grammar';
+import { emojiArea } from './emoji';
 import { walletArea } from './wallet';
 import { linksArea } from './links';
-import { webArea } from './web';
 import { CommandError, type Area, type Command, type CommandContext, type CommandSpec } from './types';
 import { cleanError } from './util';
 
@@ -53,9 +57,10 @@ export const AREAS: readonly Area[] = [
   notificationsArea,
   backgroundArea,
   browserArea,
-  webArea,
   extensionsArea,
   openArea,
+  filesArea,
+  gpgArea,
   shareArea,
   screenshotArea,
   studioArea,
@@ -66,6 +71,7 @@ export const AREAS: readonly Area[] = [
   mailArea,
   calendarArea,
   contactsArea,
+  passwordsArea,
   walletArea,
   linksArea,
   vpnArea,
@@ -75,6 +81,7 @@ export const AREAS: readonly Area[] = [
   displayArea,
   brightnessArea,
   keyboardArea,
+  emojiArea,
   grammarArea,
   printersArea,
   disksArea,
@@ -83,6 +90,7 @@ export const AREAS: readonly Area[] = [
   powerArea,
   datetimeArea,
   vmsArea,
+  screenArea,
   gamesArea,
   flasherArea,
   torrentsArea,
@@ -92,6 +100,7 @@ export const AREAS: readonly Area[] = [
   nostrArea,
   nsiteArea,
   featuresArea,
+  nameArea,
   updateArea,
   installerArea,
   firmwareArea,

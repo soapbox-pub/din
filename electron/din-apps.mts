@@ -27,6 +27,7 @@ import { argsForDin, argsFromDin, valueForDin } from './windows-paths.mts';
 import { fetchAbort, fetchAbortAll, fetchRead, fetchStart, type NappFetchRequest } from './napp-fetch.mts';
 import { ptyRoutes } from './pty-routes.mts';
 import type { VolumesState } from './volumes.mts';
+import { fullscreenGuestFrame } from './guest-fullscreen.mts';
 import type { MessagePortMain } from 'electron';
 
 export const DIN_SCHEME = 'din';
@@ -71,13 +72,20 @@ const SYSTEM_PERMISSIONS = {
   // Checking on Din Drive and turning it on; its trash stays the desktop's.
   drive: /^drive:(state|setup)$/,
   mail: /^mail:(accounts|discover|addAccount|updateAccount|removeAccount|mailboxes|messages|message|conversation|attachment|attachmentPreview|setFlags|labels|createLabel|updateLabel|deleteLabel|setLabels|markAllRead|avatar|avatarLookups|setAvatarLookups|inboxTabs|setInboxTabs|tabCounts|tabRules|setTabRule|move|remove|send|saveDraft|subscriptions|unsubscribe|unsubscribeMessage|rules|saveRule|deleteRule|orderRules|block|unblock|applyRules|syncRules|rulesScript)$/,
-  passwords: /^passwords:(state|create|createWithComputerPassword|unlock|lock|setAutoUnlock|forgetNever|changePassword|list|get|save|setFavorite|move|trash|restore|removePasskey|deleteForever|emptyTrash|createGroup|renameGroup|deleteGroup|import|generate|copy)$/,
+  // The GnuPG keyring, beside the vault in Passwords: listing, making,
+  // importing (bytes from a file the user handed the app), a key's public
+  // half, removing (file-signatures.mts). Never signing, or a path.
+  gpg: /^file-signatures:(keyring|create-key|preview-key-data|import-key-data|public-key|remove-key)$/,
+  passwords: /^passwords:(state|create|createWithComputerPassword|unlock|lock|setAutoUnlock|forgetNever|changePassword|list|get|save|batch|setFavorite|move|trash|restore|removePasskey|deleteForever|emptyTrash|createGroup|renameGroup|deleteGroup|import|generate|copy)$/,
   phone: /^phone:(state|conversations|messages|contacts|send|markRead|deleteConversation|refresh)$/,
   vms: /^vms:(status|list|create|install|retryInstall|cancelInstall|update|remove|start|shutdown|forceStop|pause|resume|reset|setCdrom|resizeDisk|snapshots|takeSnapshot|restoreSnapshot|deleteSnapshot|openDisplay|displayWrite|closeDisplay)$/,
   games: /^games:(status|library|play|stop|setFavorite|setVersion|resumeImage|forgetResume)$/,
   // Writing disk images to USB drives; usb-flasher.mts and its helper check
   // the drive, and the image is read as the user.
   flasher: /^flasher:(status|inspect|flash|cancel|reset)$/,
+  // Trezor hardware wallets and the wallets kept watch-only (trezor.mts).
+  // The device's own screen and buttons confirm what it signs or changes.
+  trezor: /^trezor:(state|refresh|openHidden|publicKeys|address|signTx|signMessage|verifyMessage|applySettings|changePin|setup|backup|recover|wipe|lock|answer|cancel|saveWallet|removeWallet|setLabel|setServer|pair|unpair)$/,
   // BitTorrent transfers, by Din's own Transmission (torrents.mts).
   torrents: /^torrents:(status|list|detail|inspect|add|start|stop|verify|reannounce|remove|setFiles|setLocation|setSettings|testPort|reveal|open)$/,
   // Servers: Umbrel apps, from app stores or the user's folders, by rootless Podman (servers.mts).
@@ -103,12 +111,14 @@ const SYSTEM_PUSHES: Record<SystemPermission, RegExp | null> = {
   volumes: /^volumes:(changed|event)$/,
   drive: null,
   mail: /^mail:changed$/,
+  gpg: /^file-signatures:changed$/,
   passwords: /^passwords:changed$/,
   phone: /^phone:(changed|messages|incoming)$/,
   // A screen's bytes go to the sender that opened it.
   vms: /^vms:changed$/,
   games: /^games:changed$/,
   flasher: /^flasher:changed$/,
+  trezor: /^trezor:changed$/,
   torrents: /^torrents:changed$/,
   servers: /^servers:(changed|catalog)$/,
   capture: /^capture:(state|changed|projectChanged|streamEnded)$/,
@@ -220,6 +230,10 @@ export function registerDinApps(opts: Options, preloadPath: string): void {
   s.setPermissionRequestHandler((contents, permission, callback, details) => {
     const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
     if (previewedPage(details.requestingUrl)) return callback(false);
+    if (permission === 'fullscreen') {
+      void fullscreenGuestFrame(opts.shell(), contents, details).then(() => callback(true));
+      return;
+    }
     callback(
       allowed.has(permission) ||
         ((permission === 'media' || permission === 'display-capture') && captures(contents)) ||
@@ -239,6 +253,8 @@ export function registerDinApps(opts: Options, preloadPath: string): void {
   s.setDisplayMediaRequestHandler((request, callback) => {
     const requester = request.frame ? webContents.fromFrame(request.frame) : undefined;
     const shell = opts.shell();
+    // Din's whole frame, which Studio crops to the primary display itself
+    // (capture.mts's screenRect): never the Assistant's area beside it.
     if (!shell || !request.videoRequested || !captures(requester)) callback({});
     else callback({ video: shell.mainFrame });
   });
@@ -343,6 +359,16 @@ export function registerDinApps(opts: Options, preloadPath: string): void {
     const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
     if (!contents || !isAppGuest(contents) || contents.hostWebContents !== opts.shell()) throw new Error('Not an app');
     previewGrants.add(contents.id);
+  });
+
+  // An app whose manifest has `din.ownsZoomKeys`: Ctrl+Shift+=, Ctrl+Shift+-
+  // and Ctrl+Shift+0 are its own (Superscript, a terminal's font size), not
+  // the desktop's app zoom (forwardAppZoom in main.mts).
+  ipcMain.handle('dinos-apps:ownZoomKeys', (event, wcId) => {
+    opts.assertShellSender(event);
+    const contents = typeof wcId === 'number' ? webContents.fromId(wcId) : undefined;
+    if (!contents || !isAppGuest(contents) || contents.hostWebContents !== opts.shell()) throw new Error('Not an app');
+    zoomKeyOwners.add(contents.id);
   });
 
   // A URL an app granted `preview` can frame a web page from: the HTML file
@@ -608,6 +634,13 @@ const pageUrls = new Map<string, { root: string; wcId: number }>();
 
 /** Windows the desktop granted `preview`, by webContents id. */
 const previewGrants = new Set<number>();
+/** Apps' pages that keep Ctrl+Shift+=, Ctrl+Shift+- and Ctrl+Shift+0 for themselves (`din.ownsZoomKeys`). */
+const zoomKeyOwners = new Set<number>();
+
+/** Whether an app's page keeps the app zoom's keys for itself (its manifest's `din.ownsZoomKeys`). */
+export function ownsZoomKeys(contents: Electron.WebContents): boolean {
+  return zoomKeyOwners.has(contents.id);
+}
 
 /** http on this computer's loopback address, any port: a development server. */
 function isLoopbackHttp(url: string): boolean {
@@ -1086,6 +1119,7 @@ function revokeAll(wcId: number): void {
   cameraGrants.delete(wcId);
   microphoneGrants.delete(wcId);
   previewGrants.delete(wcId);
+  zoomKeyOwners.delete(wcId);
   for (const [token, page] of pageUrls) {
     if (page.wcId === wcId) pageUrls.delete(token);
   }

@@ -21,10 +21,6 @@ const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), [tabi
 /** Where the keyboard was before it came into a part of the desktop. */
 let returnTo: HTMLElement | null = null;
 
-function areaElement(area: FocusArea): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`[data-focus-area="${area}"]`);
-}
-
 function shown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0 && !el.closest('[inert], [aria-hidden="true"]');
 }
@@ -42,14 +38,19 @@ export function currentArea(): FocusArea | null {
 
 /** Give the keyboard to a part of the desktop; false when it isn't on screen. */
 export function focusArea(area: FocusArea): boolean {
-  const el = areaElement(area);
-  const first = el && focusablesIn(el)[0];
+  // Its own first control, ahead of one in a part nested in it (the
+  // taskbar's Start button before its status icons); but with all of its own
+  // hidden (a bar laid out without them), the first one in it at all.
+  const areas = [...document.querySelectorAll<HTMLElement>(`[data-focus-area="${area}"]`)];
+  const first = areas.flatMap((el) => focusablesIn(el).filter((item) => item.closest('[data-focus-area]') === el))[0]
+    ?? areas.flatMap((el) => focusablesIn(el))[0];
   if (!first) return false;
   if (!currentArea()) {
     const active = document.activeElement;
     returnTo = active instanceof HTMLElement && active !== document.body ? active : null;
   }
   first.focus({ preventScroll: true });
+  first.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   return true;
 }
 

@@ -17,9 +17,10 @@ import type { CrxTabCommand } from '@/lib/crx';
  * the same session - as its opener. This keeps private-window links out of the
  * persistent, authenticated session (and vice versa). Commands with no such
  * reference (chrome.tabs.create, desktop link clicks) go to the most recently
- * mounted window (consumers form a stack), passing over windows behind a
- * fullscreen page on another monitor: a link opened there would be out of
- * sight (src/lib/pageFullscreen.ts). With none left, a new window opens.
+ * mounted window (consumers form a stack), passing over windows out of the
+ * user's sight, where a link opened would never be seen: the Assistant's
+ * (`din browser open`), and those behind a fullscreen page on another monitor
+ * (src/lib/pageFullscreen.ts). With none left, a new window opens.
  *
  * Pop-up windows (WebPopup) consume too, but only the commands bound to their
  * one page; they are never a browser window that unbound commands fall to.
@@ -32,7 +33,7 @@ interface Consumer {
   ownsTab: (wcId: number) => boolean;
   /** A pop-up window: takes bound commands only. */
   popup: boolean;
-  /** Whether this window is behind a fullscreen page. */
+  /** Whether this window is out of the user's sight (the Assistant's, or behind a fullscreen page). */
   covered: () => boolean;
 }
 
@@ -94,7 +95,7 @@ export function hasTabConsumer(command?: CrxTabCommand): boolean {
  * right window. Any queued commands (issued while no browser was open, hence
  * ownerless) are delivered immediately. A pop-up window passes `popup` and
  * gets only the commands bound to its page. `covered` reports whether the
- * window is behind a fullscreen page, so unbound commands pass it over.
+ * window is out of the user's sight, so unbound commands pass it over.
  * Returns an unsubscribe fn.
  */
 export function consumeTabCommands(

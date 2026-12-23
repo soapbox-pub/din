@@ -17,7 +17,17 @@
 // DIN_OPENCODE names another binary. As OpenCode's TUI does, Din asks
 // OpenCode's update service now and then whether there's a newer release,
 // and says so; updating runs `opencode upgrade` and restarts the server on
-// the new binary.
+// the new binary. Claude Code, for the Claude provider, is simply kept up
+// to date, since updating it stops nothing (checkClaude).
+//
+// DinOS gives every session its plugins from /etc/opencode/plugins (Din's
+// `preview`, `ask_secret`, secrets and the CPU share; os/configuration.nix).
+// A system update points that at a new copy, and a server that saw it change
+// may stop loading them for good: from then on, every folder it opens gets
+// its sessions without them (OpenCode 2.4.5). So while connected, Din asks
+// the server now and then which plugins it has, and where any of the
+// system's is missing, restarts it once nothing is running; once for each
+// copy of the plugins, so one that never loads doesn't restart it again.
 //
 // The server's API is HTTP with Basic auth, and that password is as good as
 // a shell as this user: the agent runs commands. It stays in this process.
@@ -35,13 +45,23 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import { sessionBusAddress } from './native-display.mts';
 import { revokeSudoGrant } from './askpass.mts';
+import { registerAssistantServer } from './assistant-process.mts';
 import { revokeSignerSession } from './nostrd-approval.mts';
 import { assistantGit } from './assistant-git.mts';
-import { changeSkills, skillSettings } from './assistant-skills.mts';
-import { cancelClaudeLogin, claudeStatus, claudeUsage, findClaude, installClaude, sendClaudeLoginCode, startClaudeLogin } from './claude-code.mts';
+import { changeSkills, skillProject, skillSettings } from './assistant-skills.mts';
+import {
+  cancelClaudeLogin,
+  claudeStatus,
+  claudeUsage,
+  findClaude,
+  installClaude,
+  sendClaudeLoginCode,
+  startClaudeLogin,
+  updateClaude,
+} from './claude-code.mts';
 
 const INSTALL_DIR = path.join(os.homedir(), '.opencode/bin');
 const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'opencode');
@@ -54,6 +74,12 @@ const UPDATE_URL = 'https://opencode.ai/update/api/latest/cli/npm';
 const COMMAND_TIMEOUT_MS = 30_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const UPDATE_CHECK_MS = 6 * 60 * 60_000;
+/** DinOS's plugins for every session (os/configuration.nix). */
+const SYSTEM_PLUGINS_DIR = '/etc/opencode/plugins';
+const PLUGIN_CHECK_MS = 5 * 60_000;
+/** OpenCode's Claude provider (src/lib/claudeProvider.ts), and how it connects. */
+const CLAUDE_PROVIDER = 'claude-agent';
+const CLAUDE_METHOD = 'claude-login';
 const REQUEST_TIMEOUT_MS = 60_000;
 const RECONNECT_MS = 3_000;
 const MAX_RECONNECT_MS = 60_000;
@@ -108,6 +134,9 @@ let status: AssistantStatus = {
 let emitStatus: (status: AssistantStatus) => void = () => {};
 let emitEvent: (event: unknown) => void = () => {};
 let service: Service | null = null;
+// Which processes are the Assistant's: the ones under the server Din talks
+// to, or would (assistant-process.mts).
+registerAssistantServer(() => (service ?? readService())?.url ?? null);
 let starting: Promise<Service> | null = null;
 let installing: Promise<void> | null = null;
 /** Installing on its own is tried once; after a failure, Settings' button. */
@@ -116,6 +145,11 @@ let updating: Promise<void> | null = null;
 let lastUpdateCheck = 0;
 let updateTimer: ReturnType<typeof setInterval> | null = null;
 let stream: AbortController | null = null;
+let pluginTimer: ReturnType<typeof setInterval> | null = null;
+let checkingPlugins = false;
+/** The copy of the system's plugins the server was last restarted to load. */
+let pluginsRestartedFor: string | null = null;
+let checkingClaude = false;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -155,7 +189,9 @@ function findBinary(): string | null {
  * What OpenCode and the agent's commands run with: Din's own environment,
  * minus the displays. Under din-shell, a window opened on Din's display takes
  * its place, fullscreen; the server outlives the embedded display apps get,
- * so it gets neither. Chromium's own edits come out too (see
+ * so it gets neither. A program of the agent's that opens windows is run
+ * with `din screen run`, which says each time whether on the Assistant's own
+ * screen or the user's (agent-screen.mts). Chromium's own edits come out too (see
  * native-display.mts's launchEnvironment), and the session bus goes back.
  *
  * DISPLAY names an X display that isn't there instead, though: with no
@@ -485,6 +521,7 @@ async function watch(controller: AbortController): Promise<void> {
       delay = RECONNECT_MS;
       update({ connected: true, running: true });
       emitEvent({ type: 'din.connected' });
+      void checkPlugins();
       const decoder = new TextDecoder();
       let buffer = '';
       for await (const chunk of response.body) {
@@ -526,6 +563,133 @@ async function watch(controller: AbortController): Promise<void> {
   }
 }
 
+/** The system's plugins (their folders' names) and the copy they're in, or null off DinOS. */
+function systemPlugins(): { names: string[]; copy: string } | null {
+  try {
+    const names = fs
+      .readdirSync(SYSTEM_PLUGINS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => entry.name);
+    return names.length ? { names, copy: fs.realpathSync(SYSTEM_PLUGINS_DIR) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the server's plugins include one from the system's folder `name`. */
+function hasPlugin(list: unknown, name: string): boolean {
+  if (!Array.isArray(list)) return false;
+  // Its id is the folder (/etc/opencode/plugins/din), its path the file in
+  // whichever copy it was loaded from (/nix/store/…-plugins/din/index.ts).
+  const here = new RegExp(`[/-]plugins/${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$)`);
+  return list.some((plugin) => {
+    if (typeof plugin !== 'object' || plugin === null) return false;
+    const { id, source } = plugin as { id?: unknown; source?: { path?: unknown } };
+    return [id, source?.path].some((value) => typeof value === 'string' && here.test(value));
+  });
+}
+
+/**
+ * Restart the server when it's lost the system's plugins, once nothing is
+ * running in it (see the top of this file).
+ */
+async function checkPlugins(): Promise<void> {
+  if (checkingPlugins || updating || !service) return;
+  const system = systemPlugins();
+  if (!system || pluginsRestartedFor === system.copy) return;
+  checkingPlugins = true;
+  try {
+    const plugins = await request('GET', '/api/plugin', undefined);
+    if (!plugins.ok) return;
+    const { data } = plugins.data as { data?: unknown };
+    const missing = system.names.filter((name) => !hasPlugin(data, name));
+    if (missing.length === 0) return;
+    const active = await request('GET', '/api/session/active', undefined);
+    if (!active.ok) return;
+    const running = (active.data as { data?: unknown }).data;
+    if (typeof running !== 'object' || running === null || Object.keys(running).length > 0) return;
+    const binary = status.binary ?? (await locate());
+    if (!binary) return;
+    pluginsRestartedFor = system.copy;
+    console.warn(`[assistant] OpenCode's server is missing ${missing.join(', ')} from ${SYSTEM_PLUGINS_DIR}; restarting it`);
+    service = null;
+    update({ running: false });
+    await run(binary, ['service', 'restart']);
+    await ensureService();
+  } catch (error) {
+    console.warn('[assistant] checking OpenCode’s plugins:', messageOf(error));
+  } finally {
+    checkingPlugins = false;
+  }
+}
+
+/** The Claude Code version OpenCode was last had ask for its models (refreshClaudeModels). */
+function claudeModelsFile(): string {
+  return path.join(app.getPath('userData'), 'claude-models.json');
+}
+
+function claudeModelsVersion(): string | null {
+  try {
+    const { version } = JSON.parse(fs.readFileSync(claudeModelsFile(), 'utf8')) as { version?: unknown };
+    return typeof version === 'string' ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Claude provider's credentials, id and label, or null where OpenCode didn't say. */
+async function claudeCredentials(): Promise<{ id: string; label: string | undefined }[] | null> {
+  const reply = await request('GET', `/api/integration/${CLAUDE_PROVIDER}`, undefined);
+  if (!reply.ok) return null;
+  const connections = (reply.data as { data?: { connections?: unknown } }).data?.connections;
+  if (!Array.isArray(connections)) return null;
+  return connections.flatMap((c) => {
+    if (typeof c !== 'object' || c === null) return [];
+    const { type, id, label } = c as { type?: unknown; id?: unknown; label?: unknown };
+    return type === 'credential' && typeof id === 'string' ? [{ id, label: typeof label === 'string' ? label : undefined }] : [];
+  });
+}
+
+/**
+ * Keep Claude Code up to date (claude-code.mts' updateClaude), and once its
+ * version has changed, by Din's update or its own, have OpenCode ask it
+ * for its models again: OpenCode asks only when the provider's connection
+ * changes, so a new model (Opus 5.6 under Claude Code 2.1.357) didn't show
+ * until Claude was connected again. It's connected again here the gentle
+ * way: a new connection first, then the old one removed and its name given
+ * to the new, so the provider is never without one, nor a conversation on
+ * it interrupted.
+ */
+async function checkClaude(): Promise<void> {
+  if (checkingClaude) return;
+  checkingClaude = true;
+  try {
+    const version = await updateClaude(await serverEnvironment());
+    if (!version || version === claudeModelsVersion()) return;
+    const before = await claudeCredentials();
+    if (before === null) return;
+    if (before.length > 0) {
+      const connected = await request('POST', `/api/integration/${CLAUDE_PROVIDER}/connect/external`, JSON.stringify({ methodID: CLAUDE_METHOD }));
+      if (!connected.ok) throw new Error(connected.message);
+      const after = (await claudeCredentials()) ?? [];
+      const added = after.find((c) => !before.some((old) => old.id === c.id));
+      if (!added) throw new Error('OpenCode didn’t make a new connection to Claude Code');
+      for (const old of before) await request('DELETE', `/api/credential/${encodeURIComponent(old.id)}`, undefined);
+      const label = before[0].label;
+      if (label && label !== added.label) {
+        await request('PATCH', `/api/credential/${encodeURIComponent(added.id)}`, JSON.stringify({ label }));
+      }
+      console.log(`[assistant] Claude Code is ${version}; OpenCode asked it for its models again`);
+    }
+    // Not connected: OpenCode asks for them when it's connected.
+    fs.writeFileSync(claudeModelsFile(), JSON.stringify({ version }));
+  } catch (error) {
+    console.warn('[assistant] keeping Claude Code up to date:', messageOf(error));
+  } finally {
+    checkingClaude = false;
+  }
+}
+
 function setEnabled(enabled: boolean): void {
   update({ enabled });
   if (enabled && !stream) {
@@ -537,12 +701,21 @@ function setEnabled(enabled: boolean): void {
     update({ connected: false });
   }
   if (enabled && !updateTimer) {
-    const check = () => void (status.binary ? Promise.resolve(status.binary) : locate()).then(() => checkForUpdate()).catch(() => {});
+    const check = () => {
+      void (status.binary ? Promise.resolve(status.binary) : locate()).then(() => checkForUpdate()).catch(() => {});
+      void checkClaude();
+    };
     check();
     updateTimer = setInterval(check, UPDATE_CHECK_MS);
   } else if (!enabled && updateTimer) {
     clearInterval(updateTimer);
     updateTimer = null;
+  }
+  if (enabled && !pluginTimer) {
+    pluginTimer = setInterval(() => void checkPlugins(), PLUGIN_CHECK_MS);
+  } else if (!enabled && pluginTimer) {
+    clearInterval(pluginTimer);
+    pluginTimer = null;
   }
 }
 
@@ -671,17 +844,19 @@ export function registerAssistantHandlers(options: {
   });
 
   // Skills: the folders OpenCode finds them in and which are on, both in its
-  // config file (assistant-skills.mts). Settings' and `din assistant`'s; no
-  // app reaches these (din-apps.mts).
-  ipcMain.handle('assistant:skills', (event) => {
+  // config file (assistant-skills.mts), globally or for a project folder.
+  // Settings' and `din assistant`'s; no app reaches these (din-apps.mts).
+  ipcMain.handle('assistant:skills', (event, directory: unknown) => {
     assertShellSender(event);
-    return skillSettings((apiPath) => request('GET', apiPath, undefined));
+    const project = skillProject(directory);
+    return skillSettings(apiPath => request('GET', apiPath, undefined), project);
   });
 
-  ipcMain.handle('assistant:skillsChange', (event, change: unknown) => {
+  ipcMain.handle('assistant:skillsChange', (event, change: unknown, directory: unknown) => {
     assertShellSender(event);
+    const project = skillProject(directory);
     // Settings hears of it, whoever made the change (`din assistant` too).
-    return changeSkills((apiPath) => request('GET', apiPath, undefined), change).finally(() => emitEvent({ type: 'din.skills' }));
+    return changeSkills(apiPath => request('GET', apiPath, undefined), change, project).finally(() => emitEvent({ type: 'din.skills' }));
   });
 
   ipcMain.handle('assistant:request', (event, method: unknown, apiPath: unknown, body: unknown) => {

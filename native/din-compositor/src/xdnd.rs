@@ -1,4 +1,5 @@
-//! Files dragged from the shell into X apps, by XDND.
+//! Files (or a web page's text and links) dragged from the shell into X
+//! apps, by XDND.
 //!
 //! A drag from the shell is a Wayland one, started by the compositor itself
 //! (logic.rs, drag_enter), and Xwayland passes Wayland drags on to nobody:
@@ -7,8 +8,10 @@
 //! compositor also plays an X drag source to it, on a connection of its own
 //! (as the tray has, tray.rs):
 //!
-//!   - Its source window owns XdndSelection and offers text/uri-list, the
-//!     same bytes a Wayland app reads (clipboard.rs).
+//!   - Its source window owns XdndSelection and offers what the drag
+//!     comes as (text/uri-list for files or links, text, HTML), the same
+//!     bytes a Wayland app reads (clipboard.rs): the first three types in
+//!     XdndEnter, all of them in XdndTypeList.
 //!   - The X window under the pointer, if it says it takes drops
 //!     (XdndAware, or through XdndProxy), gets XdndEnter, then XdndPosition
 //!     as the pointer moves, one at a time, each after the target's
@@ -38,7 +41,7 @@ use smithay::reexports::x11rb::{
     CURRENT_TIME, NONE,
 };
 
-use crate::clipboard::{Contents, URI_LIST};
+use crate::clipboard::Contents;
 
 /// The XDND version spoken, at most (targets may speak less, down to 3).
 const VERSION: u32 = 5;
@@ -60,7 +63,7 @@ struct Atoms {
     finished: u32,
     selection: u32,
     action_copy: u32,
-    uri_list: u32,
+    type_list: u32,
     targets: u32,
 }
 
@@ -80,6 +83,8 @@ struct Target {
     drop_pending: bool,
     /// XdndDrop went out: it's reading the files, and is never left.
     dropped: bool,
+    /// The XDND version it speaks.
+    version: u32,
 }
 
 pub struct Xdnd {
@@ -88,10 +93,37 @@ pub struct Xdnd {
     atoms: Atoms,
     /// What's being (or was last) dragged: a target reads it after the drop.
     contents: Option<Arc<Contents>>,
+    /// The types it comes as, best first: each one's atom and name.
+    types: Vec<(u32, String)>,
     target: Option<Target>,
+    /// What the target did with a drop, once known: took it, or not. Kept
+    /// only while the shell waits on it (expect_result).
+    result: Option<bool>,
+    expecting: bool,
 }
 
 impl Xdnd {
+    /// The shell wants to hear what the target does with the drop that follows.
+    pub fn expect_result(&mut self) {
+        self.expecting = true;
+        self.result = None;
+    }
+
+    /// What the target did with the last drop, once (take_result: took it, or not).
+    pub fn take_result(&mut self) -> Option<bool> {
+        let result = self.result.take();
+        if result.is_some() {
+            self.expecting = false;
+        }
+        result
+    }
+
+    fn settle(&mut self, taken: bool) {
+        if self.expecting {
+            self.result = Some(taken);
+        }
+    }
+
     /// Connect to Xwayland, with a source window to drag from.
     pub fn start(display: u32) -> Option<Self> {
         let (conn, screen) = RustConnection::connect(Some(&format!(":{display}"))).ok()?;
@@ -108,7 +140,7 @@ impl Xdnd {
             finished: atom("XdndFinished")?,
             selection: atom("XdndSelection")?,
             action_copy: atom("XdndActionCopy")?,
-            uri_list: atom(URI_LIST)?,
+            type_list: atom("XdndTypeList")?,
             targets: atom("TARGETS")?,
         };
         let source = conn.generate_id().ok()?;
@@ -127,12 +159,20 @@ impl Xdnd {
         )
         .ok()?;
         conn.flush().ok()?;
-        Some(Self { conn, source, atoms, contents: None, target: None })
+        Some(Self { conn, source, atoms, contents: None, types: Vec::new(), target: None, result: None, expecting: false })
     }
 
-    /// A drag of these files begins: they're what XdndSelection gives.
+    /// A drag of these contents begins: they're what XdndSelection gives,
+    /// in each of the types they come as.
     pub fn begin(&mut self, contents: Arc<Contents>) {
         self.leave();
+        self.types = contents
+            .mime_types(true)
+            .into_iter()
+            .filter_map(|mime| Some((self.conn.intern_atom(false, mime.as_bytes()).ok()?.reply().ok()?.atom, mime)))
+            .collect();
+        let atoms: Vec<u32> = self.types.iter().map(|(atom, _)| *atom).collect();
+        let _ = self.conn.change_property32(PropMode::REPLACE, self.source, self.atoms.type_list, AtomEnum::ATOM, &atoms);
         self.contents = Some(contents);
         let _ = self.conn.set_selection_owner(self.source, self.atoms.selection, CURRENT_TIME);
         let _ = self.conn.flush();
@@ -159,7 +199,11 @@ impl Xdnd {
     /// The drag was dropped where it last was. Whether an X window takes it
     /// is up to its answer, which may still be on its way.
     pub fn drop(&mut self) {
-        let Some(target) = self.target.as_mut() else { return };
+        // Over no X window that takes drops: nothing took it.
+        let Some(target) = self.target.as_mut() else {
+            self.settle(false);
+            return;
+        };
         if target.waiting.is_some() {
             target.drop_pending = true;
             return;
@@ -188,6 +232,7 @@ impl Xdnd {
             && target.waiting.is_some_and(|since| since.elapsed() > STATUS_TIMEOUT)
         {
             self.leave();
+            self.settle(false);
         }
         self.conn.flush().is_ok()
     }
@@ -213,7 +258,13 @@ impl Xdnd {
                         self.position(point);
                     }
                 } else if message.type_ == self.atoms.finished {
+                    // From version 5 it says whether it took the drop; before, finishing is taking it.
+                    let taken = !target.dropped || data[1] & 1 != 0 || target.version < 5;
+                    let dropped = target.dropped;
                     self.target = None;
+                    if dropped {
+                        self.settle(taken);
+                    }
                 }
             }
             Event::SelectionRequest(request) if request.selection == self.atoms.selection => self.answer(&request),
@@ -221,23 +272,22 @@ impl Xdnd {
         }
     }
 
-    /// Give a target the files, as text/uri-list, or the types they come in.
+    /// Give a target what's dragged, in the type it asks for, or the types it comes in.
     fn answer(&self, request: &SelectionRequestEvent) {
         // An obsolete client names no property: the target is its name.
         let property = if request.property == NONE { request.target } else { request.property };
         let stored = if request.target == self.atoms.targets {
-            let types = [self.atoms.targets, self.atoms.uri_list];
+            let types: Vec<u32> = std::iter::once(self.atoms.targets).chain(self.types.iter().map(|(atom, _)| *atom)).collect();
             self.conn.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &types).is_ok()
-        } else if request.target == self.atoms.uri_list {
-            match self.contents.as_ref().and_then(|c| c.bytes(URI_LIST)) {
+        } else {
+            let mime = self.types.iter().find(|(atom, _)| *atom == request.target).map(|(_, mime)| mime.as_str());
+            match mime.and_then(|mime| self.contents.as_ref()?.bytes(mime)) {
                 Some(bytes) => self
                     .conn
-                    .change_property8(PropMode::REPLACE, request.requestor, property, self.atoms.uri_list, &bytes)
+                    .change_property8(PropMode::REPLACE, request.requestor, property, request.target, &bytes)
                     .is_ok(),
                 None => false,
             }
-        } else {
-            false
         };
         let notify = SelectionNotifyEvent {
             response_type: SELECTION_NOTIFY_EVENT,
@@ -255,10 +305,21 @@ impl Xdnd {
     /// Start dragging over `window`, if it takes drops.
     fn enter(&mut self, window: Window) {
         let Some((dest, version)) = self.aware(window) else { return };
-        let data = [self.source, version << 24, self.atoms.uri_list, NONE, NONE];
+        // Up to three types here; more, and the target reads XdndTypeList.
+        let first = |i: usize| self.types.get(i).map_or(NONE, |(atom, _)| *atom);
+        let more = u32::from(self.types.len() > 3);
+        let data = [self.source, (version << 24) | more, first(0), first(1), first(2)];
         self.send(dest, window, self.atoms.enter, data);
-        self.target =
-            Some(Target { window, dest, waiting: None, pending: None, accepts: false, drop_pending: false, dropped: false });
+        self.target = Some(Target {
+            window,
+            dest,
+            waiting: None,
+            pending: None,
+            accepts: false,
+            drop_pending: false,
+            dropped: false,
+            version,
+        });
     }
 
     /// Where a window's drops go and the XDND version it speaks, if it takes
@@ -292,6 +353,7 @@ impl Xdnd {
         let Some(target) = self.target.as_mut() else { return };
         if !target.accepts {
             self.leave();
+            self.settle(false);
             return;
         }
         target.drop_pending = false;

@@ -126,6 +126,29 @@ async function attachments(paths: string[]): Promise<MailAttachment[]> {
   return out;
 }
 
+/**
+ * A name for an attachment on disk: the sender chose it, so no folders, no
+ * control characters, and no leading dots to hide it or climb out.
+ */
+function safeFilename(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  const base = (name.split(/[/\\]/).pop() ?? '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/^[.\s]+/, '').trim();
+  return base.slice(0, 200) || 'Attachment';
+}
+
+/** `name` in `dir`, or "name (2)" and so on where that's taken, as Files does. */
+async function freePath(dir: string, name: string, taken: Set<string>): Promise<string> {
+  const fs = need(getFsBridge(), 'Files');
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let n = 1; ; n++) {
+    const path = `${dir}/${n === 1 ? name : `${stem} (${n})${ext}`}`;
+    if (taken.has(path)) continue;
+    const there = await fs.stat(path).then(() => true, () => false);
+    if (!there) return path;
+  }
+}
+
 const COMPOSE: Param = { name: 'compose', type: 'boolean', optional: true, help: 'Open it in Mail’s New Message window, filled in, for the user to finish and send, instead of sending it' };
 
 /**
@@ -265,7 +288,7 @@ function htmlText(html: string): string {
 
 export const mailArea: Area = {
   name: 'mail',
-  summary: 'Mail’s accounts (their colors, and whether codes in their mail are filled in), their mailboxes and messages (list, search, read, send, reply), marking a mailbox read, senders’ pictures, labels (list, make, edit, delete), the inbox’s tabs and which new mail notifies, moving senders between tabs, blocking senders and the rules that sort new mail (list, add, edit, delete, run on the inbox, put on the mail server), and the mailing lists in their inboxes: list them, unsubscribe',
+  summary: 'Mail’s accounts (their colors, and whether codes in their mail are filled in), their mailboxes and messages (list, search, read, save attachments, send, reply), marking a mailbox read, senders’ pictures, labels (list, make, edit, delete), the inbox’s tabs and which new mail notifies, moving senders between tabs, blocking senders and the rules that sort new mail (list, add, edit, delete, run on the inbox, put on the mail server), and the mailing lists in their inboxes: list them, unsubscribe',
   commands: [
     command('mail', 'accounts', 'The mail accounts Mail has', [], async () => {
       const list = await call(mail().accounts());
@@ -383,12 +406,52 @@ export const mailArea: Area = {
         m.bcc.length ? `Bcc: ${who(m.bcc)}` : '',
         `Date: ${new Date(m.date).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' })}`,
         `Subject: ${m.subject || '(no subject)'}`,
-        listed.length ? `Attachments: ${listed.map((a) => `${a.filename} (${formatBytes(a.size)})`).join(', ')}` : '',
+        listed.length ? `Attachments: ${listed.map((a, i) => `${i + 1}. ${a.filename} (${formatBytes(a.size)})`).join(', ')}  (din mail save-attachments saves them)` : '',
       ].filter(Boolean);
       const { html: rawHtml, ...rest } = m;
       return {
         data: { accountId: account.id, mailbox: box.path, ...rest, text: plain, ...(html ? { html: rawHtml } : {}) },
         text: `${head.join('\n')}\n\n${body || '(no text)'}`,
+      };
+    }),
+    command('mail', 'save-attachments', 'Save a message’s attachments as files, as Mail’s Save Attachment does: all of them, or those named, to Downloads or another folder; a name that’s taken gets a number', [
+      { name: 'message', type: 'integer', positional: true, min: 1, help: 'Which message, by its number, as din mail messages lists it' },
+      { name: 'attachments', type: 'string', positional: true, optional: true, rest: true, help: 'Which ones, by file name or by number in din mail read’s list (default: all of them)' },
+      { name: 'to', type: 'path', optional: true, help: 'The folder to save them in (default: ~/Downloads)' },
+      { name: 'inline', type: 'boolean', optional: true, help: 'Save the pictures shown in its text too, not only those listed below it' },
+      MAILBOX,
+      ACCOUNT,
+    ], async (args) => {
+      const account = await oneAccount(args.optString('account'));
+      const box = await mailboxIn(account, args.optString('mailbox'));
+      const uid = args.number('message');
+      const m = await call(mail().message(account.id, box.path, uid));
+      const listed = m.attachments.filter((a) => !a.inline);
+      const pool = args.optBool('inline') === true ? m.attachments : listed;
+      if (!pool.length) throw new CommandError('That message has no attachments');
+      const wanted = args.list('attachments');
+      const chosen = wanted.length
+        ? [...new Set(wanted.map((q) => {
+            const n = Number(q);
+            if (Number.isInteger(n) && String(n) === q.trim() && n >= 1 && n <= listed.length) return listed[n - 1];
+            return pick(pool, q, (a) => [a.filename], 'attachment');
+          }))]
+        : pool;
+      const fs = need(getFsBridge(), 'Files');
+      const dir = (args.optString('to') ?? `${await call(fs.homedir())}/Downloads`).replace(/\/+$/, '') || '/';
+      await call(fs.mkdir(dir));
+      const taken = new Set<string>();
+      const saved: { filename: string; contentType: string; size: number; path: string }[] = [];
+      for (const a of chosen) {
+        const file = await call(mail().attachment(account.id, box.path, uid, a.index));
+        const path = await freePath(dir, safeFilename(a.filename), taken);
+        taken.add(path);
+        await call(fs.writeFile(path, file.content));
+        saved.push({ filename: a.filename, contentType: a.contentType, size: file.content.byteLength, path });
+      }
+      return {
+        data: { accountId: account.id, mailbox: box.path, message: uid, saved },
+        text: saved.map((s) => `Saved ${s.path} (${formatBytes(s.size)})`).join('\n'),
       };
     }),
     command('mail', 'send', 'Send a message, as Mail’s Send does, signed with the account’s signature and kept in Sent; with --compose, open it in Mail’s New Message window instead, for the user to send', [

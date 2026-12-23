@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { LoaderCircle, LockKeyhole } from 'lucide-react';
+import { Key, LoaderCircle, LockKeyhole } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -7,19 +7,29 @@ import { cleanPasswordsError } from '@/lib/passwords';
 import { useBridge } from './vault';
 import { bundledIconProps } from '@/shared/iconSizes';
 
-function Shell({ children }: { children: React.ReactNode }) {
+/**
+ * The lock and setup screens' frame. `onKeys` shows GnuPG's keys, which the
+ * vault's lock doesn't keep, without unlocking it.
+ */
+function Shell({ onKeys, children }: { onKeys?: () => void; children: React.ReactNode }) {
   return (
     <div className="flex flex-1 items-center justify-center overflow-y-auto p-8">
       <div className="w-full max-w-sm space-y-6 text-center motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95">
         <img {...bundledIconProps('/icons/apps/passwords.png')} alt="" className="mx-auto size-24 drop-shadow-md" />
         {children}
+        {onKeys && (
+          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onKeys}>
+            <Key className="size-4.5" strokeWidth={1.75} aria-hidden />
+            GnuPG Keys
+          </Button>
+        )}
       </div>
     </div>
   );
 }
 
 /** Asks for the vault's password. */
-export function LockScreen() {
+export function LockScreen({ onKeys }: { onKeys?: () => void }) {
   const bridge = useBridge();
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -40,7 +50,7 @@ export function LockScreen() {
   };
 
   return (
-    <Shell>
+    <Shell onKeys={onKeys}>
       <div className="space-y-2">
         <h1 className="flex items-center justify-center gap-2 text-2xl font-semibold tracking-tight">
           <LockKeyhole className="size-5 text-muted-foreground" aria-hidden />
@@ -79,10 +89,10 @@ export function LockScreen() {
  * once and checked to be that, so the vault opens at login and follows it
  * when it changes; or a password of its own, twice.
  */
-export function SetupScreen({ computerPassword }: { computerPassword: boolean }) {
+export function SetupScreen({ computerPassword, onKeys }: { computerPassword: boolean; onKeys?: () => void }) {
   const [own, setOwn] = useState(false);
   return (
-    <Shell>
+    <Shell onKeys={onKeys}>
       <div className="space-y-2">
         <h1 className="text-3xl font-semibold tracking-tight">Passwords</h1>
         <p className="text-sm text-muted-foreground">
