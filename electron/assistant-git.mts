@@ -18,10 +18,10 @@
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CommandError, runCommand } from './system.mts';
 
 const LOCAL_TIMEOUT_MS = 20_000;
 /** Fetching, pulling and pushing: a nostr remote signs and talks to several servers. */
@@ -164,20 +164,23 @@ function git(
   args: string[],
   { timeout = LOCAL_TIMEOUT_MS, optionalLocks = true }: { timeout?: number; optionalLocks?: boolean } = {},
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      ['-c', 'color.ui=never', '-c', 'core.quotePath=off', '-c', 'log.showSignature=false', ...args],
-      // Reading mustn't take the index's lock from the agent's own git.
-      { cwd, env: optionalLocks ? env : { ...env, GIT_OPTIONAL_LOCKS: '0' }, timeout, maxBuffer: MAX_BUFFER },
-      (error, stdout, stderr) => {
-        if (!error) return resolve(stdout);
-        const text = `${stderr}\n${stdout}`.trim();
-        const killed = (error as { killed?: boolean }).killed;
-        reject(new GitError(killed ? 'git took too long and was stopped' : lastLines(text) || error.message, text));
-      },
-    );
-  });
+  // Run from the services host, not here: forking Din's main process, where
+  // input is routed, froze it for ~40 ms a spawn, and the branch chip's
+  // status alone is seven of them every ten seconds (system-worker.mts).
+  return runCommand('git', ['-c', 'color.ui=never', '-c', 'core.quotePath=off', '-c', 'log.showSignature=false', ...args], {
+    cwd,
+    // Reading mustn't take the index's lock from the agent's own git.
+    env: optionalLocks ? env : { ...env, GIT_OPTIONAL_LOCKS: '0' },
+    timeout,
+    maxBuffer: MAX_BUFFER,
+  }).then(
+    ({ stdout }) => stdout,
+    (error: unknown) => {
+      if (!(error instanceof CommandError)) throw error;
+      const text = `${error.stderr}\n${error.stdout}`.trim();
+      throw new GitError(error.killed ? 'git took too long and was stopped' : lastLines(text) || error.message, text);
+    },
+  );
 }
 
 /** git's own words, without its hints. */

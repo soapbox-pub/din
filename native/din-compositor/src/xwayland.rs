@@ -81,6 +81,10 @@ pub fn start(state: &mut State) -> Option<u32> {
                 }
                 // Wine's notification-area icons, and old apps' (tray.rs).
                 state.tray = crate::tray::Tray::start(display);
+                state.xfocus = crate::xfocus::XFocus::start(display);
+                if state.xfocus.is_none() {
+                    eprintln!("din-compositor: can't keep X's active window");
+                }
             }
             XWaylandEvent::Error => eprintln!("din-compositor: Xwayland failed to start"),
         })
@@ -121,6 +125,29 @@ impl State {
         };
         for event in events {
             self.wire.json(event.to_json());
+        }
+    }
+
+    /// Keep X's active window and input focus on the window Din has
+    /// focused, and hand Din the X windows asking to be activated
+    /// (xfocus.rs).
+    pub fn poll_xfocus(&mut self) {
+        let Some(xfocus) = self.xfocus.as_mut() else { return };
+        let active = self.toplevels.iter().find(|t| t.id == self.focused).and_then(|t| t.x11()).map(|x11| {
+            crate::xfocus::Active {
+                window: x11.window_id(),
+                takes_input: x11.hints().and_then(|hints| hints.input).unwrap_or(true),
+            }
+        });
+        let Some(requests) = xfocus.poll(active) else {
+            self.xfocus = None;
+            return;
+        };
+        for window in requests {
+            let id = self.toplevels.iter().find(|t| t.x11().is_some_and(|x11| x11.window_id() == window)).map(|t| t.id);
+            if let Some(id) = id {
+                self.window_request(id, serde_json::json!({ "type": "activate" }));
+            }
         }
     }
 

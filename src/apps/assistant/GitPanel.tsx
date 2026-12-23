@@ -31,6 +31,7 @@ import { focusRing, sidebarHeadingClass } from '@/shared/appChromeStyles';
 import { LoadMore } from '@/shared/assistant/LoadMore';
 import { useAssistantHost } from '@/shared/assistant/host';
 import { useHomeDirectory } from '@/hooks/useAssistant';
+import { useWindowFocused } from '@/sdk/react';
 import { cleanAssistantError, relativeTime, tildify } from '@/lib/assistant';
 import {
   gitCommit,
@@ -68,16 +69,30 @@ const SUCCESS_MS = 2_500;
 
 const gitKey = (...parts: unknown[]) => ['assistant-git', ...parts];
 
-/** The repository `directory` is in, read every few seconds while shown. */
+/**
+ * The repository `directory` is in, read every few seconds while the window
+ * has focus, and again as it gets it back. Behind another window (a game in
+ * full screen) there's nobody to read it, and each read is seven git
+ * commands for the system to start.
+ */
 function useGitStatus(directory: string | undefined, poll = STATUS_POLL_MS) {
-  return useQuery<GitStatus>({
-    queryKey: gitKey('status', directory),
+  const focused = useWindowFocused();
+  const queryClient = useQueryClient();
+  const queryKey = gitKey('status', directory);
+  const query = useQuery<GitStatus>({
+    queryKey,
     queryFn: () => gitStatus(directory!),
     enabled: !!directory,
-    refetchInterval: poll,
+    refetchInterval: focused ? poll : false,
     staleTime: 2_000,
     retry: false,
   });
+  // TanStack Query refetches on visibility, not on focus: coming back to the
+  // window reads it again, once, if it's old.
+  useEffect(() => {
+    if (focused && directory) void queryClient.refetchQueries({ queryKey: gitKey('status', directory), stale: true });
+  }, [focused, directory, queryClient]);
+  return query;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;

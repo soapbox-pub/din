@@ -29,11 +29,17 @@ export class CommandError extends Error {
   /** 'ENOENT' when the tool is missing, else the exit code (or null). */
   code: string | number | null;
   stderr: string;
+  /** What it printed before it failed. */
+  stdout: string;
+  /** It was stopped (its timeout ran out, or it was aborted), rather than failing. */
+  killed: boolean;
 
-  constructor(message: string, code: string | number | null, stderr: string) {
+  constructor(message: string, code: string | number | null, stderr: string, stdout = '', killed = false) {
     super(message);
     this.code = code;
     this.stderr = stderr;
+    this.stdout = stdout;
+    this.killed = killed;
   }
 }
 
@@ -49,7 +55,7 @@ interface WorkerMessage {
   line?: string;
   stdout?: string;
   stderr?: string;
-  error?: { code: string | number | null; message: string } | null;
+  error?: { code: string | number | null; message: string; killed?: boolean } | null;
 }
 
 let worker: Service | null = null;
@@ -69,7 +75,9 @@ function systemWorker(): Service {
         const stdout = message.stdout ?? '';
         const stderr = message.stderr ?? '';
         if (message.error) {
-          request.reject(new CommandError(message.error.message, message.error.code, stderr));
+          request.reject(
+            new CommandError(message.error.message, message.error.code, stderr, stdout, message.error.killed === true),
+          );
         } else {
           request.resolve({ stdout, stderr });
         }
@@ -104,7 +112,15 @@ function systemWorker(): Service {
 export function runCommand(
   file: string,
   args: string[],
-  options: { timeout: number; maxBuffer?: number; signal?: AbortSignal },
+  options: {
+    timeout: number;
+    maxBuffer?: number;
+    signal?: AbortSignal;
+    /** Where it runs (else wherever the services host does). */
+    cwd?: string;
+    /** Its whole environment (else the services host's). */
+    env?: NodeJS.ProcessEnv;
+  },
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const { signal } = options;
@@ -133,6 +149,13 @@ export function runCommand(
       args,
       timeout: options.timeout,
       maxBuffer: options.maxBuffer ?? 1024 * 1024,
+      cwd: options.cwd,
+      // Only strings cross; an unset variable is left out.
+      env: options.env
+        ? Object.fromEntries(
+            Object.entries(options.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+          )
+        : undefined,
     });
   });
 }
