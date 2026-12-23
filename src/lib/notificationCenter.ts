@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { LucideIcon } from 'lucide-react';
+import { getApp } from '@/lib/apps';
 
 /**
  * Din's notification center: the one list every notification goes through,
@@ -33,6 +34,11 @@ export interface NotificationReply {
 export interface NotificationSource {
   /** An app Din knows (built-in, web app, or Linux app): its name and icon. */
   appId?: string | null;
+  /**
+   * The app it came through when that isn't who sent it (the Web Browser, for
+   * a site in a tab): muting that app mutes it too.
+   */
+  viaAppId?: string;
   /** Shown when there's no app, or the app has no name of its own. */
   name: string;
   /** Image URL / data URL, or a Lucide icon. */
@@ -98,6 +104,9 @@ const MAX_HISTORY = 100;
 const DND_KEY = 'din.notifications.dnd';
 const OFF_KEY = 'din.notifications.off';
 const HEARD_KEY = 'din.notifications.apps';
+const MUTED_KEY = 'din.notifications.muted';
+/** The longest a timer can be set for. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 /**
  * Built-in apps that notify (the desktop's hosts notify for Mail, Messages,
  * Files and the System Monitor), listed in Settings → Notifications before
@@ -117,6 +126,11 @@ interface State {
    * the built-in ones that do, and any other that has sent one.
    */
   appsHeard: readonly string[];
+  /**
+   * Apps muted for a while, by app id, and when each is heard again (Unix
+   * ms, Infinity for never). Ask `appMutedUntil`, which knows the time.
+   */
+  appsMuted: Readonly<Record<string, number>>;
 }
 
 function loadDoNotDisturb(): boolean {
@@ -144,6 +158,21 @@ function saveIds(key: string, ids: readonly string[]): void {
   }
 }
 
+/** The muted apps; JSON has no Infinity, so an app muted for good is kept as null. */
+function loadMuted(): Record<string, number> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(MUTED_KEY) ?? '{}');
+    if (typeof saved !== 'object' || saved === null) return {};
+    return Object.fromEntries(
+      Object.entries(saved)
+        .map(([id, until]: [string, unknown]) => [id, until === null ? Infinity : until] as const)
+        .filter((entry): entry is readonly [string, number] => typeof entry[1] === 'number' && entry[1] > Date.now()),
+    );
+  } catch {
+    return {};
+  }
+}
+
 const initialAppsOff = loadIds(OFF_KEY);
 let state: State = {
   notifications: [],
@@ -151,9 +180,12 @@ let state: State = {
   doNotDisturb: loadDoNotDisturb(),
   appsOff: initialAppsOff,
   appsHeard: [...new Set([...BUILT_IN_NOTIFIERS, ...loadIds(HEARD_KEY), ...initialAppsOff])],
+  appsMuted: loadMuted(),
 };
 const listeners = new Set<() => void>();
 let nextId = 1;
+let unmuteTimer: ReturnType<typeof setTimeout> | undefined;
+scheduleUnmute();
 
 function setState(next: State): void {
   state = next;
@@ -197,7 +229,7 @@ export function notify(input: NotifyInput): string {
     (n) => n.id === id || (input.replaceKey !== undefined && n.replaceKey === input.replaceKey),
   );
   const gone = new Set(replaced.map((n) => n.id));
-  const popUp = !state.doNotDisturb || notification.urgency === 'critical';
+  const popUp = !(state.doNotDisturb || isMuted(notification)) || notification.urgency === 'critical';
   setState({
     ...state,
     notifications: [notification, ...state.notifications.filter((n) => !gone.has(n.id))].slice(0, MAX_HISTORY),
@@ -345,6 +377,60 @@ export function setAppNotificationsOff(appId: string, off: boolean): void {
 /** Whether an app's notifications are turned off. */
 export function appNotificationsOff(appId: string): boolean {
   return state.appsOff.includes(appId);
+}
+
+/** The Dock tile an app goes under, which is what's muted. */
+function tileOf(appId: string): string {
+  return getApp(appId)?.dockAs ?? appId;
+}
+
+/**
+ * Mute an app until a time (Unix ms, Infinity for always), or unmute it with
+ * null: like Do Not Disturb for that app alone, what it sends still reaches
+ * the list and its Dock badge, but only urgent ones pop up. Stays on this
+ * computer.
+ */
+export function muteApp(appId: string, until: number | null): void {
+  const tile = tileOf(appId);
+  const appsMuted = { ...state.appsMuted };
+  if (until === null) delete appsMuted[tile];
+  else appsMuted[tile] = until;
+  setMuted(appsMuted);
+}
+
+function setMuted(appsMuted: Record<string, number>): void {
+  try {
+    localStorage.setItem(MUTED_KEY, JSON.stringify(appsMuted));
+  } catch {
+    // Best-effort: it still applies for this session.
+  }
+  // Set first: isMuted reads it.
+  state = { ...state, appsMuted };
+  const quiet = new Set(state.notifications.filter((n) => n.urgency !== 'critical' && isMuted(n)).map((n) => n.id));
+  setState({ ...state, popups: state.popups.filter((id) => !quiet.has(id)) });
+  scheduleUnmute();
+}
+
+/** Drop each mute as it ends, so what shows it catches up. */
+function scheduleUnmute(): void {
+  clearTimeout(unmuteTimer);
+  const next = Math.min(...Object.values(state.appsMuted));
+  if (next === Infinity) return;
+  unmuteTimer = setTimeout(() => {
+    setMuted(Object.fromEntries(Object.entries(state.appsMuted).filter(([, until]) => until > Date.now())));
+  }, Math.min(Math.max(next - Date.now(), 0), MAX_TIMER_MS));
+}
+
+/** When a muted app is heard again (Unix ms, Infinity for never), or null if it isn't muted. */
+export function appMutedUntil(appId: string): number | null {
+  const until = state.appsMuted[tileOf(appId)];
+  return until !== undefined && until > Date.now() ? until : null;
+}
+
+/** Whether a notification is from, or came through, a muted app. */
+export function isMuted({ source }: Pick<DesktopNotification, 'source'>): boolean {
+  const appId = source.appId ?? source.viaAppId;
+  return !!appId && appMutedUntil(appId) !== null;
 }
 
 function isCritical(id: string): boolean {

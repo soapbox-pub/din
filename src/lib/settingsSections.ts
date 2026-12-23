@@ -159,7 +159,7 @@ export const SECTIONS: SettingsSection[] = [
     group: 'Personal',
     name: 'Notifications',
     icon: Bell,
-    search: ['Do Not Disturb', 'Keep notifications in the list without popping them up. Urgent ones still show.', 'Apps and sites', 'Installed nsites and websites that asked to show notifications.', 'Turn off notifications', 'Block', 'Forget', 'permissions', 'alerts', 'quiet', 'silence'],
+    search: ['Do Not Disturb', 'Keep notifications in the list without popping them up. Urgent ones still show.', 'Apps and sites', 'Installed nsites and websites that asked to show notifications.', 'Turn off notifications', 'Mute', 'Block', 'Forget', 'permissions', 'alerts', 'quiet', 'silence'],
   },
   {
     id: 'assistant',

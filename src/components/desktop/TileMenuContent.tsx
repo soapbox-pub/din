@@ -4,6 +4,7 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
 } from '@/components/ui/context-menu';
+import { MuteNotificationsMenu } from '@/components/desktop/MuteNotificationsMenu';
 import type { MenuAboveContentProps } from '@/hooks/useMenuAbove';
 import type { AppDefinition } from '@/lib/apps';
 import type { DockControls, DockWindow } from '@/lib/dockTileActions';
@@ -16,8 +17,9 @@ import { roomyMenu } from '@/shared/appChromeStyles';
 /**
  * A Dock or taskbar tile's right-click menu: its app's windows by what
  * they're showing, the app's own actions (and, for Mail, Mark All as Read
- * while it has unread mail), a new window, pin or unpin, App
- * Info (where its badge is hidden or shown), close, and uninstall. `bar`
+ * while it has unread mail), a new window, pin or unpin, muting its
+ * notifications for a while, App Info (where its badge is hidden or shown),
+ * close, and uninstall. `bar`
  * names the bar in the pin item ("Keep in Dock"). Given `taskWindow`, it's
  * the menu of that one window's taskbar button, which leads with what can be
  * done to the window and closes it alone. Roomier than other menus: it's
@@ -129,6 +131,7 @@ export function TileMenuContent({
           </>
         )}
       </ContextMenuItem>
+      <MuteNotificationsMenu appId={app.id} name={app.name} className={cn('z-[10000]', roomyMenu)} />
       {app.id !== APP_INFO_APP_ID && (
         <ContextMenuItem onSelect={() => open(APP_INFO_APP_ID, appInfoParams(app.id))}>
           <Info aria-hidden /> App Info

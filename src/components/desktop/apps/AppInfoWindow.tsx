@@ -18,7 +18,8 @@ import { getBrowserBridge, type SiteInfo } from '@/lib/browser';
 import { hiddenBadges, withBadgeHidden } from '@/lib/hiddenBadges';
 import { PERMISSION_LABELS } from '@/lib/launchedApps';
 import { getNappHost, type NappStatus } from '@/lib/napp';
-import { useNotificationCenter } from '@/lib/notificationCenter';
+import { mutedLabel } from '@/lib/muteDurations';
+import { appMutedUntil, useNotificationCenter } from '@/lib/notificationCenter';
 import { websiteLabel } from '@/lib/nsiteApps';
 import { getNsiteStore } from '@/lib/nsiteStore';
 import { getPeriodicSyncBridge, intervalLabel, tagSummary, type BackgroundSite, type BackgroundStatus } from '@/lib/periodicSync';
@@ -313,6 +314,7 @@ function MainPage({
   };
 
   const notifications = appNotificationsState(facts, site);
+  const mutedUntil = appMutedUntil(facts.id);
   const bySite = notifiesBySite(facts);
 
   let permissions: string;
@@ -395,7 +397,7 @@ function MainPage({
       <div className={settingsGroup}>
         <PanelNavRow
           label="Notifications"
-          value={notifications === 'on' ? 'On' : notifications === 'off' ? 'Off' : 'Asks first'}
+          value={notifications === 'on' ? (mutedUntil !== null ? mutedLabel(mutedUntil) : 'On') : notifications === 'off' ? 'Off' : 'Asks first'}
           onClick={() => onPage('notifications')}
         />
         <PanelNavRow label="Permissions" value={permissions} onClick={() => onPage('permissions')} />
@@ -437,6 +439,7 @@ function NotificationsPage({ facts, site, subscriptions }: { facts: AppFacts; si
   const { toast } = useToast();
   const state = appNotificationsState(facts, site);
   const bySite = notifiesBySite(facts);
+  const mutedUntil = appMutedUntil(facts.id);
   const recent = notifications.filter((n) => n.source.appId === facts.id).slice(0, 10);
 
   const set = (on: boolean) =>
@@ -453,9 +456,11 @@ function NotificationsPage({ facts, site, subscriptions }: { facts: AppFacts; si
               ? 'It asks before it shows any'
               : state === 'off'
                 ? bySite ? 'Blocked: it can’t ask again' : 'Nothing it sends shows'
-                : subscriptions > 0
-                  ? 'On, and watching Nostr for them while it’s closed'
-                  : undefined
+                : mutedUntil !== null
+                  ? `${mutedLabel(mutedUntil)}: they’re listed without popping up`
+                  : subscriptions > 0
+                    ? 'On, and watching Nostr for them while it’s closed'
+                    : undefined
           }
           htmlFor="app-info-notifications"
         >

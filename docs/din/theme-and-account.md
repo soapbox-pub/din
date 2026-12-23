@@ -107,7 +107,8 @@ one app from affecting another.
 Notifications are the web's own API: `new Notification()`, its click and
 close events and `close()`, and `navigator.setAppBadge()` /
 `clearAppBadge()` for the Dock tile. Din backs them with its notification
-center, so they carry the app's name and icon and respect Do Not Disturb.
+center, so they carry the app's name and icon and respect Do Not Disturb,
+and the user muting the app from its Dock menu.
 They need the `notifications` permission: without it,
 `Notification.permission` is `'denied'` and setting a badge rejects.
 

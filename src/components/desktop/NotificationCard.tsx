@@ -8,6 +8,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
+import { MuteNotificationsMenu } from '@/components/desktop/MuteNotificationsMenu';
 import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import {
@@ -192,6 +193,7 @@ export function NotificationCard({
         ))}
         {!notification.ongoing && <ContextMenuItem onSelect={() => closeNotification(notification.id)}>Dismiss</ContextMenuItem>}
         <ContextMenuSeparator />
+        {app && <MuteNotificationsMenu appId={app.id} name={app.name} className="z-[10000]" />}
         {blockable && (
           <ContextMenuItem
             onSelect={() => void blockable.browser.setSitePermission(blockable.origin, 'notifications', false, false)}

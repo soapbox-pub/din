@@ -14,8 +14,9 @@ import { getFsBridge } from '@/lib/fs';
 import { openPath } from '@/lib/openPath';
 import { DESKTOP_ICON_SORTS, type DesktopIconSort } from '@/lib/desktopIcons';
 import {
-  activateNotification, clearNotifications, closeNotification, getNotificationState, notify,
+  activateNotification, appMutedUntil, clearNotifications, closeNotification, getNotificationState, muteApp, notify,
 } from '@/lib/notificationCenter';
+import { MUTE_DURATIONS, muteUntil, mutedLabel, type MuteDuration } from '@/lib/muteDurations';
 import { getScreenshotBridge, saveScreenshot, dataUrlToBytes } from '@/lib/screenshot';
 import {
   getScreenRecorderBridge, startRecording, stopRecording, type RecordingAudio, type RecordingRequest,
@@ -50,6 +51,17 @@ import { flatpakCommands } from './flatpaks';
 function appRow(ctx: CommandContext, id: string) {
   const app = ctx.apps.getApp(id);
   return app?.name ?? id;
+}
+
+/** When a muted app is heard again, as data: a date, `always`, or null when it isn't muted. */
+function mutedData(id: string): string | null {
+  const until = appMutedUntil(id);
+  return until === null ? null : until === Infinity ? 'always' : new Date(until).toISOString();
+}
+
+function mutedNote(id: string): string {
+  const until = appMutedUntil(id);
+  return until === null ? '' : ` (${mutedLabel(until)})`;
 }
 
 function windowRow(ctx: CommandContext, w: WindowState) {
@@ -234,6 +246,7 @@ export const appsArea: Area = {
         ...facts,
         windows,
         notifications: appNotificationsState(facts, site),
+        mutedUntil: mutedData(app.id),
         badgeHidden: hiddenBadges(ctx.config).includes(app.id),
         sitePermissions: site?.permissions ?? null,
         background: background
@@ -245,7 +258,7 @@ export const appsArea: Area = {
         APP_KIND_LABELS[facts.kind] + (windows ? `, ${windows} window${windows === 1 ? '' : 's'} open` : ''),
         facts.description,
         facts.address && `From: ${facts.address}`,
-        `Notifications: ${appNotificationsState(facts, site)}`,
+        `Notifications: ${appNotificationsState(facts, site)}${mutedNote(app.id)}`,
         facts.installedAt !== null && `Installed: ${new Date(facts.installedAt).toLocaleDateString()}`,
         facts.permissions.length > 0 && `Permissions: ${facts.permissions.join(', ')}`,
         facts.folders.length > 0 && `Folders: ${facts.folders.join(', ')}`,
@@ -564,7 +577,7 @@ export const desktopIconsArea: Area = {
 
 export const notificationsArea: Area = {
   name: 'notifications',
-  summary: 'Notifications: list, send, dismiss, turn an app’s off, hide an app’s badge (Do Not Disturb is under din settings)',
+  summary: 'Notifications: list, send, dismiss, mute an app for a while or turn its off, hide an app’s badge (Do Not Disturb is under din settings)',
   commands: [
     command('notifications', 'list', 'Notifications in the list, newest first', [], () => ({
       data: getNotificationState().notifications.map((n) => ({
@@ -606,6 +619,28 @@ export const notificationsArea: Area = {
     }),
     command('notifications', 'clear', 'Dismiss them all', [], () => {
       clearNotifications();
+    }),
+    command('notifications', 'mute', 'Mute an app for a while, as its Dock menu does: its notifications reach the list without popping up, but for urgent ones', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+      { name: 'for', type: 'string', positional: true, choices: MUTE_DURATIONS.map((d) => d.id), help: 'How long' },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps, args.string('app'), (a) => [a.id, a.name], 'app');
+      const until = muteUntil(args.string('for') as MuteDuration);
+      muteApp(app.id, until);
+      return { data: { id: app.id, mutedUntil: mutedData(app.id) }, text: `${app.name}: ${mutedLabel(until)}` };
+    }),
+    command('notifications', 'unmute', 'Let a muted app’s notifications pop up again', [
+      { name: 'app', type: 'string', positional: true, help: 'Its id or name' },
+    ], (args, ctx) => {
+      const app = pick(ctx.apps.apps, args.string('app'), (a) => [a.id, a.name], 'app');
+      muteApp(app.id, null);
+      return { text: `${app.name} is unmuted` };
+    }),
+    command('notifications', 'muted-apps', 'The apps that are muted, and until when', [], (_args, ctx) => {
+      const rows = Object.keys(getNotificationState().appsMuted)
+        .filter((id) => appMutedUntil(id) !== null)
+        .map((id) => ({ id, name: appRow(ctx, id), until: mutedData(id) }));
+      return { data: rows, text: rows.map((r) => `${r.id}\t${r.name}\t${r.until}`).join('\n') || 'No app is muted' };
     }),
     command('notifications', 'off', 'Turn an app’s notifications off, as its App Info does: a website or nsite is blocked, anything else isn’t heard from', [
       { name: 'app', type: 'string', positional: true, help: 'Its id or name' },

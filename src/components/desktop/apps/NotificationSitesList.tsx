@@ -2,6 +2,7 @@ import { useEffect, type ComponentProps } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, BellOff, Globe, RotateCcw } from 'lucide-react';
 import { AppIcon } from '@/shared/AppIcon';
+import { MuteNotificationsMenu } from '@/components/desktop/MuteNotificationsMenu';
 import { Button } from '@/components/ui/button';
 import {
   ContextMenu,
@@ -17,7 +18,8 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useNsitePublisher } from '@/hooks/useSiteIdentity';
 import { getBrowserBridge } from '@/lib/browser';
 import { appFacts, notifiesBySite, setAppNotifications } from '@/lib/appInfo';
-import { useNotificationCenter } from '@/lib/notificationCenter';
+import { mutedLabel } from '@/lib/muteDurations';
+import { appMutedUntil, useNotificationCenter } from '@/lib/notificationCenter';
 import { canonicalHostOfUrl } from '@/lib/nsiteApps';
 import { useToast } from '@/hooks/useToast';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
@@ -111,9 +113,9 @@ export function NotificationSitesList() {
  */
 function AppRows() {
   const installed = useInstalledApps();
-  const { appsHeard, appsOff } = useNotificationCenter();
+  const { appsHeard, appsOff, appsMuted } = useNotificationCenter();
   const { toast } = useToast();
-  const rows = appsHeard
+  const rows = [...new Set([...appsHeard, ...Object.keys(appsMuted)])]
     .map((id) => installed.getApp(id))
     .filter((app): app is NonNullable<typeof app> => !!app)
     .map((app) => ({ app, facts: appFacts(app, installed) }))
@@ -220,13 +222,15 @@ function NotifierRow({
   icon: ComponentProps<typeof AppIcon>['icon'] | null | undefined;
   allow: boolean;
   detail?: string | null;
-  /** The app to open, from its menu. */
+  /** The app to open or mute, from its menu. */
   onOpen?: string;
   onSet: (allow: boolean) => void;
   /** Forget a site's answer, so it asks again. */
   onForget?: () => void;
 }) {
   const { open } = useWindowActions();
+  useNotificationCenter();
+  const mutedUntil = onOpen ? appMutedUntil(onOpen) : null;
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -239,7 +243,7 @@ function NotifierRow({
           <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
             <span className="block truncate text-sm">{name}</span>
             <span className="block truncate text-xs text-muted-foreground">
-              {allow ? 'Allowed' : 'Blocked'}
+              {!allow ? 'Blocked' : mutedUntil !== null ? mutedLabel(mutedUntil) : 'Allowed'}
               {detail && ` · ${detail}`}
             </span>
           </label>
@@ -261,6 +265,7 @@ function NotifierRow({
       </ContextMenuTrigger>
       <ContextMenuContent className="w-56">
         {onOpen && <ContextMenuItem onSelect={() => open(onOpen)}>Open {name}</ContextMenuItem>}
+        {onOpen && allow && <MuteNotificationsMenu appId={onOpen} name={name} />}
         {allow ? (
           <ContextMenuItem onSelect={() => onSet(false)}>
             <BellOff />
