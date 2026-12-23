@@ -322,7 +322,7 @@ function Vault({ state, keysLaunched }: { state: PasswordsState; keysLaunched: b
   });
   useImported(
     useCallback((result) => {
-      if (result.added > 0) selectRef.current(result.folderId ? { type: 'folder', id: result.folderId } : { type: 'all' });
+      if (result.added + result.attached > 0) selectRef.current(result.folderId ? { type: 'folder', id: result.folderId } : { type: 'all' });
     }, []),
   );
 

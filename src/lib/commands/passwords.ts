@@ -566,7 +566,7 @@ async function batchOn(ctx: CommandContext, queries: string[], trashed: boolean,
 
 export const passwordsArea: Area = {
   name: 'passwords',
-  summary: 'Passwords’ vault, for the Assistant: list, show, add, edit and organize logins, cards and notes (many at once), and read one into the conversation’s secrets (asks on screen)',
+  summary: 'Passwords’ vault, for the Assistant: list, show, add, edit, import and organize logins, cards and notes (many at once), and read one into the conversation’s secrets (asks on screen)',
   commands: [
     command('passwords', 'list', 'The items in the vault, with nothing secret: title, username, site, folder, a card’s brand and last four digits', [
       { name: 'search', type: 'string', positional: true, optional: true, rest: true, help: 'Only those whose title, site, username or card matches' },
@@ -831,6 +831,34 @@ export const passwordsArea: Area = {
       if (args.optBool('dry-run')) return { data: { steps: lines, operations: ops.length, applied: false }, text: `Would:\n${lines.map((l) => `  ${l}`).join('\n')}` };
       await call(bridge.batch(ops));
       return { data: { steps: lines, operations: ops.length, applied: true }, text: `Done:\n${lines.map((l) => `  ${l}`).join('\n')}` };
+    }),
+    command('passwords', 'import', 'Add what’s in another app’s export to the vault, as Passwords’ Import does: a KeePass file, a CSV from a browser or password manager, Bitwarden’s or Aegis’s unencrypted JSON. What the vault already has is skipped, and Aegis’s verification codes go on the logins they’re for', [
+      { name: 'file', type: 'path', positional: true, help: 'The export' },
+      { name: 'password', type: 'string', optional: true, help: 'A KeePass file’s password: pass a secret by reference ("$KDBX_PASSWORD"), never written out' },
+      { name: 'key-file', type: 'path', optional: true, help: 'A KeePass file’s key file' },
+    ], async (args, ctx) => {
+      const bridge = await vault(ctx);
+      const fs = need(getFsBridge(), 'Files');
+      const readAll = async (path: string) => {
+        const read = await call(fs.readFile(path, 32 * 1024 * 1024));
+        if (read.truncated) throw new CommandError(`${path} is too big to be a passwords export`);
+        return new Uint8Array(read.data).slice().buffer;
+      };
+      const path = args.string('file');
+      const keyFile = args.optString('key-file');
+      const result = await call(bridge.import(await readAll(path), {
+        name: path.split('/').pop() ?? path,
+        password: args.optString('password'),
+        keyFile: keyFile ? await readAll(keyFile) : undefined,
+      }));
+      const lines = [
+        `Imported from ${result.source}: ${plural(result.added, 'item')} added`,
+        result.attached > 0 && `${plural(result.attached, 'verification code')} put on logins already in Passwords`,
+        result.skipped > 0 && `${plural(result.skipped, 'item')} already in Passwords, skipped`,
+        result.unsupported > 0 && `${plural(result.unsupported, 'verification code')} left out: Passwords can’t work out that kind (counter-based, Steam’s…)`,
+        result.source !== 'KeePass' && `${path} still holds them unencrypted: suggest deleting it`,
+      ];
+      return { data: result, text: lines.filter(Boolean).join('\n') };
     }),
     command('passwords', 'open', 'Open Passwords', [], (_args, ctx) => {
       assistantSession(ctx);

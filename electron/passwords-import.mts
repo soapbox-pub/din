@@ -7,7 +7,8 @@
 // Firefox, Safari and Apple Passwords, Bitwarden, 1Password, LastPass,
 // KeePassXC, Proton Pass, Dashlane, NordPass and the like all name their
 // columns something `COLUMNS` knows. Bitwarden's unencrypted JSON is read
-// too, with its folders, cards and identities.
+// too, with its folders, cards and identities, and so is Aegis's, an
+// authenticator app's: verification codes, for logins the vault has.
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -20,7 +21,8 @@ export interface ImportedField {
 
 /** One item read from an export, before it's in the vault. */
 export interface ImportedItem {
-  kind: 'login' | 'note';
+  /** `code`: a verification code from an authenticator app, its title the site's or service's name. */
+  kind: 'login' | 'note' | 'code';
   title: string;
   username: string;
   password: string;
@@ -40,6 +42,8 @@ export interface ParsedExport {
   /** The app it came from, as far as can be told ("Google Passwords"), or "CSV". */
   source: string;
   items: ImportedItem[];
+  /** Codes of a kind Passwords can't work out (counter-based, Steam's…), left out. */
+  unsupported: number;
 }
 
 type Column = 'title' | 'url' | 'username' | 'email' | 'password' | 'notes' | 'otp' | 'folder' | 'favorite' | 'type' | 'tags' | 'created' | 'modified' | 'fields' | 'ignore';
@@ -237,7 +241,7 @@ export function parseCsvExport(text: string): ParsedExport {
     items.push(item);
   }
   if (source === 'KeePassXC') stripCommonRoot(items);
-  return { source, items };
+  return { source, items, unsupported: 0 };
 }
 
 /** KeePassXC writes every group path from the root ("Passwords/Email"): the root goes. */
@@ -278,6 +282,11 @@ export function parseJsonExport(text: string): ParsedExport {
   } catch {
     throw new Error('That file isn\'t a passwords export Passwords can read');
   }
+  // Aegis's encrypted export has the same shape, its `db` a string of base64.
+  if (data.header && typeof data.db === 'string') {
+    throw new Error('That Aegis export is encrypted. Export it again with “Encrypt the vault” turned off.');
+  }
+  if (Array.isArray(record(data.db).entries)) return parseAegis(record(data.db));
   if (data.encrypted === true) {
     throw new Error('That Bitwarden export is encrypted. Export it again as “.json” rather than “.json (Encrypted)”.');
   }
@@ -321,5 +330,83 @@ export function parseJsonExport(text: string): ParsedExport {
     if (!item.password && !item.username && !item.notes && !item.otp && item.fields.length === 0 && !item.title) continue;
     items.push(item);
   }
-  return { source: 'Bitwarden', items };
+  return { source: 'Bitwarden', items, unsupported: 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Aegis JSON
+// ---------------------------------------------------------------------------
+
+/**
+ * Whose code it is: the service and the account. Codes that reached Aegis
+ * from other apps often have it all in the name ("GitHub - GitHub:alex",
+ * "example.com:alex"), with no issuer.
+ */
+function serviceAndAccount(issuer: string, name: string): { service: string; account: string } {
+  let service = issuer.trim();
+  let account = name.trim();
+  if (!service) {
+    const split = /^(.+?)(?:\s+-\s+|:)(.+)$/.exec(account);
+    if (!split) return { service: account, account: '' };
+    service = split[1].trim();
+    account = split[2].trim();
+  }
+  if (account.toLowerCase().startsWith(service.toLowerCase())) {
+    const rest = /^\s*[:_-]\s*(.+)$/.exec(account.slice(service.length));
+    if (rest) account = rest[1];
+    else if (account.length === service.length) account = '';
+  }
+  return { service, account };
+}
+
+/** A service named by its address ("name.com") has its website in its name. */
+function websiteOf(service: string): string {
+  return /^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(service) ? `https://${service.toLowerCase()}` : '';
+}
+
+/** An Aegis code as an otpauth:// URI; null for one Passwords can't work out. */
+function aegisUri(entry: Record<string, unknown>, service: string, account: string): string | null {
+  const info = record(entry.info);
+  const secret = str(info.secret).replace(/[\s=-]/g, '').toUpperCase();
+  const algorithm = (str(info.algo) || 'SHA1').toUpperCase();
+  const digits = Number(info.digits ?? 6);
+  const period = Number(info.period ?? 30);
+  if (entry.type !== 'totp' || !/^[A-Z2-7]{2,}$/.test(secret) || !['SHA1', 'SHA256', 'SHA512'].includes(algorithm)) return null;
+  if (!Number.isInteger(digits) || digits < 6 || digits > 10 || !Number.isInteger(period) || period < 1) return null;
+  const label = [service, account].filter(Boolean).map(encodeURIComponent).join(':');
+  const issuer = service ? `&issuer=${encodeURIComponent(service)}` : '';
+  return `otpauth://totp/${label}?secret=${secret}${issuer}&algorithm=${algorithm}&digits=${digits}&period=${period}`;
+}
+
+function parseAegis(db: Record<string, unknown>): ParsedExport {
+  const groups = new Map<string, string>();
+  for (const g of Array.isArray(db.groups) ? db.groups : []) {
+    const group = record(g);
+    groups.set(str(group.uuid), str(group.name).trim());
+  }
+  const items: ImportedItem[] = [];
+  let unsupported = 0;
+  for (const raw of db.entries as unknown[]) {
+    const entry = record(raw);
+    const { service, account } = serviceAndAccount(str(entry.issuer), str(entry.name));
+    const otp = aegisUri(entry, service, account);
+    if (!otp) {
+      unsupported++;
+      continue;
+    }
+    // A code is in any number of groups; before Aegis 3 it was in one, by name.
+    const tags = Array.isArray(entry.groups) ? entry.groups.map((id) => groups.get(str(id)) ?? '') : [str(entry.group).trim()];
+    items.push({
+      ...blank(),
+      kind: 'code',
+      title: service,
+      username: account,
+      url: websiteOf(service),
+      notes: str(entry.note),
+      otp,
+      favorite: entry.favorite === true,
+      tags: tags.filter(Boolean),
+    });
+  }
+  return { source: 'Aegis', items, unsupported };
 }

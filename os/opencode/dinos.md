@@ -33,7 +33,10 @@ password yourself and type it into that site (the `browser` skill says
 how), rather than handing the sign-in back to the user. A code the site
 texts or emails them is yours too: `din browser fill-login --code` fills
 it from their phone's texts (`din phone`) or their mail (`din mail`).
-Only a code that reaches neither, a captcha or a passkey is theirs.
+So is an authenticator app's, when Passwords has it (`din passwords list
+--codes`): the same command fills a login's own, and `din passwords read
+<item> --field otp` gets the current code of any, for a command or a page.
+Only a code that's in none of these, a captcha or a passkey is theirs.
 
 ## Your commands share the processor
 

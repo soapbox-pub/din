@@ -31,6 +31,8 @@ export interface PasswordSummary {
   favorite: boolean;
   /** Whether it has a verification code (TOTP). */
   otp: boolean;
+  /** Whether that's all it has: an authenticator app's code on its own, with nothing to sign in with. */
+  codeOnly: boolean;
   /** Whether it has a passkey. */
   passkey: boolean;
   /** A card's network, last four digits and expiry ("MM/YY"): never its number. */
@@ -156,6 +158,10 @@ export interface PasswordsImportResult {
   added: number;
   /** Items the vault already had. */
   skipped: number;
+  /** Verification codes put on logins the vault already had, rather than added as items. */
+  attached: number;
+  /** Verification codes left out, of a kind Passwords can't work out. */
+  unsupported: number;
   /** The folder a KeePass file's items went in; null when they went in at the top. */
   folderId: string | null;
 }
@@ -202,8 +208,9 @@ export interface PasswordsBridge {
    * password or key file), into a folder named after it; or another app's
    * export: a CSV from Google Passwords, Chrome, Firefox, Safari, Apple
    * Passwords, Bitwarden, 1Password, LastPass, KeePassXC, Proton Pass and the
-   * like, read by its header row, or Bitwarden's unencrypted JSON. Items the
-   * vault already has are skipped.
+   * like, read by its header row, or Bitwarden's or Aegis's unencrypted JSON.
+   * Items the vault already has are skipped, and Aegis's verification codes
+   * go on the logins they're for.
    */
   import(data: ArrayBuffer, options: PasswordsImportOptions): Promise<PasswordsImportResult>;
   generate(options?: GenerateOptions): Promise<string>;

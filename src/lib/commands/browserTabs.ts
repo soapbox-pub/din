@@ -165,9 +165,9 @@ async function target(ctx: CommandContext, query: string | undefined): Promise<R
   return row;
 }
 
-/** The login to fill: the one named among those saved for the page's site, else the only one. */
-function chooseLogin(logins: PasswordSummary[], query: string | undefined, site: string): PasswordSummary {
-  const usable = logins.filter((l) => l.kind === 'login');
+/** The login to fill (or whose code to): the one named among those saved for the page's site, else the only one. */
+function chooseLogin(logins: PasswordSummary[], query: string | undefined, site: string, code: boolean): PasswordSummary {
+  const usable = logins.filter((l) => l.kind === 'login' && (code || !l.codeOnly));
   const lines = (list: PasswordSummary[]) => list.slice(0, 12).map((l) => `  ${l.id}  ${itemName(l)}${l.username ? ` · ${l.username}` : ''}`).join('\n');
   if (usable.length === 0) {
     throw new CommandError(`Passwords has no login saved for ${site || 'this page'} (din passwords list shows what it has; a login fills only on its own site)`);
@@ -184,6 +184,32 @@ function chooseLogin(logins: PasswordSummary[], query: string | undefined, site:
   return found[0];
 }
 
+/** The login last filled into each tab, whose code its next step asks for. */
+const lastFilled = new Map<number, string>();
+
+/**
+ * Whose code a page wants when no login is named: the one just filled into
+ * the tab (or a code saved on its own for the same username), else the only
+ * one saved for the site. Null when none of them has a code: the site sent
+ * it. Throws, listing them, when it can't be told.
+ */
+function chooseCode(logins: PasswordSummary[], tab: number, site: string): PasswordSummary | null {
+  const usable = logins.filter((l) => l.kind === 'login');
+  const codes = usable.filter((l) => l.otp);
+  if (codes.length === 0) return null;
+  const filled = usable.find((l) => l.id === lastFilled.get(tab));
+  if (filled) {
+    if (filled.otp) return filled;
+    const same = codes.filter((l) => l.username && l.username.toLowerCase() === filled.username.toLowerCase());
+    if (same.length === 1) return same[0];
+    if (same.length === 0 && codes.every((l) => l.username)) return null;
+  } else if (usable.length === 1) {
+    return codes[0];
+  }
+  const lines = usable.slice(0, 12).map((l) => `  ${l.id}  ${itemName(l)}${l.username ? ` · ${l.username}` : ''}${l.otp ? ' [code]' : ''}`);
+  throw new CommandError(`Say whose verification code ${site} wants, by the login’s id (one without a code fills the code the site texted or emailed):\n${lines.join('\n')}`);
+}
+
 /** How long fill-login --code waits for a texted or emailed code to arrive, when none came lately. */
 const CODE_WAIT_MS = 2 * 60_000;
 
@@ -196,7 +222,7 @@ async function fillTextedCode(passwords: PasswordsDesktopBridge, row: Row & { id
   const fill = await keepingFocus(row.id, () => call(passwords.fillPageRecentCode(row.id, CODE_WAIT_MS)));
   if (!fill.sent) {
     throw new CommandError(
-      `No verification code reached the user’s phone or mail in the last 10 minutes, nor in the ${CODE_WAIT_MS / 60_000} minutes waited. Check that the site sent one (din phone refresh, din phone conversations, din mail list) and that din phone fill-codes or din mail fill-codes is on.`,
+      `No verification code reached the user’s phone or mail in the last 10 minutes, nor in the ${CODE_WAIT_MS / 60_000} minutes waited. Check that the site sent one (din phone refresh, din phone conversations, din mail list) and that din phone fill-codes or din mail fill-codes is on. If it wants an authenticator app’s code, din passwords list --codes shows those in Passwords: din passwords read <id> --field otp, then type it in.`,
     );
   }
   const where = fill.sent.source === 'messages' ? `the text from ${fill.sent.from}` : `the email from ${fill.sent.from}`;
@@ -570,14 +596,13 @@ export const browserTabCommands: Command[] = [
     const code = args.optBool('code') === true;
     // A code the site sent to the phone or an inbox needs no login of its
     // own: it's the one the browser's autofill offers below the code field.
+    let own: PasswordSummary | null = null;
     if (code && !args.optString('item')) {
-      const logins = await call(passwords.siteLogins(url)).catch((): PasswordSummary[] => []);
-      const usable = logins.filter((l) => l.kind === 'login');
-      if (!(usable.length === 1 && usable[0].otp)) return fillTextedCode(passwords, row, site);
+      own = chooseCode(await call(passwords.siteLogins(url)).catch((): PasswordSummary[] => []), row.id, site);
+      if (!own) return fillTextedCode(passwords, row, site);
     }
     await vault(ctx);
-    const logins = await call(passwords.siteLogins(url));
-    const item = chooseLogin(logins, args.optString('item'), site);
+    const item = own ?? chooseLogin(await call(passwords.siteLogins(url)), args.optString('item'), site, code);
     if (code && !item.otp) return fillTextedCode(passwords, row, site);
     const who = item.username || itemName(item);
     const ok = await allowed(ctx, session, item, [code ? 'fill-code' : 'fill'], {
@@ -600,6 +625,7 @@ export const browserTabCommands: Command[] = [
     // Said field by field, as the page took it: a sign-in that asks for the
     // password on a second step, or a form a page's own script cleared, must
     // never read as signed in.
+    if (fill.username || fill.password) lastFilled.set(row.id, item.id);
     const filled = [fill.username && 'username', fill.password && 'password'].filter((f): f is string => !!f);
     if (fill.password) {
       return {

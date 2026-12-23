@@ -99,7 +99,7 @@ export function SettingsWindow({ state }: { state: PasswordsState }) {
           <div className="min-w-0">
             <p className="text-sm">Import</p>
             <p className="text-xs text-muted-foreground">
-              From another KeePass file, Google Passwords, a browser, Apple Passwords, Bitwarden, 1Password and other apps’ exports.
+              From another KeePass file, Google Passwords, a browser, Apple Passwords, Bitwarden, 1Password, Aegis and other apps’ exports.
             </p>
           </div>
           <Button variant="outline" size="sm" className="shrink-0" onClick={() => openPasswordsWindow('import')}>

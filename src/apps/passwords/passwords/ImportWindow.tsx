@@ -17,6 +17,7 @@ const SOURCES: { name: string; how: string }[] = [
   { name: 'Apple Passwords, Safari', how: 'File → Export All Passwords (CSV)' },
   { name: 'KeePass, KeePassXC, Strongbox', how: 'the .kdbx file itself, with its password' },
   { name: 'Bitwarden', how: 'Tools → Export vault, as .json or .csv (unencrypted)' },
+  { name: 'Aegis Authenticator', how: 'Settings → Import & Export → Export, as .json with “Encrypt the vault” off' },
   { name: '1Password, LastPass, Proton Pass, Dashlane, NordPass', how: 'their CSV export' },
 ];
 
@@ -157,6 +158,7 @@ function Choose({ error, onPicked, busy }: { error?: string; onPicked: () => voi
 }
 
 function Done({ result, fromExport, onClose }: { result: PasswordsImportResult; fromExport: boolean; onClose: () => void }) {
+  const imported = result.added + result.attached;
   return (
     <PanelWindow icon="/icons/apps/passwords.png"
       title="Import Passwords"
@@ -166,14 +168,16 @@ function Done({ result, fromExport, onClose }: { result: PasswordsImportResult; 
         </PanelButton>
       }
     >
-      <EmptyState icon={CircleCheck} title={result.added > 0 ? `Imported ${count(result.added, 'item')}` : 'Nothing new to import'} className="py-8">
+      <EmptyState icon={CircleCheck} title={imported > 0 ? `Imported ${count(imported, result.source === 'Aegis' ? 'verification code' : 'item')}` : 'Nothing new to import'} className="py-8">
         {result.source === 'CSV' ? 'From the CSV file.' : `From ${result.source}.`}
         {result.skipped > 0 && ` ${count(result.skipped, 'item')} ${result.skipped === 1 ? 'was' : 'were'} already in Passwords.`}
+        {result.attached > 0 && ` ${count(result.attached, 'code')} went on ${result.attached === 1 ? 'a login' : 'logins'} you already had.`}
+        {result.unsupported > 0 && ` ${count(result.unsupported, 'code')} ${result.unsupported === 1 ? 'was' : 'were'} left out, of a kind Passwords can’t work out.`}
       </EmptyState>
       {fromExport && (
         <p className="flex gap-2 rounded-xl bg-warning/10 p-3 text-sm">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-          <span>The file you exported holds your passwords unencrypted, for anyone who finds it. Delete it, and empty the Trash.</span>
+          <span>The file you exported holds your {result.source === 'Aegis' ? 'verification codes’ keys' : 'passwords'} unencrypted, for anyone who finds it. Delete it, and empty the Trash.</span>
         </p>
       )}
     </PanelWindow>

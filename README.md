@@ -761,7 +761,11 @@ Import (the + menu, or Settings) adds another KeePass file's items, KDBX 3 or
 export (`electron/passwords-import.mts`): CSVs from Google Passwords, the
 Chromium browsers, Firefox, Safari and Apple Passwords, Bitwarden, 1Password,
 LastPass, KeePassXC, Proton Pass, Dashlane, NordPass and the like, read by
-their header rows, and Bitwarden's unencrypted JSON. The app reads the file
+their header rows, and Bitwarden's and Aegis's unencrypted JSON. An Aegis
+verification code goes on the login it's for, when the vault has one with the
+same username on the site its issuer names (and no code yet), and otherwise is
+an item of its own; codes Passwords can't work out (HOTP, Steam's) are left
+out, and the import says how many. The app reads the file
 the user picks and hands its bytes to main, which parses it; items the vault
 already has (same site, username and password) are skipped.
 

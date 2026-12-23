@@ -60,7 +60,7 @@ import { Worker } from 'node:worker_threads';
 import { app, clipboard, ipcMain, webContents } from 'electron';
 import type { WebContents, WebFrameMain } from 'electron';
 import type { Kdbx, KdbxEntry, KdbxGroup } from 'kdbxweb';
-import { getDomain } from 'tldts-experimental';
+import { getDomain, getDomainWithoutSuffix } from 'tldts-experimental';
 import type { KdfRequest } from './passwords-kdf.mts';
 import { parseCsvExport, parseJsonExport, type ImportedItem, type ParsedExport } from './passwords-import.mts';
 import { onCode, recentCodes, type CodeSource, type VerificationCode } from './verification-codes.mts';
@@ -125,6 +125,8 @@ export interface PasswordSummary {
   favorite: boolean;
   /** Whether it has a verification code (TOTP). */
   otp: boolean;
+  /** Whether that's all it has: an authenticator app's code on its own, with nothing to sign in with. */
+  codeOnly: boolean;
   /** Whether it has a passkey. */
   passkey: boolean;
   /** A card's network, last four digits and expiry (passwords-cards.mts). */
@@ -208,6 +210,10 @@ export interface ImportResult {
   added: number;
   /** Already in the vault. */
   skipped: number;
+  /** Verification codes put on logins the vault already had, rather than added as items. */
+  attached: number;
+  /** Verification codes left out, of a kind Passwords can't work out. */
+  unsupported: number;
   /** The folder a KeePass file's items went in; null when they went in at the top. */
   folderId: string | null;
 }
@@ -788,11 +794,16 @@ function inTrash(db: Kdbx, group: KdbxGroup | undefined): boolean {
   return false;
 }
 
+/** A verification code on its own, as an authenticator app's import leaves those whose login the vault hasn't. */
+function isCodeOnly(entry: KdbxEntry): boolean {
+  return !!otpOf(entry) && !fieldText(entry, 'Password') && !hasPasskey(entry);
+}
+
 function summary(db: Kdbx, entry: KdbxEntry): PasswordSummary {
   const username = fieldText(entry, 'UserName');
   const url = fieldText(entry, 'URL');
   const card = cardOf(entry);
-  const hasSecret = !!(username || url || fieldText(entry, 'Password'));
+  const hasSecret = !!(username || url || fieldText(entry, 'Password') || otpOf(entry));
   // A note, or a card or such brought in from another app: fields and no login.
   const hasNote = !!fieldText(entry, 'Notes')
     || [...entry.fields.keys()].some((name) => !STANDARD_FIELDS.has(name) && !PASSKEY_FIELD.test(name));
@@ -805,6 +816,7 @@ function summary(db: Kdbx, entry: KdbxEntry): PasswordSummary {
     kind: card ? 'card' : hasSecret || !hasNote ? 'login' : 'note',
     favorite: entry.tags.includes(FAVORITE_TAG),
     otp: !!otpOf(entry),
+    codeOnly: isCodeOnly(entry),
     passkey: hasPasskey(entry),
     card: card ? cardSummary(card.card) : null,
     trashed: inTrash(db, entry.parentGroup),
@@ -1170,6 +1182,11 @@ function addImported(db: Kdbx, item: ImportedItem, keys: Set<string>): boolean {
   const key = sameness(title, item.username, item.password, item.url, item.notes);
   if (keys.has(key)) return false;
   keys.add(key);
+  createImported(db, item, title);
+  return true;
+}
+
+function createImported(db: Kdbx, item: ImportedItem, title: string): void {
   const entry = db.createEntry(folderAt(db, item.folder));
   setField(entry, 'Title', title, false);
   setField(entry, 'UserName', item.username, false);
@@ -1187,7 +1204,85 @@ function addImported(db: Kdbx, item: ImportedItem, keys: Set<string>): boolean {
   entry.times.update();
   if (item.created) entry.times.creationTime = item.created;
   if (item.modified) entry.times.lastModTime = item.modified;
-  return true;
+}
+
+/** An otpauth:// URI's secret (or a bare one), written one way: what makes two codes the same. */
+function otpSecret(uri: string): string {
+  let secret = uri;
+  if (uri.startsWith('otpauth://')) {
+    try {
+      secret = new URL(uri).searchParams.get('secret') ?? '';
+    } catch {
+      return '';
+    }
+  }
+  return secret.replace(/[\s=-]/g, '').toUpperCase();
+}
+
+/** A name to compare: "Binance.US" and "binanceus" are one, and "Mercury (Work)" is Mercury. */
+function plainName(name: string): string {
+  return name.replace(/\([^)]*\)/g, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/**
+ * The logins an authenticator app's code is for: those of the same account
+ * on the site its service is named after. More than one is the same account
+ * saved twice; logins on different sites say it isn't clear, and none is it.
+ */
+function loginsForCode(entries: KdbxEntry[], item: ImportedItem): KdbxEntry[] {
+  const service = plainName(item.title);
+  const accounts = [item.username, /[^\s:@]+@[^\s:@]+\.[^\s:@]+/.exec(item.username)?.[0] ?? ''].filter(Boolean).map((a) => a.toLowerCase());
+  if (!service || accounts.length === 0) return [];
+  const domains = new Set<string>();
+  const found = entries.filter((entry) => {
+    if (otpOf(entry) || !accounts.includes(fieldText(entry, 'UserName').trim().toLowerCase())) return false;
+    const site = siteOf(fieldText(entry, 'URL'));
+    if (!site) return false;
+    const label = getDomainWithoutSuffix(site.host, { allowPrivateDomains: true });
+    if (![fieldText(entry, 'Title'), site.host, site.domain ?? '', label ?? ''].some((name) => plainName(name) === service)) return false;
+    domains.add(site.domain ?? site.host);
+    return true;
+  });
+  return domains.size === 1 ? found : [];
+}
+
+/**
+ * An authenticator app's codes into the vault: each onto the login it's for,
+ * where the vault has it, so it's filled in and read along with it; the rest
+ * as items of their own. Codes the vault has are skipped.
+ */
+function addCodes(db: Kdbx, codes: ImportedItem[]): { added: number; attached: number } {
+  const live = [...db.getDefaultGroup().allEntries()].filter((entry) => !inTrash(db, entry.parentGroup));
+  const secrets = new Set(live.map((entry) => otpSecret(otpOf(entry))));
+  const fresh = codes.filter((code) => {
+    const secret = otpSecret(code.otp);
+    if (secrets.has(secret)) return false;
+    secrets.add(secret);
+    return true;
+  });
+  const matches = fresh.map((code) => loginsForCode(live, code));
+  const claims = new Map<KdbxEntry, number>();
+  for (const entry of matches.flat()) claims.set(entry, (claims.get(entry) ?? 0) + 1);
+  let attached = 0;
+  fresh.forEach((code, i) => {
+    const logins = matches[i];
+    // Two codes for one login: which is its own can't be told, so neither goes on it.
+    if (logins.length === 0 || logins.some((entry) => claims.get(entry) !== 1)) {
+      createImported(db, code, code.title);
+      return;
+    }
+    attached++;
+    for (const entry of logins) {
+      entry.pushHistory();
+      trimHistory(db, entry);
+      setField(entry, 'otp', code.otp, true);
+      if (code.notes) setField(entry, 'Notes', [fieldText(entry, 'Notes'), code.notes].filter(Boolean).join('\n\n'), false);
+      entry.tags = [...new Set([...entry.tags, ...code.tags])];
+      if (code.favorite) setFavorite(entry, true);
+      entry.times.update();
+    }
+  });
+  return { added: fresh.length - attached, attached };
 }
 
 async function readKdbx(data: Uint8Array, opts: Record<string, unknown>): Promise<Kdbx> {
@@ -1253,18 +1348,22 @@ async function importFile(raw: unknown, rawOpts: unknown): Promise<ImportResult>
     const db = openVault();
     const { added, skipped, folder } = copyKdbx(db, source, name, liveSameness(db));
     await save();
-    return { source: 'KeePass', added, skipped, folderId: folder?.uuid.id ?? null };
+    return { source: 'KeePass', added, skipped, attached: 0, unsupported: 0, folderId: folder?.uuid.id ?? null };
   }
   const text = new TextDecoder().decode(data);
   const parsed: ParsedExport = /^\uFEFF?\s*[[{]/.test(text) ? parseJsonExport(text) : parseCsvExport(text);
-  if (parsed.items.length === 0) throw new Error('There are no passwords in that file');
+  if (parsed.items.length === 0) {
+    throw new Error(parsed.unsupported > 0 ? 'Passwords can’t work out the kinds of codes in that file' : 'There are no passwords in that file');
+  }
   await refresh();
   const db = openVault();
   const keys = liveSameness(db);
-  let added = 0;
-  for (const item of parsed.items) if (addImported(db, item, keys)) added++;
-  if (added > 0) await save();
-  return { source: parsed.source, added, skipped: parsed.items.length - added, folderId: null };
+  const codes = addCodes(db, parsed.items.filter((item) => item.kind === 'code'));
+  let added = codes.added;
+  for (const item of parsed.items) if (item.kind !== 'code' && addImported(db, item, keys)) added++;
+  const { attached } = codes;
+  if (added + attached > 0) await save();
+  return { source: parsed.source, added, skipped: parsed.items.length - added - attached, attached, unsupported: parsed.unsupported, folderId: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1789,7 +1888,7 @@ async function onField(event: Electron.IpcMainEvent, raw: unknown): Promise<void
   const db = vault?.db;
   if (!db && !(await exists())) return hideSuggestions();
   const items = db && (kind === 'username' || kind === 'password')
-    ? loginsFor(db, sender.url).map((e) => ({ id: e.uuid.id, title: fieldText(e, 'Title'), username: fieldText(e, 'UserName') }))
+    ? loginsFor(db, sender.url).filter((e) => !isCodeOnly(e)).map((e) => ({ id: e.uuid.id, title: fieldText(e, 'Title'), username: fieldText(e, 'UserName') }))
     : [];
   const cards = db && kind === 'card' ? cardsIn(db) : [];
   const generated = db && kind === 'new-password' ? generatePassword() : null;
