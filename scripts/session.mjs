@@ -43,6 +43,11 @@
  *                     links and folders, read only in Din's session
  *                     (XDG_CURRENT_DESKTOP=Din), so your other desktop keeps
  *                     its own browser and file manager
+ *   ~/.config/xdg-desktop-portal/din-portals.conf
+ *   ~/.config/xdg-desktop-portal-wlr/Din
+ *                     have the desktop portal share the screen in Din's
+ *                     session (electron/screen-source.mts), with the
+ *                     distribution's xdg-desktop-portal-wlr
  *
  * The password is asked for once, by sudo, to install the files the login
  * screen reads, which no user can write:
@@ -78,6 +83,10 @@ const APPLICATIONS = path.join(DATA_HOME, "applications");
 /** Din as the handler for what native apps open, and the session's defaults naming it. */
 const LINK_HANDLER = path.join(APPLICATIONS, "din-open.desktop");
 const SESSION_MIMEAPPS = path.join(CONFIG_HOME, "din-mimeapps.list");
+/** The desktop portal's settings in Din's session, and what it asks which display to share. */
+const PORTALS_CONFIG = path.join(CONFIG_HOME, "xdg-desktop-portal", "din-portals.conf");
+const PORTAL_WLR_CONFIG = path.join(CONFIG_HOME, "xdg-desktop-portal-wlr", "Din");
+const SCREENCAST_CHOICE = path.join(SESSION, "screencast-choice");
 /** The ports Settings → Firewall let into firewalld (electron/firewall.mts's USER_RULES_FILE). */
 const FIREWALL_RULES = path.join(DATA_HOME, "din", "firewall");
 const LINK_TYPES = [
@@ -110,6 +119,12 @@ const LIBRARIES = [
 /** Programs Din runs in the session that DinOS ships and other distributions may not, and what needs each. */
 const RUNTIME_TOOLS = [
   { binary: "wlr-randr", purpose: "Settings → Displays", apt: "wlr-randr", dnf: "wlr-randr", pacman: "wlr-randr", zypper: "wlr-randr" },
+  {
+    binary: "xdg-desktop-portal-wlr",
+    dirs: ["/usr/libexec", "/usr/lib", "/usr/lib/xdg-desktop-portal"],
+    purpose: "Sharing the entire screen as the displays show it",
+    apt: "xdg-desktop-portal-wlr", dnf: "xdg-desktop-portal-wlr", pacman: "xdg-desktop-portal-wlr", zypper: "xdg-desktop-portal-wlr",
+  },
 ];
 const PACKAGE_MANAGERS = [
   { binary: "apt-get", key: "apt", install: "sudo apt-get install", pkgConfig: "pkg-config" },
@@ -256,7 +271,9 @@ function missingBuildTools() {
 
 /** Say which programs Din uses in the session aren't installed; it runs without them, short of what they do. */
 function warnMissingRuntimeTools() {
-  const missing = RUNTIME_TOOLS.filter((tool) => !which(tool.binary));
+  const missing = RUNTIME_TOOLS.filter(
+    (tool) => !which(tool.binary) && !(tool.dirs ?? []).some((dir) => fs.existsSync(path.join(dir, tool.binary))),
+  );
   if (missing.length === 0) return;
   const manager = PACKAGE_MANAGERS.find((m) => which(m.binary));
   for (const tool of missing) log(`${tool.purpose} needs ${tool.binary}, which isn't installed.`);
@@ -368,11 +385,40 @@ current_session() {
   echo "$name"
 }
 
+# The desktop portal runs only in a graphical session, which something has
+# to say this is. Its screen sharing copies the screen from this compositor,
+# not the one apps run on (the session's WAYLAND_DISPLAY, there only once an
+# app has run). Both are for this session alone, so they're kept in the
+# runtime directory and taken away after.
+units="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user"
+if command -v systemctl >/dev/null 2>&1 && mkdir -p "$units/xdg-desktop-portal-wlr.service.d"; then
+  cat > "$units/din-session.target" <<'UNIT'
+[Unit]
+Description=Din's session
+BindsTo=graphical-session.target
+Before=graphical-session.target
+UNIT
+  cat > "$units/xdg-desktop-portal-wlr.service.d/din.conf" <<'UNIT'
+[Unit]
+ConditionEnvironment=
+[Service]
+Environment=WAYLAND_DISPLAY=din-shell
+UNIT
+  systemctl --user daemon-reload || true
+  systemctl --user start din-session.target || true
+fi
+
 echo "$release" > "$session/running"
 started=$(date +%s)
 "$here/bin/din-compositor" session -- "$here/din"
 status=$?
 rm -f "$session/running"
+
+if [ -e "$units/din-session.target" ]; then
+  systemctl --user stop din-session.target graphical-session.target || true
+  rm -rf "$units/din-session.target" "$units/xdg-desktop-portal-wlr.service.d/din.conf"
+  systemctl --user daemon-reload || true
+fi
 
 # Uninstalled from inside this session: the rest goes now it's over.
 if [ -e "$session/uninstalled" ]; then
@@ -802,6 +848,45 @@ function removeLinkHandler() {
   if (which("update-desktop-database")) output("update-desktop-database", [APPLICATIONS]);
 }
 
+// ---------------------------------------------------------------------------
+// The desktop portal, for sharing the screen
+// ---------------------------------------------------------------------------
+
+/**
+ * Shares a display only when Din has just asked for that one, by the note it
+ * leaves for a few seconds (electron/screen-source.mts); anything else asking
+ * finds none and is refused. As on DinOS (os/configuration.nix).
+ */
+function screencastChoiceScript() {
+  return `#!/bin/sh
+# Which display the desktop portal shares, in Din's session: the one Din just
+# asked for, and otherwise none. Written by Din's scripts/session.mjs.
+note="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/din/screencast-choice"
+[ -f "$note" ] || exit 0
+read -r until output < "$note" || exit 0
+case "$until" in ""|*[!0-9]*) exit 0 ;; esac
+[ "$(date +%s)" -le "$until" ] || exit 0
+case "$output" in ""|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+printf 'Monitor: %s\\n' "$output"
+`;
+}
+
+function installPortals() {
+  fs.writeFileSync(SCREENCAST_CHOICE, screencastChoiceScript(), { mode: 0o755 });
+  writeText(PORTALS_CONFIG, `# Written by Din's scripts/session.mjs, for Din's session.
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.ScreenCast=wlr`);
+  writeText(PORTAL_WLR_CONFIG, `# Written by Din's scripts/session.mjs, for Din's session.
+[screencast]
+chooser_type=simple
+chooser_cmd='${SCREENCAST_CHOICE.replaceAll("'", "'\\''")}'`);
+}
+
+function removePortals() {
+  for (const file of [PORTALS_CONFIG, PORTAL_WLR_CONFIG, SCREENCAST_CHOICE]) fs.rmSync(file, { force: true });
+}
+
 function requireInstalled() {
   if (!releaseInfo("current")) throw new Failure("Din isn't installed as a session. Run `npm run session:install` first.");
 }
@@ -822,6 +907,7 @@ async function install({ makeDefault }) {
   activate(id);
   prune();
   installLinkHandler();
+  installPortals();
   fs.rmSync(path.join(SESSION, "uninstalled"), { force: true });
   warnMissingRuntimeTools();
   if (makeDefault) {
@@ -842,6 +928,7 @@ async function update({ profile }) {
   activate(id);
   prune();
   installLinkHandler();
+  installPortals();
   warnMissingRuntimeTools();
   log(process.env.DIN_SESSION_RELEASE ? "Updated. Log out and back in to use the new build." : "Updated. The next login runs the new build.");
 }
@@ -874,6 +961,7 @@ async function uninstall() {
   if (systemFilesPresent() || fs.existsSync(APPARMOR_PROFILE) || ports.length > 0) await removeSystemFiles(ports);
   fs.rmSync(FIREWALL_RULES, { force: true });
   removeLinkHandler();
+  removePortals();
   if (process.env.DIN_SESSION_RELEASE) {
     // This Din runs from one of the builds; the session deletes it as it ends.
     writeText(path.join(SESSION, "uninstalled"), "");

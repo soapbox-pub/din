@@ -203,6 +203,7 @@ import { registerLocalModelsHandlers } from './local-models.mts';
 import { registerSpeechHandlers } from './speech.mts';
 import { allowScreenSharing, registerScreenShareHandlers, type ShareableScreen } from './screen-share.mts';
 import { onShellCapture, shellCaptured } from './shell-capture.mts';
+import { registerWindowMirrors } from './window-mirror.mts';
 import { registerEyeDropperHandlers } from './eyedropper.mts';
 import { registerScreenRecorderHandlers, stopScreenRecording } from './screen-recorder.mts';
 import { attachSelectionColor, setSelectionColor } from './selection-color.mts';
@@ -7799,6 +7800,10 @@ app.whenReady().then(async () => {
     assertShellSender(event);
     const tab = anyBrowserTabFromId(wcId);
     return tab && typeof exit === 'boolean' ? setTabPictureInPicture(tab, exit) : false;
+  });
+  registerWindowMirrors({
+    isShellSender,
+    shell: () => (shellWindow && !shellWindow.webContents.isDestroyed() ? shellWindow.webContents : null),
   });
   registerScreenShareHandlers({
     assertShellSender,

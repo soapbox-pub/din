@@ -153,6 +153,10 @@ interface NativeDisplayBridge {
   detachCanvas(id: number): void;
   /** Draw a GPU present that arrived on the frame stream. */
   present?(windows: unknown): void;
+  /** Whether a window can be shared on its own (electron/window-mirror.mts). */
+  canMirror?(id: number): boolean;
+  /** Called as a window starts or stops being shared on its own. */
+  onMirror?(callback: (id: number, on: boolean) => void): void;
   /** Called once per GPU present batch relayed by the main process, after drawing. */
   onPresented(callback: () => void): void;
 }
@@ -218,6 +222,21 @@ export function startNativeDisplay(): void {
     if (import.meta.env.VITE_PROFILE === '1') noteNativeFrame();
     ackOnNextFrame('wayland');
   });
+  // What's captured is drawn here, so a game shown straight on the screen
+  // comes back to its canvas while it, or all of Din's window, is.
+  window.dinos?.nativeDisplay?.onMirror?.((id, on) => {
+    if (on) mirrored.add(id);
+    else mirrored.delete(id);
+    sendDirect(id);
+  });
+  const monitors = getMonitorsBridge();
+  const onCaptured = (captured: boolean) => {
+    if (captured === shellCaptured) return;
+    shellCaptured = captured;
+    for (const id of directRects.keys()) sendDirect(id);
+  };
+  monitors?.onCaptured?.(onCaptured);
+  monitors?.captured?.().then(onCaptured, () => {});
   window.dinos?.nativeDisplay?.connect();
 }
 
@@ -234,6 +253,12 @@ export function getNativeSurface(id: number): NativeSurface | undefined {
 /** Every live popup, for the overlay layer's first render. */
 export function nativePopups(): NativeSurface[] {
   return [...surfaces.values()].filter((s) => s.popup);
+}
+
+/** The apps' windows that can be shared on their own (src/lib/screenShare.ts). */
+export function nativeWindows(): NativeSurface[] {
+  const bridge = typeof window === 'undefined' ? undefined : window.dinos?.nativeDisplay;
+  return [...surfaces.values()].filter((s) => !s.popup && bridge?.canMirror?.(s.id) === true);
 }
 
 function emit(event: NativeDisplayEvent): void {
@@ -714,14 +739,30 @@ export function setNativeFullscreen(id: number, fullscreen: boolean): void {
   send({ type: 'fullscreen', id, fullscreen });
 }
 
+/** Where the windows to be shown straight on the screen are (setNativeDirect). */
+const directRects = new Map<number, Rect>();
+/** Windows shared on their own now. */
+const mirrored = new Set<number>();
+/** Din's whole window is captured as the screen now. */
+let shellCaptured = false;
+
 /**
  * Hand a window in full screen, on top, to the screen's compositor, which
  * in Din's session shows its frames itself (native/din-compositor/src/
  * session/direct.rs) rather than through its canvas here: RECT is where, in
  * viewport CSS pixels, or null to take it back. Elsewhere it changes nothing.
+ * One that's captured stays here meanwhile: its frames would go past the
+ * capture, which would show it still.
  */
 export function setNativeDirect(id: number, rect: Rect | null): void {
-  if (!rect) {
+  if (rect) directRects.set(id, rect);
+  else directRects.delete(id);
+  sendDirect(id);
+}
+
+function sendDirect(id: number): void {
+  const rect = directRects.get(id);
+  if (!rect || shellCaptured || mirrored.has(id)) {
     send({ type: 'direct', id });
     return;
   }

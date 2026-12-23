@@ -7,7 +7,10 @@
 // portal (screen-source.mts): one source for each display, never the
 // Assistant's area beside them. Where that can't be had, it's the shell's own
 // main frame, the Assistant's area covered (shell-capture.mts). A window is
-// that guest's main frame, which can bring its audio along.
+// that guest's main frame, which can bring its audio along. A native app's
+// window (Linux or Windows) has no frame: the shell, which draws them, adds
+// them to the picker (`native:<id>`), and one that's picked is shown by a page
+// of its own, whose frame is shared (window-mirror.mts), without sound.
 //
 // The shell shows the picker (`screen-share:pick`, ScreenShareHost.tsx) and
 // answers with a source; cancelling, or leaving it two minutes, refuses the
@@ -26,6 +29,7 @@
 import { ipcMain, webContents, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { shellCaptureStarting } from './shell-capture.mts';
 import { displayVideo } from './screen-source.mts';
+import { mirrorWindow } from './window-mirror.mts';
 
 const PICK_TIMEOUT_MS = 2 * 60_000;
 /** How long a grant waits for the page to report its stream. */
@@ -91,8 +95,15 @@ export interface ShareableScreen {
 let options: Options | null = null;
 
 let nextRequestId = 1;
+/** What the user picked; `title` is a native window's. */
+interface Choice {
+  sourceId: string;
+  audio: boolean;
+  title: string;
+}
+
 const pendingPicks = new Map<number, {
-  resolve: (choice: { sourceId: string; audio: boolean } | null) => void;
+  resolve: (choice: Choice | null) => void;
   timer: NodeJS.Timeout;
 }>();
 
@@ -203,7 +214,7 @@ async function listSources(s: Session): Promise<ScreenShareSource[]> {
   return Promise.all(sources);
 }
 
-function askShell(request: Omit<ScreenShareRequest, 'requestId'>): Promise<{ sourceId: string; audio: boolean } | null> {
+function askShell(request: Omit<ScreenShareRequest, 'requestId'>): Promise<Choice | null> {
   return new Promise((resolve) => {
     const shell = options?.shellContents();
     if (!options || !shell) {
@@ -315,6 +326,18 @@ async function handleRequest(
     callback({ video: shell.mainFrame });
     return;
   }
+  const native = /^native:(\d{1,10})$/.exec(choice.sourceId);
+  if (native) {
+    const mirror = requester ? await mirrorWindow(Number(native[1])) : null;
+    if (!mirror || !requester || requester.isDestroyed() || frame.detached) {
+      callback({});
+      return;
+    }
+    addGrant(frame, { origin, kind: 'window', title: choice.title || 'a window', audio: false, expires: Date.now() + GRANT_TTL_MS });
+    watch(requester);
+    callback({ video: mirror });
+    return;
+  }
   const wcId = Number(choice.sourceId.replace(/^wc:/, ''));
   const target = shareableGuests(s).find((contents) => contents.id === wcId);
   if (!target || !requester) {
@@ -349,7 +372,13 @@ export function registerScreenShareHandlers(opts: Options): void {
     clearTimeout(pending.timer);
     pendingPicks.delete(response.requestId);
     pending.resolve(
-      typeof response.sourceId === 'string' ? { sourceId: response.sourceId, audio: response.audio === true } : null,
+      typeof response.sourceId === 'string'
+        ? {
+            sourceId: response.sourceId,
+            audio: response.audio === true,
+            title: typeof response.title === 'string' ? response.title.slice(0, 200) : '',
+          }
+        : null,
     );
   });
 

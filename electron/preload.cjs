@@ -1122,6 +1122,14 @@ const gpuTextures = new Map();
 const gpuCanvases = new Map();
 /** @type {Map<number, number>} window id -> the buffer it's showing */
 const gpuShowing = new Map();
+/**
+ * Windows shared on their own (electron/window-mirror.mts): main hears which
+ * buffer each is in, for the page that's captured to show it too.
+ * @type {Set<number>}
+ */
+const gpuMirrored = new Set();
+/** @type {((id: number, on: boolean) => void) | null} the page's, told as a window starts or stops being shared */
+let gpuMirrorChanged = null;
 /** @type {(() => void) | null} the page's ack, once per present batch */
 let gpuPresented = null;
 
@@ -1143,7 +1151,30 @@ function gpuDraw(id) {
   } finally {
     frame.close();
   }
+  gpuMirror(id);
 }
+
+/**
+ * Tell main what a shared window shows.
+ * @param {number} id
+ */
+function gpuMirror(id) {
+  const canvas = gpuCanvases.get(id);
+  const buffer = gpuShowing.get(id);
+  if (!gpuMirrored.has(id) || !canvas || buffer === undefined) return;
+  ipcRenderer.send('native-display:mirror-present', id, buffer, canvas.width, canvas.height);
+}
+
+ipcRenderer.on('native-display:mirror', (_event, id, on) => {
+  if (on && !gpuCanvases.has(id)) {
+    ipcRenderer.send('native-display:mirror-gone', id);
+    return;
+  }
+  if (on) gpuMirrored.add(id);
+  else gpuMirrored.delete(id);
+  gpuMirrorChanged?.(id, on);
+  gpuMirror(id);
+});
 
 sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, buffer) => {
   // An offscreen page's frame (electron/offscreen-pages.mts), drawn and let go.
@@ -1469,6 +1500,21 @@ expose('nativeDisplay', {
   detachCanvas: (id) => {
     gpuCanvases.delete(id);
     gpuShowing.delete(id);
+    if (gpuMirrored.delete(id)) ipcRenderer.send('native-display:mirror-gone', id);
+  },
+
+  /**
+   * Whether a window can be shared on its own: it's drawn from GPU buffers.
+   * @param {number} id
+   */
+  canMirror: (id) => gpuShowing.has(id),
+
+  /**
+   * Called as a window starts or stops being shared on its own.
+   * @param {(id: number, on: boolean) => void} callback
+   */
+  onMirror: (callback) => {
+    gpuMirrorChanged = callback;
   },
 
   /**
@@ -5116,8 +5162,8 @@ expose('screenShare', {
   },
 
   /**
-   * Answer a pick: a source id, or null to refuse.
-   * @param {{ requestId: number, sourceId: string | null, audio: boolean }} response
+   * Answer a pick: a source id (and a native window's title), or null to refuse.
+   * @param {{ requestId: number, sourceId: string | null, audio: boolean, title?: string }} response
    */
   choose: (response) => ipcRenderer.send('screen-share:choice', response),
 
