@@ -10,7 +10,9 @@
 // that guest's main frame, which can bring its audio along. A native app's
 // window (Linux or Windows) has no frame: the shell, which draws them, adds
 // them to the picker (`native:<id>`), and one that's picked is shown by a page
-// of its own, whose frame is shared (window-mirror.mts), without sound.
+// of its own, whose frame is shared (window-mirror.mts), its app's sound with
+// it. The entire screen's sound is every native app's, never Din's own pages',
+// a call's among them.
 //
 // The shell shows the picker (`screen-share:pick`, ScreenShareHost.tsx) and
 // answers with a source; cancelling, or leaving it two minutes, refuses the
@@ -29,7 +31,7 @@
 import { ipcMain, webContents, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { shellCaptureStarting } from './shell-capture.mts';
 import { displayVideo } from './screen-source.mts';
-import { mirrorWindow } from './window-mirror.mts';
+import { mirrorSound, mirrorWindow, screenSound } from './window-mirror.mts';
 
 const PICK_TIMEOUT_MS = 2 * 60_000;
 /** How long a grant waits for the page to report its stream. */
@@ -52,7 +54,7 @@ export interface ScreenShareRequest {
   requestId: number;
   /** The requesting page's origin (e.g. `https://meet.example`). */
   origin: string;
-  /** Whether the page asked for audio too, which a window can give. */
+  /** Whether the page asked for audio too. */
   audioRequested: boolean;
   sources: ScreenShareSource[];
 }
@@ -95,11 +97,12 @@ export interface ShareableScreen {
 let options: Options | null = null;
 
 let nextRequestId = 1;
-/** What the user picked; `title` is a native window's. */
+/** What the user picked; `title` and `pid` (its app's process) are a native window's. */
 interface Choice {
   sourceId: string;
   audio: boolean;
   title: string;
+  pid: number | null;
 }
 
 const pendingPicks = new Map<number, {
@@ -312,18 +315,19 @@ async function handleRequest(
     // What the display shows, from din-shell; else the window, the
     // Assistant's area covered while it's captured.
     const display = output ? await displayVideo(output) : null;
+    const sound = choice.audio && request.audioRequested ? await screenSound() : null;
     if (frame.detached) {
       callback({});
       return;
     }
-    addGrant(frame, { origin, kind: 'screen', title: 'Entire screen', audio: false, expires: Date.now() + GRANT_TTL_MS });
+    addGrant(frame, { origin, kind: 'screen', title: 'Entire screen', audio: sound !== null, expires: Date.now() + GRANT_TTL_MS });
     watch(requester);
     if (display) {
-      callback({ video: display });
+      callback(sound ? { video: display, audio: sound } : { video: display });
       return;
     }
     shellCaptureStarting(shell);
-    callback({ video: shell.mainFrame });
+    callback(sound ? { video: shell.mainFrame, audio: sound } : { video: shell.mainFrame });
     return;
   }
   const native = /^native:(\d{1,10})$/.exec(choice.sourceId);
@@ -333,9 +337,11 @@ async function handleRequest(
       callback({});
       return;
     }
-    addGrant(frame, { origin, kind: 'window', title: choice.title || 'a window', audio: false, expires: Date.now() + GRANT_TTL_MS });
+    const audio = choice.audio && request.audioRequested && choice.pid !== null;
+    if (audio && choice.pid !== null) mirrorSound(Number(native[1]), choice.pid);
+    addGrant(frame, { origin, kind: 'window', title: choice.title || 'a window', audio, expires: Date.now() + GRANT_TTL_MS });
     watch(requester);
-    callback({ video: mirror });
+    callback(audio ? { video: mirror, audio: mirror } : { video: mirror });
     return;
   }
   const wcId = Number(choice.sourceId.replace(/^wc:/, ''));
@@ -377,6 +383,7 @@ export function registerScreenShareHandlers(opts: Options): void {
             sourceId: response.sourceId,
             audio: response.audio === true,
             title: typeof response.title === 'string' ? response.title.slice(0, 200) : '',
+            pid: Number.isInteger(response.pid) && response.pid > 1 ? response.pid : null,
           }
         : null,
     );

@@ -23,13 +23,15 @@ export interface ScreenShareSource {
   subtitle: string;
   /** A JPEG data URL, or null when the window isn't drawn (a background tab). */
   thumbnail: string | null;
+  /** A native window's process, whose sound can go with it. */
+  pid?: number;
 }
 
 export interface ScreenShareRequest {
   requestId: number;
   /** The requesting page's origin (e.g. `https://meet.example`). */
   origin: string;
-  /** Whether the page asked for audio too, which a window can give. */
+  /** Whether the page asked for audio too. */
   audioRequested: boolean;
   sources: ScreenShareSource[];
 }
@@ -46,7 +48,7 @@ export interface ActiveScreenShare {
 export interface ScreenShareBridge {
   onPick(callback: (request: ScreenShareRequest) => void): () => void;
   onCancel(callback: (requestId: number) => void): () => void;
-  choose(response: { requestId: number; sourceId: string | null; audio: boolean; title?: string }): void;
+  choose(response: { requestId: number; sourceId: string | null; audio: boolean; title?: string; pid?: number }): void;
   list(): Promise<ActiveScreenShare[]>;
   onActive(callback: (shares: ActiveScreenShare[]) => void): () => void;
   stop(id: string): Promise<void>;
@@ -91,12 +93,13 @@ export function nativeSources(): ScreenShareSource[] {
     title: surface.title || surface.wmClass[1] || surface.wmClass[0] || 'Untitled',
     subtitle: 'App',
     thumbnail: thumbnailOf(surface.canvas),
+    ...(surface.pid !== null && { pid: surface.pid }),
   }));
 }
 
-/** Whether a source can bring its sound: a web page's window can. */
+/** Whether a source can bring its sound: a native window whose app isn't known can't. */
 export function canShareSound(source: ScreenShareSource | null): boolean {
-  return source?.kind === 'window' && !source.id.startsWith('native:');
+  return source !== null && (!source.id.startsWith('native:') || source.pid !== undefined);
 }
 
 /** An origin as a readable host (`meet.example`), falling back to the raw string. */

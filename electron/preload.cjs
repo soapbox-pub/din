@@ -5162,8 +5162,8 @@ expose('screenShare', {
   },
 
   /**
-   * Answer a pick: a source id (and a native window's title), or null to refuse.
-   * @param {{ requestId: number, sourceId: string | null, audio: boolean, title?: string }} response
+   * Answer a pick: a source id (and a native window's title and process), or null to refuse.
+   * @param {{ requestId: number, sourceId: string | null, audio: boolean, title?: string, pid?: number }} response
    */
   choose: (response) => ipcRenderer.send('screen-share:choice', response),
 

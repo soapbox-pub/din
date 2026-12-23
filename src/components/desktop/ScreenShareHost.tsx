@@ -53,8 +53,8 @@ export function ScreenSharePicker() {
 
   const answer = (sourceId: string | null, audio: boolean) => {
     if (!current) return;
-    const title = current.sources.find((s) => s.id === sourceId)?.title;
-    getScreenShareBridge()?.choose({ requestId: current.requestId, sourceId, audio, title });
+    const source = current.sources.find((s) => s.id === sourceId);
+    getScreenShareBridge()?.choose({ requestId: current.requestId, sourceId, audio, title: source?.title, pid: source?.pid });
     setQueue((q) => q.filter((r) => r.requestId !== current.requestId));
   };
 
@@ -78,17 +78,22 @@ function PickerContent({
   onAnswer: (sourceId: string | null, audio: boolean) => void;
 }) {
   const [selectedId, setSelectedId] = useState(request.sources[0]?.id ?? null);
-  const [audio, setAudio] = useState(true);
+  // A window's sound goes with it; the screen's, every app's (a call in one
+  // too), only once it's asked for.
+  const [windowAudio, setWindowAudio] = useState(true);
+  const [screenAudio, setScreenAudio] = useState(false);
+  const wantsSound = (source: ScreenShareSource | null) =>
+    canShareSound(source) && (source?.kind === 'screen' ? screenAudio : windowAudio);
   const host = displayHost(request.origin);
   const selected = request.sources.find((s) => s.id === selectedId) ?? null;
   const screens = request.sources.filter((s) => s.kind === 'screen');
   const windows = request.sources.filter((s) => s.kind === 'window');
   const hasSound = canShareSound(selected);
-  const withAudio = request.audioRequested && hasSound && audio;
+  const withAudio = request.audioRequested && wantsSound(selected);
 
   const share = (source: ScreenShareSource | null) => {
     if (!source) return;
-    onAnswer(source.id, request.audioRequested && canShareSound(source) && audio);
+    onAnswer(source.id, request.audioRequested && wantsSound(source));
   };
 
   return (
@@ -114,13 +119,17 @@ function PickerContent({
       {request.audioRequested && (
         <div className="flex items-center justify-between gap-4 rounded-lg bg-secondary/60 px-3 py-2">
           <Label htmlFor="screen-share-audio" className={cn('text-sm', !hasSound && 'text-muted-foreground')}>
-            {hasSound ? 'Also share this window’s sound' : 'Sound can only be shared with a web page'}
+            {!hasSound
+              ? 'This window’s sound can’t be shared'
+              : selected?.kind === 'screen'
+                ? 'Also share your apps’ sound (not web pages’)'
+                : 'Also share this window’s sound'}
           </Label>
           <Switch
             id="screen-share-audio"
             checked={withAudio}
             disabled={!hasSound}
-            onCheckedChange={setAudio}
+            onCheckedChange={selected?.kind === 'screen' ? setScreenAudio : setWindowAudio}
           />
         </div>
       )}

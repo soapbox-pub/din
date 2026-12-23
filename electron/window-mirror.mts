@@ -8,6 +8,11 @@
 // too, so nothing is copied but on the GPU; the desktop says which buffer
 // the window is in as it draws each (native-display:mirror-present).
 //
+// Its sound is played in the page too, for the capture to take with the
+// picture (app-sound.mts). The page is muted, so the user goes on hearing
+// the app itself and nothing twice. The entire screen's sound, every app's, is
+// a page of the same kind with nothing to show.
+//
 // The page is sandboxed, in a session of its own that reaches nothing. It
 // lives while something captures it, and goes with the window it shows,
 // which ends the share.
@@ -17,6 +22,7 @@
 
 import path from 'node:path';
 import { BrowserWindow, ipcMain, session, sharedTexture, type WebContents, type WebFrameMain } from 'electron';
+import { tapSound, type SoundOf } from './app-sound.mts';
 import { gpuBuffer, onGpuBufferDrop } from './native-gpu.mts';
 
 const PRELOAD = path.join(import.meta.dirname, 'window-mirror-preload.cjs');
@@ -49,7 +55,12 @@ interface Mirror {
   loaded: Promise<void>;
   firstFrame: Promise<void>;
   gotFrame: () => void;
+  /** Stops its sound, while it has any. */
+  hush: (() => void) | null;
 }
+
+/** The page that plays every app's sound; native windows' ids start past it. */
+const SCREEN_SOUND = 0;
 
 /** By native window id. */
 const mirrors = new Map<number, Mirror>();
@@ -70,6 +81,7 @@ function mirrorSession(): Electron.Session {
 
 /** Have the desktop say which buffer the window is in, or stop. */
 function tellShell(id: number, on: boolean): void {
+  if (id === SCREEN_SOUND) return;
   const shell = shellContents();
   if (shell && !shell.isDestroyed()) shell.send('native-display:mirror', id, on);
 }
@@ -80,6 +92,7 @@ function stop(id: number): void {
   mirrors.delete(id);
   clearInterval(mirror.timer);
   mirror.gotFrame();
+  mirror.hush?.();
   tellShell(id, false);
   const { win, sent } = mirror;
   if (win.isDestroyed()) return;
@@ -113,6 +126,7 @@ function start(id: number): Mirror {
       spellcheck: false,
       navigateOnDragDrop: false,
       backgroundThrottling: false,
+      autoplayPolicy: 'no-user-gesture-required',
       session: mirrorSession(),
       preload: PRELOAD,
     },
@@ -155,6 +169,7 @@ function start(id: number): Mirror {
     loaded: contents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`),
     firstFrame,
     gotFrame,
+    hush: null,
   };
   mirrors.set(id, mirror);
   // Once the page can take a buffer, and not before.
@@ -189,6 +204,30 @@ export async function mirrorWindow(id: number): Promise<WebFrameMain | null> {
     stop(id);
     return null;
   }
+  return mirror.win.webContents.mainFrame;
+}
+
+/** Play what `of` plays in the mirror's page, from now until it goes. */
+function playSound(mirror: Mirror, of: SoundOf): void {
+  mirror.hush ??= tapSound(of, (stream, samples) => {
+    if (!mirror.win.isDestroyed()) mirror.win.webContents.send('window-mirror:sound', stream, samples);
+  });
+}
+
+/** Have native window `id`'s share carry its app's sound: the app's process is `pid`. */
+export function mirrorSound(id: number, pid: number): void {
+  const mirror = mirrors.get(id);
+  if (mirror) playSound(mirror, pid);
+}
+
+/** The frame playing every app's sound but Din's own, to go with the entire screen. */
+export async function screenSound(): Promise<WebFrameMain | null> {
+  const mirror = mirrors.get(SCREEN_SOUND) ?? start(SCREEN_SOUND);
+  mirror.askedAt = Date.now();
+  mirror.began = false;
+  await mirror.loaded.catch(() => {});
+  if (mirrors.get(SCREEN_SOUND) !== mirror || mirror.win.isDestroyed()) return null;
+  playSound(mirror, 'apps');
   return mirror.win.webContents.mainFrame;
 }
 
@@ -231,7 +270,7 @@ export function registerWindowMirrors(options: {
 
   // The window closed: its share ends with it.
   ipcMain.on('native-display:mirror-gone', (event, id: unknown) => {
-    if (options.isShellSender(event) && typeof id === 'number') stop(id);
+    if (options.isShellSender(event) && typeof id === 'number' && id !== SCREEN_SOUND) stop(id);
   });
 
   // A buffer is let go only once every page that was being given it has it,
