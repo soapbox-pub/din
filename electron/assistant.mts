@@ -17,7 +17,8 @@
 // DIN_OPENCODE names another binary. As OpenCode's TUI does, Din asks
 // OpenCode's update service now and then whether there's a newer release,
 // and says so; updating runs `opencode upgrade` and restarts the server on
-// the new binary.
+// the new binary. Claude Code, for the Claude provider, is simply kept up
+// to date, since updating it stops nothing (checkClaude).
 //
 // DinOS gives every session its plugins from /etc/opencode/plugins (Din's
 // `preview`, `ask_secret`, secrets and the CPU share; os/configuration.nix).
@@ -44,14 +45,23 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import { sessionBusAddress } from './native-display.mts';
 import { revokeSudoGrant } from './askpass.mts';
 import { registerAssistantServer } from './assistant-process.mts';
 import { revokeSignerSession } from './nostrd-approval.mts';
 import { assistantGit } from './assistant-git.mts';
 import { changeSkills, skillProject, skillSettings } from './assistant-skills.mts';
-import { cancelClaudeLogin, claudeStatus, claudeUsage, findClaude, installClaude, sendClaudeLoginCode, startClaudeLogin } from './claude-code.mts';
+import {
+  cancelClaudeLogin,
+  claudeStatus,
+  claudeUsage,
+  findClaude,
+  installClaude,
+  sendClaudeLoginCode,
+  startClaudeLogin,
+  updateClaude,
+} from './claude-code.mts';
 
 const INSTALL_DIR = path.join(os.homedir(), '.opencode/bin');
 const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'opencode');
@@ -67,6 +77,9 @@ const UPDATE_CHECK_MS = 6 * 60 * 60_000;
 /** DinOS's plugins for every session (os/configuration.nix). */
 const SYSTEM_PLUGINS_DIR = '/etc/opencode/plugins';
 const PLUGIN_CHECK_MS = 5 * 60_000;
+/** OpenCode's Claude provider (src/lib/claudeProvider.ts), and how it connects. */
+const CLAUDE_PROVIDER = 'claude-agent';
+const CLAUDE_METHOD = 'claude-login';
 const REQUEST_TIMEOUT_MS = 60_000;
 const RECONNECT_MS = 3_000;
 const MAX_RECONNECT_MS = 60_000;
@@ -136,6 +149,7 @@ let pluginTimer: ReturnType<typeof setInterval> | null = null;
 let checkingPlugins = false;
 /** The copy of the system's plugins the server was last restarted to load. */
 let pluginsRestartedFor: string | null = null;
+let checkingClaude = false;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -609,6 +623,73 @@ async function checkPlugins(): Promise<void> {
   }
 }
 
+/** The Claude Code version OpenCode was last had ask for its models (refreshClaudeModels). */
+function claudeModelsFile(): string {
+  return path.join(app.getPath('userData'), 'claude-models.json');
+}
+
+function claudeModelsVersion(): string | null {
+  try {
+    const { version } = JSON.parse(fs.readFileSync(claudeModelsFile(), 'utf8')) as { version?: unknown };
+    return typeof version === 'string' ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Claude provider's credentials, id and label, or null where OpenCode didn't say. */
+async function claudeCredentials(): Promise<{ id: string; label: string | undefined }[] | null> {
+  const reply = await request('GET', `/api/integration/${CLAUDE_PROVIDER}`, undefined);
+  if (!reply.ok) return null;
+  const connections = (reply.data as { data?: { connections?: unknown } }).data?.connections;
+  if (!Array.isArray(connections)) return null;
+  return connections.flatMap((c) => {
+    if (typeof c !== 'object' || c === null) return [];
+    const { type, id, label } = c as { type?: unknown; id?: unknown; label?: unknown };
+    return type === 'credential' && typeof id === 'string' ? [{ id, label: typeof label === 'string' ? label : undefined }] : [];
+  });
+}
+
+/**
+ * Keep Claude Code up to date (claude-code.mts' updateClaude), and once its
+ * version has changed, by Din's update or its own, have OpenCode ask it
+ * for its models again: OpenCode asks only when the provider's connection
+ * changes, so a new model (Opus 5.6 under Claude Code 2.1.357) didn't show
+ * until Claude was connected again. It's connected again here the gentle
+ * way: a new connection first, then the old one removed and its name given
+ * to the new, so the provider is never without one, nor a conversation on
+ * it interrupted.
+ */
+async function checkClaude(): Promise<void> {
+  if (checkingClaude) return;
+  checkingClaude = true;
+  try {
+    const version = await updateClaude(await serverEnvironment());
+    if (!version || version === claudeModelsVersion()) return;
+    const before = await claudeCredentials();
+    if (before === null) return;
+    if (before.length > 0) {
+      const connected = await request('POST', `/api/integration/${CLAUDE_PROVIDER}/connect/external`, JSON.stringify({ methodID: CLAUDE_METHOD }));
+      if (!connected.ok) throw new Error(connected.message);
+      const after = (await claudeCredentials()) ?? [];
+      const added = after.find((c) => !before.some((old) => old.id === c.id));
+      if (!added) throw new Error('OpenCode didn’t make a new connection to Claude Code');
+      for (const old of before) await request('DELETE', `/api/credential/${encodeURIComponent(old.id)}`, undefined);
+      const label = before[0].label;
+      if (label && label !== added.label) {
+        await request('PATCH', `/api/credential/${encodeURIComponent(added.id)}`, JSON.stringify({ label }));
+      }
+      console.log(`[assistant] Claude Code is ${version}; OpenCode asked it for its models again`);
+    }
+    // Not connected: OpenCode asks for them when it's connected.
+    fs.writeFileSync(claudeModelsFile(), JSON.stringify({ version }));
+  } catch (error) {
+    console.warn('[assistant] keeping Claude Code up to date:', messageOf(error));
+  } finally {
+    checkingClaude = false;
+  }
+}
+
 function setEnabled(enabled: boolean): void {
   update({ enabled });
   if (enabled && !stream) {
@@ -620,7 +701,10 @@ function setEnabled(enabled: boolean): void {
     update({ connected: false });
   }
   if (enabled && !updateTimer) {
-    const check = () => void (status.binary ? Promise.resolve(status.binary) : locate()).then(() => checkForUpdate()).catch(() => {});
+    const check = () => {
+      void (status.binary ? Promise.resolve(status.binary) : locate()).then(() => checkForUpdate()).catch(() => {});
+      void checkClaude();
+    };
     check();
     updateTimer = setInterval(check, UPDATE_CHECK_MS);
   } else if (!enabled && updateTimer) {
