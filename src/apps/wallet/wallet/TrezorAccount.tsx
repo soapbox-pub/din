@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { ArrowDownLeft, ArrowUpRight, CircleCheck, Clock, Copy, ExternalLink, Link, Loader2, RefreshCw, ShieldCheck, ShieldAlert } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, CircleCheck, Clock, Copy, Link, Loader2, ReceiptText, RefreshCw, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -11,8 +11,7 @@ import type { TrezorAccount, TrezorDevice, TrezorWallet } from '@/lib/trezor';
 import { cn, middleEllipsis } from '@/lib/utils';
 import { EmptyState, PillButton, SegmentedControl, StatusPill } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
-import { bitcoinUri, formatBtc, formatUsd, parseRecipient } from '@/shared/bitcoin';
-import { explorerUrl } from '@/shared/esplora';
+import { bitcoinUri, formatBtc, parseRecipient } from '@/shared/bitcoin';
 import { toast } from '@/shared/toast';
 import {
   accountKind,
@@ -26,12 +25,15 @@ import {
   type TrezorSendStage,
 } from '@/shared/trezorWallet';
 import { ActivityRow, RowsSkeleton } from './Activity';
-import { parseAmount, showAmount, SPEEDS, type Speed, type Unit } from './amounts';
+import { copyText } from './activityText';
+import { AmountField } from './AmountField';
+import { amountLabel, amountLines, SPEEDS, type Speed } from './amounts';
 import { usePrice } from './data';
-import { amountLines, amountLabel } from './amounts';
 import { BalanceHero, Money } from './Money';
-import { useBlockbookFees, useRefreshTrezor, useTrezorAccount, useTrezorBridge, useTrezorUtxos } from './trezor';
+import { TransactionView } from './Transaction';
+import { useBlockbookFees, useRefreshTrezor, useTrezorAccount, useTrezorBridge, useTrezorTransaction, useTrezorUtxos } from './trezor';
 import { TrezorConfirmBar } from './TrezorPrompts';
+import { useAmount } from './useAmount';
 
 export type AccountView = 'activity' | 'send' | 'receive';
 
@@ -41,13 +43,6 @@ interface AccountProps {
   account: TrezorAccount;
   /** The device holding it, when it's plugged in. */
   device: TrezorDevice | undefined;
-}
-
-function copy(text: string, what: string) {
-  void navigator.clipboard.writeText(text).then(
-    () => toast(`${what} copied`),
-    () => toast(`Couldn’t copy the ${what.toLowerCase()}`, { destructive: true }),
-  );
 }
 
 /** A label of the user's own for a transaction or address: a quick question. */
@@ -78,96 +73,121 @@ export function LabelDialog({ title, initial, onClose, onSave }: { title: string
   );
 }
 
-/** A Trezor account's balance and every transaction that touched it. */
-export function TrezorActivityView({ server, wallet, account, onView }: AccountProps & { onView: (view: AccountView) => void }) {
+/** A Trezor account's balance and every transaction that touched it; or the page of one (`tx`), over the list. */
+export function TrezorActivityView({
+  server,
+  wallet,
+  account,
+  tx,
+  onOpen,
+  onView,
+}: AccountProps & { tx: string | null; onOpen: (txid: string) => void; onView: (view: AccountView) => void }) {
   const bridge = useTrezorBridge();
   const query = useTrezorAccount(server, wallet, account);
   const price = usePrice().data;
   const [labeling, setLabeling] = useState<string | null>(null);
   const info = query.info;
   const total = info ? info.balance + info.pending : 0;
+  const transaction = useTrezorTransaction(server, tx);
+  const own = useMemo(() => info && new Set(info.addresses.map((a) => a.address)), [info]);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-2xl px-4 pt-8 pb-6 @2xl:px-8">
-        <header className="px-3">
-          <h2 className="text-sm font-medium text-muted-foreground">
-            {accountName(account)} · {wallet.name}
-          </h2>
-          {info ? (
-            <>
-              <BalanceHero sats={total} price={price} />
-              {info.pending !== 0 && (
-                <StatusPill className="mt-3">
-                  <Clock className="size-3" aria-hidden />
-                  {info.pending > 0 ? `${amountLabel(info.pending, price)} on its way` : `${amountLabel(-info.pending, price)} leaving, waiting to confirm`}
-                </StatusPill>
-              )}
-            </>
-          ) : query.isError ? (
-            <div className="mt-2 space-y-3">
-              <p className="text-sm text-muted-foreground">The Bitcoin network couldn’t be reached. {query.error.message}</p>
-              <PillButton size="sm" onClick={() => void query.refetch()}>
-                <RefreshCw aria-hidden />
-                Try Again
-              </PillButton>
-            </div>
-          ) : (
-            <div className="mt-2 space-y-2" aria-label="Loading the balance">
-              <Skeleton className="h-12 w-64" />
-              <Skeleton className="h-5 w-40" />
-            </div>
-          )}
-          <div className="mt-6 flex gap-2">
-            <PillButton variant="primary" onClick={() => onView('send')} disabled={!info || total <= 0}>
-              <ArrowUpRight aria-hidden />
-              Send
-            </PillButton>
-            <PillButton onClick={() => onView('receive')}>
-              <ArrowDownLeft aria-hidden />
-              Receive
-            </PillButton>
-          </div>
-        </header>
-
-        <section className="mt-10" aria-labelledby="trezor-activity">
-          <h2 id="trezor-activity" className="px-3 pb-2 text-sm font-semibold text-foreground">
-            Activity
-          </h2>
-          {query.isPending ? (
-            <RowsSkeleton />
-          ) : query.isError && query.transactions.length === 0 ? (
-            <EmptyState
-              title="The activity couldn’t be loaded"
-              action={
+    <>
+      {tx && (
+        <TransactionView
+          key={tx}
+          txid={tx}
+          item={query.transactions.find((i) => i.txid === tx)}
+          // Which side of it is the account's takes the account's addresses too.
+          query={own || !query.error ? transaction : { data: undefined, error: query.error, refetch: query.refetch }}
+          own={own}
+          price={price}
+          label={wallet.labels[tx]}
+          labels={wallet.labels}
+          onLabel={bridge ? () => setLabeling(tx) : undefined}
+        />
+      )}
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', tx && 'hidden')}>
+        <div className="mx-auto w-full max-w-2xl px-4 pt-8 pb-6 @2xl:px-8">
+          <header className="px-3">
+            <h2 className="text-sm font-medium text-muted-foreground">
+              {accountName(account)} · {wallet.name}
+            </h2>
+            {info ? (
+              <>
+                <BalanceHero sats={total} price={price} />
+                {info.pending !== 0 && (
+                  <StatusPill className="mt-3">
+                    <Clock className="size-3" aria-hidden />
+                    {info.pending > 0 ? `${amountLabel(info.pending, price)} on its way` : `${amountLabel(-info.pending, price)} leaving, waiting to confirm`}
+                  </StatusPill>
+                )}
+              </>
+            ) : query.isError ? (
+              <div className="mt-2 space-y-3">
+                <p className="text-sm text-muted-foreground">The Bitcoin network couldn’t be reached. {query.error.message}</p>
                 <PillButton size="sm" onClick={() => void query.refetch()}>
+                  <RefreshCw aria-hidden />
                   Try Again
                 </PillButton>
-              }
-            >
-              {query.error.message}
-            </EmptyState>
-          ) : query.transactions.length === 0 ? (
-            <EmptyState icon={ArrowDownLeft} title="No bitcoin yet" action={<PillButton onClick={() => onView('receive')}>Receive Bitcoin</PillButton>}>
-              What’s sent to this account shows up here.
-            </EmptyState>
-          ) : (
-            <>
-              <ul className="space-y-0.5">
-                {query.transactions.map((item) => (
-                  <ActivityRow key={item.txid} item={item} price={price} label={wallet.labels[item.txid]} onLabel={bridge ? () => setLabeling(item.txid) : undefined} />
-                ))}
-              </ul>
-              {query.hasNextPage && (
-                <div className="mt-4 flex justify-center">
-                  <PillButton size="sm" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
-                    {query.isFetchingNextPage ? 'Loading…' : 'Show Older'}
+              </div>
+            ) : (
+              <div className="mt-2 space-y-2" aria-label="Loading the balance">
+                <Skeleton className="h-12 w-64" />
+                <Skeleton className="h-5 w-40" />
+              </div>
+            )}
+            <div className="mt-6 flex gap-2">
+              <PillButton variant="primary" onClick={() => onView('send')} disabled={!info || total <= 0}>
+                <ArrowUpRight aria-hidden />
+                Send
+              </PillButton>
+              <PillButton onClick={() => onView('receive')}>
+                <ArrowDownLeft aria-hidden />
+                Receive
+              </PillButton>
+            </div>
+          </header>
+
+          <section className="mt-10" aria-labelledby="trezor-activity">
+            <h2 id="trezor-activity" className="px-3 pb-2 text-sm font-semibold text-foreground">
+              Activity
+            </h2>
+            {query.isPending ? (
+              <RowsSkeleton />
+            ) : query.isError && query.transactions.length === 0 ? (
+              <EmptyState
+                title="The activity couldn’t be loaded"
+                action={
+                  <PillButton size="sm" onClick={() => void query.refetch()}>
+                    Try Again
                   </PillButton>
-                </div>
-              )}
-            </>
-          )}
-        </section>
+                }
+              >
+                {query.error.message}
+              </EmptyState>
+            ) : query.transactions.length === 0 ? (
+              <EmptyState icon={ArrowDownLeft} title="No bitcoin yet" action={<PillButton onClick={() => onView('receive')}>Receive Bitcoin</PillButton>}>
+                What’s sent to this account shows up here.
+              </EmptyState>
+            ) : (
+              <>
+                <ul className="space-y-0.5">
+                  {query.transactions.map((item) => (
+                    <ActivityRow key={item.txid} item={item} price={price} label={wallet.labels[item.txid]} onOpen={() => onOpen(item.txid)} onLabel={bridge ? () => setLabeling(item.txid) : undefined} />
+                  ))}
+                </ul>
+                {query.hasNextPage && (
+                  <div className="mt-4 flex justify-center">
+                    <PillButton size="sm" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+                      {query.isFetchingNextPage ? 'Loading…' : 'Show Older'}
+                    </PillButton>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        </div>
       </div>
       {labeling && bridge && (
         <LabelDialog
@@ -177,7 +197,7 @@ export function TrezorActivityView({ server, wallet, account, onView }: AccountP
           onSave={(label) => bridge.setLabel(wallet.key, labeling, label || null)}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -247,11 +267,11 @@ export function TrezorReceiveView({ server, wallet, account, device }: AccountPr
               {checked?.state === 'checking' ? <Loader2 className="animate-spin" aria-hidden /> : <ShieldCheck aria-hidden />}
               {checked?.state === 'ok' ? 'Check Again on Trezor' : 'Check on Trezor'}
             </PillButton>
-            <PillButton onClick={() => copy(next.address, 'Address')}>
+            <PillButton onClick={() => copyText(next.address, 'Address')}>
               <Copy aria-hidden />
               Copy Address
             </PillButton>
-            <PillButton onClick={() => copy(bitcoinUri(next.address), 'Link')}>
+            <PillButton onClick={() => copyText(bitcoinUri(next.address), 'Link')}>
               <Link aria-hidden />
               Copy Link
             </PillButton>
@@ -287,7 +307,7 @@ const STAGE_LABEL: Record<TrezorSendStage, string> = {
 };
 
 /** Paying someone from a Trezor account: who, how much, how fast, which coins; the Trezor shows it and signs once confirmed on it. */
-export function TrezorSendView({ server, wallet, account, device, onDone }: AccountProps & { onDone: () => void }) {
+export function TrezorSendView({ server, wallet, account, device, onDone, onView }: AccountProps & { onDone: () => void; onView: (txid: string) => void }) {
   const bridge = useTrezorBridge();
   const query = useTrezorAccount(server, wallet, account);
   const utxos = useTrezorUtxos(server, wallet, account);
@@ -295,9 +315,7 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
   const price = usePrice().data;
   const refresh = useRefreshTrezor();
   const [to, setTo] = useState('');
-  const [unit, setUnit] = useState<Unit>('btc');
-  const [amountText, setAmountText] = useState('');
-  const [max, setMax] = useState(false);
+  const entry = useAmount(price);
   const [speed, setSpeed] = useState<Speed>('normal');
   const [coinControl, setCoinControl] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -306,7 +324,7 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
   const [sent, setSent] = useState<{ txid: string; plan: TrezorPlan; to: string } | null>(null);
 
   const recipient = useMemo(() => parseRecipient(to), [to]);
-  const amount = max ? 'max' : parseAmount(amountText, unit);
+  const amount = entry.max ? 'max' : entry.sats;
   const feeRate = fees.data?.[speed];
   const pool = useMemo(() => {
     const all = utxos.data ?? [];
@@ -368,9 +386,9 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
             <PillButton variant="primary" onClick={onDone}>
               Done
             </PillButton>
-            <PillButton onClick={() => window.open(explorerUrl('tx', sent.txid))}>
-              <ExternalLink aria-hidden />
-              View on mempool.space
+            <PillButton onClick={() => onView(sent.txid)}>
+              <ReceiptText aria-hidden />
+              View Transaction
             </PillButton>
           </div>
         </div>
@@ -407,11 +425,7 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
                 setTo(e.target.value);
                 setError(null);
                 const parsed = parseRecipient(e.target.value);
-                if (parsed?.amount && !amountText) {
-                  setMax(false);
-                  setUnit('btc');
-                  setAmountText(formatBtc(parsed.amount));
-                }
+                if (parsed?.amount && !entry.text) entry.setSats(parsed.amount);
               }}
               placeholder="A Bitcoin address, bitcoin: link or npub"
               autoComplete="off"
@@ -434,55 +448,16 @@ export function TrezorSendView({ server, wallet, account, device, onDone }: Acco
               ))}
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="trezor-amount">Amount</Label>
-              <SegmentedControl
-                label="Unit"
-                value={unit}
-                onValueChange={(next) => {
-                  const sats = parseAmount(amountText, unit);
-                  setUnit(next);
-                  if (sats !== null) setAmountText(showAmount(sats, next));
-                }}
-                disabled={busy || max}
-                options={[
-                  { value: 'btc', label: 'BTC' },
-                  { value: 'sats', label: 'sats' },
-                ]}
-              />
-            </div>
-            <div className="flex gap-2">
-              <Input
-                id="trezor-amount"
-                inputMode="decimal"
-                value={max ? (preview && 'plan' in preview ? showAmount(preview.plan.amount, unit) : 'Everything') : amountText}
-                onChange={(e) => {
-                  setAmountText(e.target.value);
-                  setError(null);
-                }}
-                placeholder={unit === 'btc' ? '0.00' : '0'}
-                autoComplete="off"
-                disabled={busy || max}
-                aria-invalid={!max && amountText.trim() !== '' && parseAmount(amountText, unit) === null}
-                className={cn(field, 'tabular-nums')}
-              />
-              <PillButton className="h-11" onClick={() => setMax((m) => !m)} disabled={busy || available === 0} aria-pressed={max}>
-                {max ? 'Enter Amount' : 'Send All'}
-              </PillButton>
-            </div>
-            <p className="px-1 text-sm text-muted-foreground tabular-nums">
-              {(() => {
-                const sats = max ? (preview && 'plan' in preview ? preview.plan.amount : null) : parseAmount(amountText, unit);
-                const worth = sats && price ? `${formatUsd(sats, price)}. ` : '';
-                return utxos.data
-                  ? `${worth}${amountLabel(available, price)} ${coinControl ? 'in the coins picked' : 'available'}`
-                  : utxos.isError
-                    ? 'The balance couldn’t be loaded'
-                    : 'Loading the balance…';
-              })()}
-            </p>
-          </div>
+          <AmountField
+            id="trezor-amount"
+            amount={entry}
+            price={price}
+            planned={preview && 'plan' in preview ? preview.plan.amount : null}
+            balance={utxos.data ? `${amountLabel(available, price)} ${coinControl ? 'in the coins picked' : 'available'}` : utxos.isError ? 'The balance couldn’t be loaded' : 'Loading the balance…'}
+            canSendAll={available > 0}
+            busy={busy}
+            onEdit={() => setError(null)}
+          />
 
           <div className="space-y-2">
             <span className="text-sm font-medium">Speed</span>

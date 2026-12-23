@@ -13,6 +13,8 @@
  * much money a transaction moves.
  */
 
+import { isTxid, type TxCoin, type TxDetails } from './bitcoinTx';
+
 /** Trezor's Blockbook servers for Bitcoin, tried in turn. */
 export const TREZOR_BLOCKBOOK = ['wss://btc1.trezor.io/websocket', 'wss://btc2.trezor.io/websocket', 'wss://btc3.trezor.io/websocket', 'wss://btc4.trezor.io/websocket', 'wss://btc5.trezor.io/websocket'] as const;
 
@@ -167,7 +169,6 @@ function satsOf(value: unknown): number {
   return Number.isSafeInteger(n) && Math.abs(n) <= 2_100_000_000_000_000 ? n : 0;
 }
 
-const isTxid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const count = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
 export interface BlockbookAddress {
@@ -212,12 +213,15 @@ interface RawVin {
   vout?: unknown;
   sequence?: unknown;
   addresses?: unknown;
+  isAddress?: unknown;
   isOwn?: unknown;
   value?: unknown;
+  coinbase?: unknown;
 }
 interface RawVout {
   value?: unknown;
   addresses?: unknown;
+  isAddress?: unknown;
   isOwn?: unknown;
   hex?: unknown;
 }
@@ -325,6 +329,27 @@ export async function getUtxos(server: string | null, descriptor: string, signal
       ? [{ txid: u.txid, vout: u.vout as number, value: satsOf(u.value), address: u.address, path: u.path, confirmations: count(u.confirmations) }]
       : [],
   );
+}
+
+/** A transaction in full, by its ID. */
+export async function getTransaction(server: string | null, txid: string, signal?: AbortSignal): Promise<TxDetails> {
+  if (!isTxid(txid)) throw new Error('Not a transaction ID');
+  const tx = await connection(server).request<RawTx>('getTransaction', { txid }, signal);
+  if (tx?.txid !== txid) throw new Error('The Bitcoin network sent a different transaction');
+  const confirmations = count(tx.confirmations);
+  // What isn't an address (OP_RETURN's data) is listed among them, marked.
+  const coin = (io: RawVin | RawVout): TxCoin => ({ address: io.isAddress === false ? undefined : firstAddress(io.addresses), value: satsOf(io.value) });
+  return {
+    txid,
+    confirmed: confirmations > 0,
+    confirmations,
+    height: confirmations > 0 ? count(tx.blockHeight) || undefined : undefined,
+    time: confirmations > 0 ? count(tx.blockTime) || undefined : undefined,
+    fee: satsOf(tx.fees),
+    vsize: count(tx.vsize) || count(tx.size),
+    inputs: (tx.vin ?? []).map((i) => ({ ...coin(i), ...(typeof i.coinbase === 'string' ? { mined: true } : {}) })),
+    outputs: (tx.vout ?? []).map(coin),
+  };
 }
 
 /** A transaction's raw bytes, hex. */

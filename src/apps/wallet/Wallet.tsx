@@ -41,6 +41,7 @@ import type { TrezorAccount, TrezorBridge, TrezorState, TrezorWallet } from '@/l
 import { cn } from '@/lib/utils';
 import { useWindowTitle, WindowControls, WindowDragRegion } from '@/sdk/react';
 import { EmptyState, SidebarHeading, SidebarRow, SidebarTitleIcon, ToolButton } from '@/shared/appChrome';
+import { isTxid } from '@/shared/bitcoinTx';
 import { flushPane, focusRing, sidebarWidthClass, toolIcon } from '@/shared/appChromeStyles';
 import { restoredState, saveState, useOnLaunch, windowLaunch, type Launch } from '@/shared/launch';
 import { toast } from '@/shared/toast';
@@ -64,8 +65,11 @@ type Section = 'activity' | 'send' | 'receive';
 
 type AccountType = TrezorAccount['type'];
 
-/** What the window shows: the Nostr account's sections, a Trezor account, or the Trezors plugged in. */
-type Selection = { kind: 'nostr'; section: Section } | { kind: 'trezor'; wallet: string; account: string; view: AccountView } | { kind: 'devices' };
+/** What the window shows: the Nostr account's sections, a Trezor account, or the Trezors plugged in. In an account's activity, `tx` is the transaction whose page is open. */
+type Selection =
+  | { kind: 'nostr'; section: Section; tx?: string }
+  | { kind: 'trezor'; wallet: string; account: string; view: AccountView; tx?: string }
+  | { kind: 'devices' };
 
 /** The picker's "device": the Nostr account, or one of the Trezor wallets kept, by its key. */
 type DeviceKey = 'nostr' | string;
@@ -83,6 +87,7 @@ function isSection(value: unknown): value is Section {
 function isSelection(value: unknown): value is Selection {
   const s = value as Selection | null;
   if (!s || typeof s !== 'object') return false;
+  if (s.kind !== 'devices' && s.tx !== undefined && !isTxid(s.tx)) return false;
   if (s.kind === 'nostr') return isSection(s.section);
   if (s.kind === 'trezor') return typeof s.wallet === 'string' && typeof s.account === 'string' && isSection(s.view);
   return s.kind === 'devices';
@@ -91,14 +96,17 @@ function isSelection(value: unknown): value is Selection {
 /**
  * What a launch asks for: a section of the Nostr account, and for Send who
  * and how much (`{ section: 'send', to, amount }`, amount in sats; `din
- * wallet send`); a Trezor account (`{ wallet, account, view }`); or the
- * Trezors (`{ trezor: true }`).
+ * wallet send`); a Trezor account (`{ wallet, account, view }`); either's
+ * transaction (`tx`, its ID; `din wallet transaction --show`); or the Trezors
+ * (`{ trezor: true }`).
  */
 function fromLaunch({ params }: Launch): { selection?: Selection; seed?: SendSeed } {
   if (params.trezor === true) return { selection: { kind: 'devices' } };
+  const tx = isTxid(params.tx) ? params.tx : undefined;
   if (typeof params.wallet === 'string' && typeof params.account === 'string') {
-    return { selection: { kind: 'trezor', wallet: params.wallet, account: params.account, view: isSection(params.view) ? params.view : 'activity' } };
+    return { selection: { kind: 'trezor', wallet: params.wallet, account: params.account, view: !tx && isSection(params.view) ? params.view : 'activity', tx } };
   }
+  if (tx) return { selection: { kind: 'nostr', section: 'activity', tx } };
   const section = isSection(params.section) ? params.section : undefined;
   const to = typeof params.to === 'string' ? params.to : undefined;
   const amount = typeof params.amount === 'number' && Number.isSafeInteger(params.amount) && params.amount > 0 ? params.amount : undefined;
@@ -631,11 +639,11 @@ function MainWindow() {
     if (wallet?.accounts[0]) go({ kind: 'trezor', wallet: wallet.key, account: wallet.accounts[0].path, view: 'activity' });
   };
   const actions = useTrezorActions(state, go, setPending);
-  // Send and Receive are pages of an account: back goes to its activity.
+  // Send, Receive and a transaction are pages of an account: back goes to its activity.
   const back =
-    selection.kind === 'trezor' && selection.view !== 'activity'
-      ? () => go({ ...selection, view: 'activity' })
-      : selection.kind === 'nostr' && selection.section !== 'activity'
+    selection.kind === 'trezor' && (selection.view !== 'activity' || selection.tx)
+      ? () => go({ ...selection, view: 'activity', tx: undefined })
+      : selection.kind === 'nostr' && (selection.section !== 'activity' || selection.tx)
         ? () => go({ kind: 'nostr', section: 'activity' })
         : null;
 
@@ -650,14 +658,15 @@ function MainWindow() {
       );
     } else {
       const props = { server: state?.server ?? null, wallet: found.wallet, account: found.account, device: deviceFor(state, found.wallet) };
-      const view = (v: AccountView) => go({ ...selection, view: v });
+      const view = (v: AccountView) => go({ ...selection, view: v, tx: undefined });
+      const open = (tx: string) => go({ ...selection, view: 'activity', tx });
       body =
         selection.view === 'send' ? (
-          <TrezorSendView key={`${found.wallet.key}:${found.account.path}`} {...props} onDone={() => view('activity')} />
+          <TrezorSendView key={`${found.wallet.key}:${found.account.path}`} {...props} onDone={() => view('activity')} onView={open} />
         ) : selection.view === 'receive' ? (
           <TrezorReceiveView key={`${found.wallet.key}:${found.account.path}`} {...props} />
         ) : (
-          <TrezorActivityView {...props} onView={view} />
+          <TrezorActivityView key={`${found.wallet.key}:${found.account.path}`} {...props} tx={selection.tx ?? null} onOpen={open} onView={view} />
         );
     }
   } else if (loading) {
@@ -682,12 +691,21 @@ function MainWindow() {
         address={address}
         seed={seed}
         onDone={() => go({ kind: 'nostr', section: 'activity' })}
+        onView={(tx) => go({ kind: 'nostr', section: 'activity', tx })}
       />
     );
   } else if (selection.section === 'receive') {
     body = <ReceiveView address={address} pubkey={pubkey} />;
   } else {
-    body = <ActivityView address={address} onSend={() => go({ kind: 'nostr', section: 'send' })} onReceive={() => go({ kind: 'nostr', section: 'receive' })} />;
+    body = (
+      <ActivityView
+        address={address}
+        tx={selection.tx ?? null}
+        onOpen={(tx) => go({ kind: 'nostr', section: 'activity', tx })}
+        onSend={() => go({ kind: 'nostr', section: 'send' })}
+        onReceive={() => go({ kind: 'nostr', section: 'receive' })}
+      />
+    );
   }
 
   return (

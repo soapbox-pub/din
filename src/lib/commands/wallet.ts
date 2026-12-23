@@ -1,6 +1,7 @@
 import type { TrezorAccount, TrezorBridge, TrezorDevice, TrezorSettings, TrezorState, TrezorWallet } from '@/lib/trezor';
 import { getTrezorBridge } from '@/lib/trezor';
 import { formatBtc, formatSats, parseBtc } from '@/shared/bitcoinAmounts';
+import type { TxCoin, TxDetails } from '@/shared/bitcoinTx';
 import { CommandError, type Area, type CommandContext, type Param } from './types';
 import { cleanError, command, need } from './util';
 import { describeSchemeLinks, setSchemeDefault } from './links';
@@ -211,6 +212,67 @@ export const walletArea: Area = {
                 )
                 .join('\n')
             : 'No transactions yet',
+        };
+      },
+    ),
+    command(
+      'wallet',
+      'transaction',
+      'A transaction in full: what it did to the Nostr account, or a Trezor account, its confirmations, fee, and every address in it; with --show, open its page in Wallet',
+      [
+        { name: 'txid', type: 'string', positional: true, help: 'Its ID, from din wallet activity' },
+        accountParam,
+        { name: 'show', type: 'boolean', optional: true, help: 'Open it in Wallet' },
+      ],
+      async (args, ctx) => {
+        const { feeRateLabel, isTxid, txEffect } = await import('@/shared/bitcoinTx');
+        const txid = args.string('txid').trim().toLowerCase();
+        if (!isTxid(txid)) throw new CommandError(`“${args.string('txid')}” isn’t a transaction’s ID: din wallet activity lists them`, 'usage');
+        const ref = args.optString('account');
+        const { explorerUrl, fetchTransaction } = await esplora();
+        let tx: TxDetails;
+        let own: Set<string>;
+        let label: string | undefined;
+        let page: Record<string, string>;
+        if (!ref) {
+          own = new Set([await address(ctx)]);
+          tx = await attempt(() => fetchTransaction(txid));
+          page = { section: 'activity', tx: txid };
+        } else {
+          const state = await trezor().state();
+          const { wallet, account } = await findAccount(state, ref);
+          const tw = await trezorWallet();
+          const bb = await blockbook();
+          const [info, found] = await attempt(() =>
+            Promise.all([bb.getAccount(state.server, tw.accountDescriptor(account, wallet.fingerprint), { pageSize: 1 }), bb.getTransaction(state.server, txid)]),
+          );
+          own = new Set(info.addresses.map((a) => a.address));
+          tx = found;
+          label = wallet.labels[txid];
+          page = { wallet: wallet.key, account: account.path, tx: txid };
+        }
+        if (args.optBool('show')) ctx.actions.open('wallet', page);
+        const { net, touches } = txEffect(tx, own);
+        const mark = (coins: TxCoin[]) => coins.map((c) => ({ ...c, own: c.address !== undefined && own.has(c.address) }));
+        const inputs = mark(tx.inputs);
+        const outputs = mark(tx.outputs);
+        const rate = feeRateLabel(tx);
+        const url = explorerUrl('tx', txid);
+        const list = (coins: typeof inputs) => coins.map((c) => `  ${c.mined ? 'newly mined' : `${formatBtc(c.value)} BTC\t${c.address ?? 'no address'}`}${c.own ? '\tthis account' : ''}`);
+        return {
+          data: { ...tx, inputs, outputs, net, ...(label ? { label } : {}), url },
+          text: [
+            touches ? `${net < 0 ? 'Sent' : 'Received'} ${formatBtc(Math.abs(net))} BTC (${formatSats(Math.abs(net))})${label ? `: ${label}` : ''}` : 'It didn’t pay this account or spend from it',
+            tx.confirmed
+              ? `Confirmed${tx.time ? ` ${new Date(tx.time * 1000).toISOString()}` : ''}${tx.height ? ` in block ${tx.height}` : ''}${tx.confirmations ? `, ${tx.confirmations} confirmation${tx.confirmations === 1 ? '' : 's'}` : ''}`
+              : 'Waiting to confirm',
+            `Fee: ${formatSats(tx.fee)}${rate ? ` (${rate})` : ''}`,
+            'Spent:',
+            ...list(inputs),
+            'Paid to:',
+            ...list(outputs),
+            url,
+          ].join('\n'),
         };
       },
     ),

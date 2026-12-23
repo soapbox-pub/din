@@ -1,6 +1,6 @@
-import { formatBtc, formatSats, formatUsd, parseBtc } from '@/shared/bitcoinAmounts';
+import { formatBtc, formatSats, formatUsd, parseBtc, parseUsd, plainUsd } from '@/shared/bitcoinAmounts';
 
-export type Unit = 'btc' | 'sats';
+export type Unit = 'usd' | 'btc' | 'sats';
 export type Speed = 'fast' | 'normal' | 'slow';
 
 export const SPEEDS: { value: Speed; label: string; wait: string }[] = [
@@ -9,14 +9,17 @@ export const SPEEDS: { value: Speed; label: string; wait: string }[] = [
   { value: 'slow', label: 'Slow', wait: 'about an hour' },
 ];
 
-/** What someone typed as an amount, in sats, or null. */
-export function parseAmount(text: string, unit: Unit): number | null {
+/** What someone typed as an amount, in sats, or null (dollars always are without a price). */
+export function parseAmount(text: string, unit: Unit, price: number | null | undefined): number | null {
+  if (unit === 'usd') return price ? parseUsd(text, price) : null;
   if (unit === 'btc') return parseBtc(text);
   const t = text.replace(/[\s,_]/g, '');
   return /^\d+$/.test(t) ? Number(t) : null;
 }
 
-export function showAmount(sats: number, unit: Unit): string {
+/** An amount as it's typed in a unit; dollars are empty without a price. */
+export function showAmount(sats: number, unit: Unit, price: number | null | undefined): string {
+  if (unit === 'usd') return price ? plainUsd(sats, price) : '';
   return unit === 'btc' ? formatBtc(sats) : String(sats);
 }
 

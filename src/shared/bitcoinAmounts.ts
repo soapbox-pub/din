@@ -21,6 +21,24 @@ export function formatUsd(sats: number, price: number): string {
   return ((sats / SATS_PER_BTC) * price).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 }
 
+/** What `sats` is worth in dollars as someone would type it: "1234.50". */
+export function plainUsd(sats: number, price: number): string {
+  return ((sats / SATS_PER_BTC) * price).toFixed(2);
+}
+
+/**
+ * Satoshis worth the dollars someone typed ("25", "$1,234.50", ".5") at
+ * `price` dollars a bitcoin, or null if it isn't an amount of dollars. A
+ * comma only counts between thousands: "12,50" isn't read as 1250.
+ */
+export function parseUsd(text: string, price: number): number | null {
+  const m = /^\s*\$?\s*(\d{1,3}(?:,\d{3})+|\d*)(?:\.(\d{0,2}))?\s*$/.exec(text);
+  if (!m || (!m[1] && !m[2]) || !(price > 0)) return null;
+  const dollars = Number(`${m[1].replace(/,/g, '') || '0'}.${m[2] || '0'}`);
+  const sats = Math.round((dollars / price) * SATS_PER_BTC);
+  return Number.isSafeInteger(sats) ? sats : null;
+}
+
 /** Satoshis in a BTC amount someone typed ("0.001", ".5"), or null if it isn't one. */
 export function parseBtc(text: string): number | null {
   const m = /^\s*(\d*)(?:\.(\d{0,8}))?\s*$/.exec(text);

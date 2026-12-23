@@ -7,7 +7,7 @@ import { useEffect, useMemo } from 'react';
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TrezorAccount, TrezorBridge, TrezorState, TrezorWallet } from '@/lib/trezor';
 import { useDin, useDocumentVisible } from '@/sdk/react';
-import { getAccount, getFeeRates, getUtxos, type AccountTx } from '@/shared/blockbook';
+import { getAccount, getFeeRates, getTransaction, getUtxos, type AccountTx } from '@/shared/blockbook';
 import { accountDescriptor } from '@/shared/trezorWallet';
 
 const KEY = ['trezor'] as const;
@@ -62,6 +62,19 @@ export function useTrezorAccount(server: string | null, wallet: TrezorWallet, ac
     return (query.data?.pages ?? []).flatMap((p) => p.transactions).filter((t: AccountTx) => !seen.has(t.txid) && seen.add(t.txid));
   }, [query.data]);
   return { ...query, info: first, transactions };
+}
+
+/** A transaction in full, from the server the accounts are read from; `null` looks nothing up. */
+export function useTrezorTransaction(server: string | null, txid: string | null) {
+  const visible = useDocumentVisible();
+  return useQuery({
+    queryKey: [...KEY, 'transaction', server, txid],
+    enabled: txid !== null,
+    queryFn: ({ signal }) => getTransaction(server, txid!, signal),
+    refetchInterval: visible ? REFRESH_MS : false,
+    refetchOnWindowFocus: true,
+    staleTime: 10_000,
+  });
 }
 
 /** The key `useTrezorBalances` gives an account's balance by. */
@@ -133,6 +146,7 @@ export function useRefreshTrezor(): () => Promise<void> {
       client.invalidateQueries({ queryKey: [...KEY, 'account'] }),
       client.invalidateQueries({ queryKey: [...KEY, 'balance'] }),
       client.invalidateQueries({ queryKey: [...KEY, 'utxos'] }),
+      client.invalidateQueries({ queryKey: [...KEY, 'transaction'] }),
       client.invalidateQueries({ queryKey: [...KEY, 'state'] }),
     ]).then(() => {});
 }

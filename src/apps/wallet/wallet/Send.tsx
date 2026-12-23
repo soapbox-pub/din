@@ -1,16 +1,17 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, CircleCheck, ExternalLink, Loader2 } from 'lucide-react';
+import { ArrowUpRight, CircleCheck, Loader2, ReceiptText } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { PillButton, SegmentedControl } from '@/shared/appChrome';
-import { formatBtc, formatUsd, parseRecipient, planPayment, type PaymentPlan } from '@/shared/bitcoin';
-import { explorerUrl, fetchUtxos } from '@/shared/esplora';
-import { parseAmount, showAmount, SPEEDS, type Speed, type Unit } from './amounts';
+import { formatBtc, parseRecipient, planPayment, type PaymentPlan } from '@/shared/bitcoin';
+import { fetchUtxos } from '@/shared/esplora';
+import { AmountField } from './AmountField';
+import { amountLabel, amountLines, SPEEDS, type Speed } from './amounts';
 import { useFeeRates, usePrice, useRefresh } from './data';
-import { amountLines, amountLabel } from './amounts';
 import { sendBitcoin, type SendStage } from './send';
+import { useAmount } from './useAmount';
 
 const STAGE_LABEL: Record<SendStage, string> = {
   preparing: 'Preparing…',
@@ -31,15 +32,11 @@ export interface SendSeed {
 }
 
 /** Paying someone: who, how much, how fast; Din's signer asks before anything leaves. */
-export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; address: string; seed?: SendSeed; onDone: () => void }) {
+export function SendView({ pubkey, address, seed, onDone, onView }: { pubkey: string; address: string; seed?: SendSeed; onDone: () => void; onView: (txid: string) => void }) {
   const [to, setTo] = useState(seed?.to ?? '');
-  const [unit, setUnit] = useState<Unit>('btc');
+  const price = usePrice().data;
   // A bitcoin: link it was opened with may say how much it's asking for.
-  const [amountText, setAmountText] = useState(() => {
-    const sats = seed?.amount ?? (seed?.to ? parseRecipient(seed.to)?.amount : undefined);
-    return sats ? formatBtc(sats) : '';
-  });
-  const [max, setMax] = useState(false);
+  const entry = useAmount(price, seed?.amount ?? (seed?.to ? parseRecipient(seed.to)?.amount : undefined));
   const [speed, setSpeed] = useState<Speed>('normal');
   const [stage, setStage] = useState<SendStage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,11 +49,10 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
     staleTime: 10_000,
   });
   const fees = useFeeRates();
-  const price = usePrice().data;
   const refresh = useRefresh();
 
   const recipient = useMemo(() => parseRecipient(to), [to]);
-  const amount = max ? 'max' : parseAmount(amountText, unit);
+  const amount = entry.max ? 'max' : entry.sats;
   const feeRate = fees.data?.[speed];
   const available = (utxos.data ?? []).reduce((n, u) => n + u.value, 0);
 
@@ -77,17 +73,7 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
     setError(null);
     // A bitcoin: link may say how much it's asking for.
     const parsed = parseRecipient(value);
-    if (parsed?.amount && !amountText) {
-      setMax(false);
-      setUnit('btc');
-      setAmountText(formatBtc(parsed.amount));
-    }
-  };
-
-  const changeUnit = (next: Unit) => {
-    const sats = parseAmount(amountText, unit);
-    setUnit(next);
-    if (sats !== null) setAmountText(showAmount(sats, next));
+    if (parsed?.amount && !entry.text) entry.setSats(parsed.amount);
   };
 
   const submit = async (event: FormEvent) => {
@@ -120,9 +106,9 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
             <PillButton variant="primary" onClick={onDone}>
               Done
             </PillButton>
-            <PillButton onClick={() => window.open(explorerUrl('tx', sent.txid))}>
-              <ExternalLink aria-hidden />
-              View on mempool.space
+            <PillButton onClick={() => onView(sent.txid)}>
+              <ReceiptText aria-hidden />
+              View Transaction
             </PillButton>
           </div>
         </div>
@@ -163,47 +149,16 @@ export function SendView({ pubkey, address, seed, onDone }: { pubkey: string; ad
             ))}
         </div>
 
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="wallet-amount">Amount</Label>
-            <SegmentedControl
-              label="Unit"
-              value={unit}
-              onValueChange={changeUnit}
-              disabled={busy || max}
-              options={[
-                { value: 'btc', label: 'BTC' },
-                { value: 'sats', label: 'sats' },
-              ]}
-            />
-          </div>
-          <div className="flex gap-2">
-            <Input
-              id="wallet-amount"
-              inputMode="decimal"
-              value={max ? (preview && 'plan' in preview ? showAmount(preview.plan.amount, unit) : 'Everything') : amountText}
-              onChange={(e) => {
-                setAmountText(e.target.value);
-                setError(null);
-              }}
-              placeholder={unit === 'btc' ? '0.00' : '0'}
-              autoComplete="off"
-              disabled={busy || max}
-              aria-invalid={!max && amountText.trim() !== '' && parseAmount(amountText, unit) === null}
-              className={cn(field, 'tabular-nums')}
-            />
-            <PillButton className="h-11" onClick={() => setMax((m) => !m)} disabled={busy || available === 0} aria-pressed={max}>
-              {max ? 'Enter Amount' : 'Send All'}
-            </PillButton>
-          </div>
-          <p className="px-1 text-sm text-muted-foreground tabular-nums">
-            {(() => {
-              const sats = max ? (preview && 'plan' in preview ? preview.plan.amount : null) : parseAmount(amountText, unit);
-              const worth = sats && price ? `${formatUsd(sats, price)}. ` : '';
-              return utxos.data ? `${worth}${amountLabel(available, price)} available` : utxos.isError ? 'Your balance couldn’t be loaded' : 'Loading your balance…';
-            })()}
-          </p>
-        </div>
+        <AmountField
+          id="wallet-amount"
+          amount={entry}
+          price={price}
+          planned={preview && 'plan' in preview ? preview.plan.amount : null}
+          balance={utxos.data ? `${amountLabel(available, price)} available` : utxos.isError ? 'Your balance couldn’t be loaded' : 'Loading your balance…'}
+          canSendAll={available > 0}
+          busy={busy}
+          onEdit={() => setError(null)}
+        />
 
         <div className="space-y-2">
           <span className="text-sm font-medium" id="wallet-speed">

@@ -9,6 +9,7 @@
  */
 
 import type { Utxo } from './bitcoin';
+import { isTxid, type TxDetails } from './bitcoinTx';
 
 export const ESPLORA_SERVERS = ['https://mempool.space/api', 'https://blockstream.info/api'] as const;
 
@@ -78,8 +79,9 @@ export interface Activity {
 interface EsploraTx {
   txid: string;
   fee?: number;
-  status?: { confirmed?: boolean; block_time?: number };
-  vin?: { prevout?: { scriptpubkey_address?: string; value?: number } | null }[];
+  weight?: number;
+  status?: { confirmed?: boolean; block_height?: number; block_time?: number };
+  vin?: { is_coinbase?: boolean; prevout?: { scriptpubkey_address?: string; value?: number } | null }[];
   vout?: { scriptpubkey_address?: string; value?: number }[];
 }
 
@@ -112,6 +114,30 @@ export async function fetchActivity(address: string, after?: string, signal?: Ab
   const path = `/address/${encodeURIComponent(address)}/txs${after ? `/chain/${encodeURIComponent(after)}` : ''}`;
   const txs = await json<EsploraTx[]>(path, signal);
   return (Array.isArray(txs) ? txs : []).filter((tx) => typeof tx?.txid === 'string').map((tx) => toActivity(tx, address));
+}
+
+/** A transaction in full, by its ID. */
+export async function fetchTransaction(txid: string, signal?: AbortSignal): Promise<TxDetails> {
+  if (!isTxid(txid)) throw new Error('Not a transaction ID');
+  const [tx, tip] = await Promise.all([
+    json<EsploraTx>(`/tx/${txid}`, signal),
+    // Only for how many confirmations it has.
+    json<unknown>('/blocks/tip/height', signal).then(count, () => 0),
+  ]);
+  if (tx?.txid !== txid) throw new Error('The Bitcoin network sent a different transaction');
+  const confirmed = Boolean(tx.status?.confirmed);
+  const height = confirmed ? count(tx.status?.block_height) || undefined : undefined;
+  return {
+    txid,
+    confirmed,
+    confirmations: !confirmed ? 0 : height && tip >= height ? tip - height + 1 : null,
+    height,
+    time: confirmed ? count(tx.status?.block_time) || undefined : undefined,
+    fee: count(tx.fee),
+    vsize: Math.ceil(count(tx.weight) / 4),
+    inputs: (tx.vin ?? []).map((i) => ({ address: i.prevout?.scriptpubkey_address, value: count(i.prevout?.value), ...(i.is_coinbase ? { mined: true } : {}) })),
+    outputs: (tx.vout ?? []).map((o) => ({ address: o.scriptpubkey_address, value: count(o.value) })),
+  };
 }
 
 export async function fetchUtxos(address: string, signal?: AbortSignal): Promise<Utxo[]> {

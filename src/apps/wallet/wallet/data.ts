@@ -3,7 +3,7 @@ import { useCallback, useMemo } from 'react';
 import type { Nip07 } from '@/sdk/din';
 import { useDocumentVisible } from '@/sdk/react';
 import { bitcoinAddress } from '@/shared/bitcoin';
-import { fetchActivity, fetchBalance, fetchBtcPrice, fetchFeeRates, type Activity } from '@/shared/esplora';
+import { fetchActivity, fetchBalance, fetchBtcPrice, fetchFeeRates, fetchTransaction, type Activity } from '@/shared/esplora';
 
 /** Din's signer, as the app's `window.nostr` (the `nostr` permission). */
 export function signer(): Nip07 {
@@ -76,6 +76,19 @@ export function useActivity(address: string | null) {
   return { ...query, items };
 }
 
+/** A transaction in full; `null` looks nothing up. */
+export function useTransaction(txid: string | null) {
+  const visible = useDocumentVisible();
+  return useQuery({
+    queryKey: ['transaction', txid],
+    enabled: txid !== null,
+    queryFn: ({ signal }) => fetchTransaction(txid!, signal),
+    refetchInterval: visible ? REFRESH_MS : false,
+    refetchOnWindowFocus: true,
+    staleTime: 10_000,
+  });
+}
+
 export function usePrice() {
   return useQuery({
     queryKey: ['price'],
@@ -101,6 +114,7 @@ export function useRefresh(): () => Promise<void> {
     await Promise.all([
       client.invalidateQueries({ queryKey: ['balance'] }),
       client.invalidateQueries({ queryKey: ['activity'] }),
+      client.invalidateQueries({ queryKey: ['transaction'] }),
       client.invalidateQueries({ queryKey: ['price'] }),
     ]);
   }, [client]);
