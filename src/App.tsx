@@ -130,6 +130,7 @@ const defaultConfig: AppConfig = {
   assistantBrowserTabs: true,
   assistantSpeakReplies: 'never',
   speechVoice: '',
+  phoneAssistantVoice: 'din',
 };
 
 export function App() {

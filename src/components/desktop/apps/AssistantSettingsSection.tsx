@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Play, RotateCw, Square } from 'lucide-react';
+import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Phone, Play, RotateCw, Square, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -17,9 +17,10 @@ import { useFeatures } from '@/hooks/useFeatures';
 import { useSpeech } from '@/hooks/useSpeech';
 import type { AssistantSpeakReplies } from '@/contexts/AppContext';
 import { cleanFeaturesError, describeFeature, findFeature, formatFeatureSize, getFeaturesBridge } from '@/lib/features';
-import { cancelSpeech, defaultSpeechVoice, speak } from '@/lib/speech';
+import { cancelSpeech, defaultSpeechVoice, removeMyVoice, setMyVoice, speak } from '@/lib/speech';
 import { cleanAssistantError, getAssistantBridge, tildify } from '@/lib/assistant';
 import { cn } from '@/lib/utils';
+import { CALL_VOICE_SAMPLE } from '@/shared/myVoice';
 import { settingsCard, settingsGroup } from '@/shared/settingsChromeStyles';
 import { SettingsSection } from '@/shared/settingsSection';
 import { SettingsToken } from '@/shared/settingsChrome';
@@ -31,7 +32,7 @@ import { bundledIconProps } from '@/shared/iconSizes';
  * (LocalModelsSettings), its skills and the folders
  * they're in (AssistantSkillsSettings), and below them where new
  * conversations work, how replies look, and when and in what voice they're
- * read aloud, and how much of the processor its commands may use
+ * read aloud, whether it calls in the user's own (MyVoiceSetting), and how much of the processor its commands may use
  * (AgentCpuSetting).
  */
 export function AssistantSettingsSection() {
@@ -390,6 +391,105 @@ function VoiceSettings() {
           </div>
         )
       )}
+      {speech.available && <MyVoiceSetting />}
+    </div>
+  );
+}
+
+/** Whose the sample of the user's own voice is. */
+const MY_SAMPLE = { name: 'settings-my-voice' };
+
+const RECORDINGS = ['.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.webm', '.mp4', '.mov', '.mkv'];
+
+/**
+ * Phone calls the Assistant makes in the user's own voice, copied from a
+ * recording they choose (electron/speech.mts keeps it, on this computer
+ * alone): off until there is one.
+ */
+function MyVoiceSetting() {
+  const { config, updateConfig } = useAppContext();
+  const { myVoice, current } = useSpeech();
+  const { pickFile } = useFilePicker();
+  const { toast } = useToast();
+  const playing = current?.owner === MY_SAMPLE;
+  const recorded = myVoice.seconds !== null;
+  const turn = (on: boolean) => updateConfig((c) => ({ ...c, phoneAssistantVoice: on ? 'mine' : 'din' }));
+  const failed = (title: string, message: string) => void toast({ title, description: message, variant: 'destructive' });
+
+  const play = () => {
+    cancelSpeech(MY_SAMPLE);
+    speak({
+      text: CALL_VOICE_SAMPLE,
+      mine: true,
+      owner: MY_SAMPLE,
+      onError: (error, message) => {
+        if (error === 'synthesis-failed') failed('Couldn’t play your voice', message);
+      },
+    });
+  };
+  const copy = useMutation({
+    mutationFn: setMyVoice,
+    onSuccess: () => {
+      turn(true);
+      play();
+    },
+    onError: (error) => failed('Couldn’t copy your voice', error.message),
+  });
+  const choose = async () => {
+    const file = await pickFile({ title: 'Choose a recording of your voice', confirmLabel: 'Choose', extensions: RECORDINGS }).catch(() => null);
+    if (!file) return;
+    cancelSpeech(MY_SAMPLE);
+    copy.mutate(file);
+  };
+  const remove = () => {
+    cancelSpeech(MY_SAMPLE);
+    removeMyVoice().then(
+      () => turn(false),
+      (error: unknown) => failed('Couldn’t delete the recording', error instanceof Error ? error.message : String(error)),
+    );
+  };
+
+  // Speech from before it had this: it comes with the feature's update.
+  if (!myVoice.available) return null;
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <SettingsToken icon={Phone} />
+        <div className="min-w-0">
+          <Label htmlFor={recorded ? 'assistant-my-voice' : undefined} className="text-sm font-normal">
+            Make phone calls in my voice
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            {recorded
+              ? 'The Assistant still says it’s an AI calling for you. Your recording stays on this computer.'
+              : 'Copied from a recording of you alone, talking for 20 seconds. It stays on this computer.'}
+          </p>
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {recorded && !copy.isPending && (
+          <>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-full"
+              aria-label={playing ? 'Stop the sample' : 'Play a sample of your voice'}
+              title={playing ? 'Stop' : 'Play a sample'}
+              onClick={() => (playing ? cancelSpeech(MY_SAMPLE) : play())}
+            >
+              {playing ? <Square className="size-3.5 fill-current" aria-hidden /> : <Play className="size-4" aria-hidden />}
+            </Button>
+            <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label="Delete the recording of your voice" title="Delete the recording" onClick={remove}>
+              <Trash2 className="size-4" aria-hidden />
+            </Button>
+          </>
+        )}
+        <Button variant="outline" size="sm" disabled={copy.isPending} onClick={() => void choose()}>
+          {copy.isPending && <Loader2 className="size-4 animate-spin" aria-hidden />}
+          {recorded ? 'Replace…' : 'Choose a Recording…'}
+        </Button>
+        {recorded && <Switch id="assistant-my-voice" checked={config.phoneAssistantVoice === 'mine'} onCheckedChange={turn} />}
+      </div>
     </div>
   );
 }

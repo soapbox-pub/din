@@ -109,4 +109,5 @@ export const AppConfigSchema = z.object({
   assistantBrowserTabs: z.boolean(),
   assistantSpeakReplies: z.enum(['never', 'dictated', 'always']),
   speechVoice: z.string(),
+  phoneAssistantVoice: z.enum(['din', 'mine']),
 }) satisfies z.ZodType<AppConfig>;

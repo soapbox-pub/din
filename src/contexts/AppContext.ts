@@ -338,6 +338,11 @@ export interface AppConfig {
   assistantSpeakReplies: AssistantSpeakReplies;
   /** The voice Din speaks in (src/lib/speech.ts): a voice's id, or empty for the first. */
   speechVoice: string;
+  /**
+   * The voice the Assistant makes phone calls in: Din's (speechVoice), or the
+   * user's own, copied from a recording they chose, once there is one.
+   */
+  phoneAssistantVoice: 'din' | 'mine';
 }
 
 export type AssistantSpeakReplies = 'never' | 'dictated' | 'always';

@@ -1420,7 +1420,11 @@ files — `git add` new source files before `npm run os:build`.
   the Phone window's Assistant button, or `din phone call <who> --goal "…"`): it hears
   through whisper, thinks with OpenCode's one-shot text generation, which
   has no tools, and talks with Kokoro, on two virtual sound devices, so it
-  needs the Dictation and Speech features. Whisper's work gives way to the
+  needs the Dictation and Speech features. It can call in the user's own
+  voice instead (Settings → Assistant, or `din phone voice`), which Pocket
+  TTS copies from a recording they choose: that's kept in Din's user data on
+  that computer alone, no app can speak in it, and the Assistant still says
+  it's an AI before anything else. Whisper's work gives way to the
   desktop's on the GPU (`native/din-gpu-priority`), which it otherwise holds
   up for as long as it takes. The Assistant says it's an AI assistant
   calling for the user, presses keys in phone menus, waits on hold, asks the

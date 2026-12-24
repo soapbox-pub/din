@@ -3397,6 +3397,18 @@ expose('speech', {
 
   /** Load the voice ahead of what's to be said. */
   prepare: () => ipcRenderer.invoke('speech:prepare'),
+
+  /** The user's own voice, for the Assistant's calls: { available, seconds } (of the recording kept, null without one). */
+  myVoice: () => ipcRenderer.invoke('speech:my-voice'),
+
+  /**
+   * Copy the user's voice from a recording.
+   * @param {string} file An audio or video file's path.
+   */
+  setMyVoice: (file) => ipcRenderer.invoke('speech:set-my-voice', file),
+
+  /** Delete the recording kept. */
+  removeMyVoice: () => ipcRenderer.invoke('speech:remove-my-voice'),
 });
 
 // Assistant bridge (window.dinos.assistant), backed by electron/assistant.mts:

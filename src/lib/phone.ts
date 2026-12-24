@@ -191,7 +191,7 @@ export interface PhoneDialOptions {
   goal?: string;
   /** Who it says it's calling for. */
   onBehalfOf?: string;
-  /** The voice it speaks in (Kokoro's id). */
+  /** The voice it speaks in: Kokoro's id, or MY_VOICE (src/shared/myVoice.ts). */
   voice?: string;
   /** The model it thinks with, as provider/model. */
   model?: string;

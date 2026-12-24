@@ -1,8 +1,10 @@
 import { getPhoneDesktopBridge, type PhoneCall, type PhoneDevice } from '@/lib/phone';
 import { callName, callTranscript, describeCall, getCalls, isNumber, isOngoing, matchPeople, subscribeCalls } from '@/lib/phoneCalls';
 import { profileMetadataSchema, readProfileCache } from '@/lib/profileCache';
-import { defaultSpeechVoice } from '@/lib/speech';
+import { callVoice, getSpeechState, hasMyVoice, refreshSpeech, removeMyVoice, setMyVoice, speak } from '@/lib/speech';
+import { CALL_VOICE_SAMPLE, MY_VOICE } from '@/shared/myVoice';
 import { formatAddress, phoneDigits } from '@/shared/phone';
+import { resolvePath } from './parse';
 import { CommandError, type Command, type CommandContext, type Param } from './types';
 import { call, command, need } from './util';
 
@@ -13,6 +15,9 @@ import { call, command, need } from './util';
  * what it's for there, and the command waits for it to be over and answers
  * with how it went and what was said.
  */
+
+/** Whose `din phone voice --play` is. */
+const SAMPLE = { name: 'din phone voice' };
 
 const phone = () => need(getPhoneDesktopBridge(), 'Phones');
 
@@ -86,6 +91,14 @@ function summary(c: PhoneCall) {
   };
 }
 
+/** The user's own voice is ready to call in, or why not. */
+function needMyVoice(): void {
+  if (hasMyVoice()) return;
+  throw new CommandError(getSpeechState().myVoice.available
+    ? 'There’s no recording of your voice yet: din phone voice --recording <file>'
+    : 'Your own voice needs the Speech feature, up to date: din features install speech');
+}
+
 export function callCommands(device: (query: string | undefined) => Promise<PhoneDevice>, PHONE: Param): Command[] {
   return [
     command('phone', 'call', 'Call someone (asks on screen first). With --goal the Assistant makes the call and talks for the user; the command waits, then says how it went', [
@@ -93,6 +106,7 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       { name: 'goal', type: 'string', optional: true, help: 'Have the Assistant call, for this: what to get done, everything it may need to say (names, dates, what’s flexible), and what it mustn’t agree to. It asks the user on screen for what’s missing' },
       { name: 'for', type: 'string', optional: true, help: 'With --goal, who it says it’s calling for (default: the account’s name)' },
       { name: 'model', type: 'string', optional: true, help: 'With --goal, the model it talks with, as provider/model (default: a fast one)' },
+      { name: 'voice', type: 'string', optional: true, choices: ['din', 'mine'], help: 'With --goal, talk in Din’s voice or the user’s own (default: as din phone voice says)' },
       { name: 'wait', type: 'boolean', optional: true, help: 'Wait for the call to be over (default: with --goal; --no-wait not to)' },
       PHONE,
     ], async (args, ctx) => {
@@ -100,16 +114,20 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       const { name, number } = await whoTo(args.string('to'), p);
       const goal = args.optString('goal')?.trim();
       const onBehalfOf = goal ? args.optString('for') ?? (await ownName(ctx)) : undefined;
+      const chosen = args.optString('voice') as 'din' | 'mine' | undefined;
+      await refreshSpeech();
+      if (goal && chosen === 'mine') needMyVoice();
+      const voice = callVoice(chosen ? { ...ctx.config, phoneAssistantVoice: chosen } : ctx.config);
       const shown = name === formatAddress(number) ? name : `${name} (${formatAddress(number)})`;
       const ok = await ctx.confirm({
         title: goal ? `Have the Assistant call ${shown}?` : `Call ${shown}?`,
         description: goal
-          ? `It says it’s an AI assistant${onBehalfOf ? ` calling for ${onBehalfOf}` : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
+          ? `It says it’s an AI assistant${onBehalfOf ? ` calling for ${onBehalfOf}` : ''}${voice === MY_VOICE ? ', in your voice' : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
           : `From ${p.name}, with the sound on this computer.`,
         action: 'Call',
       });
       if (!ok) throw new CommandError('You didn’t allow it');
-      const id = await call(phone().dial(p.id, number, goal ? { goal, onBehalfOf, voice: ctx.config.speechVoice || defaultSpeechVoice(), model: args.optString('model') } : undefined));
+      const id = await call(phone().dial(p.id, number, goal ? { goal, onBehalfOf, voice, model: args.optString('model') } : undefined));
       if (!(args.optBool('wait') ?? !!goal)) return { data: { id }, text: `Calling ${name}` };
       const c = await finished(id, ctx);
       const transcript = callTranscript(c);
@@ -120,6 +138,44 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
           c.agent?.takenOver ? 'The user took the call over; what was said after that isn’t here.' : c.agent?.outcome,
           transcript && `\n${transcript}`,
         ].filter(Boolean).join('\n'),
+      };
+    }),
+    command('phone', 'voice', 'The voice the Assistant makes calls in: Din’s, or the user’s own, copied from a recording of them kept only on this computer', [
+      { name: 'voice', type: 'string', positional: true, optional: true, choices: ['din', 'mine'], help: 'Change it' },
+      { name: 'recording', type: 'path', optional: true, help: 'Copy the user’s own voice from this audio or video file, and call in it: 20 seconds of them alone, talking as they do on the phone, is best' },
+      { name: 'play', type: 'boolean', optional: true, help: 'Say something in it, to hear it' },
+      { name: 'remove', type: 'boolean', optional: true, help: 'Delete the recording, and call in Din’s voice' },
+    ], async (args, ctx) => {
+      await refreshSpeech();
+      const file = args.optString('recording');
+      let choice = args.optString('voice') as 'din' | 'mine' | undefined;
+      if (args.optBool('remove')) {
+        if (file || choice === 'mine') throw new CommandError('--remove deletes the recording, so it can’t be used too', 'usage');
+        await call(removeMyVoice());
+        choice = 'din';
+      } else if (file) {
+        if (!getSpeechState().myVoice.available) needMyVoice();
+        await call(setMyVoice(resolvePath(file, ctx.cwd)));
+        choice ??= 'mine';
+      }
+      if (choice === 'mine') needMyVoice();
+      if (choice) ctx.updateConfig((current) => ({ ...current, phoneAssistantVoice: choice }));
+      const mine = (choice ?? ctx.config.phoneAssistantVoice) === 'mine' && hasMyVoice();
+      if (args.optBool('play')) {
+        await new Promise<void>((resolve, reject) =>
+          speak({
+            text: CALL_VOICE_SAMPLE,
+            mine,
+            owner: SAMPLE,
+            onEnd: resolve,
+            onError: (error, message) => (error === 'canceled' || error === 'interrupted' ? resolve() : reject(new CommandError(message))),
+          }),
+        );
+      }
+      const { seconds } = getSpeechState().myVoice;
+      return {
+        data: { voice: mine ? 'mine' : 'din', recordingSeconds: seconds },
+        text: `The Assistant calls in ${mine ? 'your own' : 'Din’s'} voice${seconds === null ? '. There’s no recording of yours' : ''}`,
       };
     }),
     command('phone', 'calls', 'The call going on and the last ones, with what was said on the Assistant’s', [], async () => {

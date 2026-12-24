@@ -155,6 +155,10 @@ const SETTINGS: Setting[] = [
     param: { type: 'string', choices: ['never', 'dictated', 'always'] },
   },
   { key: 'assistant.voice', field: 'speechVoice', help: 'The voice Din speaks in (din speak --voices lists them; empty for the first)', param: { type: 'string' } },
+  {
+    key: 'phone.assistant-voice', field: 'phoneAssistantVoice', help: 'The voice the Assistant makes phone calls in: Din’s, or your own (mine), copied from the recording din phone voice --recording keeps',
+    param: { type: 'string', choices: ['din', 'mine'] },
+  },
   { key: 'notifications.resource-alerts', field: 'resourceAlerts', help: 'The System Monitor warns when a program is slowing the computer down, and offers to stop it', param: bool },
   {
     key: 'notifications.do-not-disturb', help: 'Only urgent notifications pop up', param: bool,

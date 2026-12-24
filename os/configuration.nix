@@ -210,11 +210,15 @@ let
     # CPU about five times faster than it speaks. Full precision: int8 was
     # half as fast on this kind of CPU, and sounded worse. The model is
     # k2-fsa's packaging of it, with espeak-ng's data and Kokoro's lexicons;
-    # the hash is its unpacked tree's.
+    # the hash is its unpacked tree's. The clone-* parts are Pocket TTS
+    # (Kyutai's, CC-BY-4.0, 100M parameters), which speaks in the voice of a
+    # recording, for the Assistant's calls in the user's own: the model
+    # alone, as any recording is the user's to choose and stays in their
+    # home. din-tts says why it's this export.
     speech = {
       title = "Speech";
-      description = "Kokoro, which reads text aloud on this computer, for the Assistant’s spoken replies and calls.";
-      size = 500;
+      description = "Kokoro, which reads text aloud on this computer, for the Assistant’s spoken replies and calls, and Pocket TTS, for calls in your own voice.";
+      size = 670;
       parts = {
         sherpa = pkgs.sherpa-onnx;
         kokoro = {
@@ -223,7 +227,24 @@ let
           unpack = true;
           hash = "sha256-HKrjB25Dqlu7p000Js6S6+y32h/dDEjn7vQqWnCU74E=";
         };
-      };
+      } // lib.mapAttrs' (id: file: lib.nameValuePair "clone-${id}" {
+        name = "pocket-tts-${baseNameOf file.path}";
+        url = "https://huggingface.co/${file.path}";
+        inherit (file) hash;
+      }) (let
+        model = "KevinAHM/pocket-tts-onnx/resolve/58a6d00cf13d239b6748cb0769f35c580a8f606c/onnx/english_2026-04";
+        # Its tokenizer, as sherpa-onnx reads it.
+        tokenizer = "csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26/resolve/4145e1e8ec6c81dc73a28641c6ab031ab57ea5b3";
+      in {
+        main = { path = "${model}/flow_lm_main_int8.onnx"; hash = "sha256-+b2BBreaAZLBxDOZq5OPskkAqVwcWZhw11qITpkAARY="; };
+        flow = { path = "${model}/flow_lm_flow_int8.onnx"; hash = "sha256-PdeB7lq+6eGVMgvwEGvr1jcqhSs7NjUlJO54tAVUY10="; };
+        encoder = { path = "${model}/mimi_encoder.onnx"; hash = "sha256-hT4spiO4eC2Uw3RexhM7/f984z2bERKL0p6gPyjXbj0="; };
+        decoder = { path = "${model}/mimi_decoder_int8.onnx"; hash = "sha256-NjBFCjKXoQF5KmrGZhnrxwq5FrJl5iIMKvrvixZz+SU="; };
+        text = { path = "${model}/text_conditioner.onnx"; hash = "sha256-Ts7plftp+Fx6dJPRH3te4V2ZUPrMerP1ycSe8eA4R7s="; };
+        bos = { path = "${model}/bos_before_voice.npy"; hash = "sha256-9G7fT3AHt7pOpYgx9J0APlnhZ7RkHES7Ot3+kjGngLE="; };
+        vocab = { path = "${tokenizer}/vocab.json"; hash = "sha256-b7ZGNGz5MQFvcMSSGqsJAM56MEuJPLAhNcdOKUq/6gE="; };
+        scores = { path = "${tokenizer}/token_scores.json"; hash = "sha256-W+LyeMr5uYAHQfD9gr/2d/SUPsdkw1b5ByE0NLYi2Vg="; };
+      });
     };
     # WebKitGTK, the system webview Tauri, wry and other GTK webview apps
     # load instead of bundling a browser engine, on nix-ld's library path
@@ -764,6 +785,8 @@ let
     export DIN_TTS_HELPER=${din-tts}/bin/din-tts
     export DIN_TTS_LIB=${featurePart "speech" "sherpa"}/lib/libsherpa-onnx-c-api.so
     export DIN_TTS_MODEL=${featurePart "speech" "kokoro"}
+    # Pocket TTS, for the user's own voice: the folder its clone-* parts are in.
+    export DIN_TTS_CLONE_MODEL=${featuresDir}/speech
     # .NET for Windows programs (electron/windows-apps.mts): each
     # architecture's parts, merged into C:\Program Files\dotnet and
     # C:\Program Files (x86)\dotnet, the Desktop one (its unpacked

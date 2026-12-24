@@ -17,6 +17,7 @@
  */
 
 import { getFeaturesBridge } from '@/lib/features';
+import { MY_VOICE, type MyVoice } from '@/shared/myVoice';
 import { speechPieces } from '@/shared/speakable';
 
 export interface SpeechVoice {
@@ -36,6 +37,11 @@ export interface SpeechBridge {
   cancel(): Promise<void>;
   /** Load the voice ahead of what's to be said. */
   prepare(): Promise<void>;
+  /** The user's own voice, for the Assistant's phone calls. */
+  myVoice(): Promise<MyVoice>;
+  /** Copy it from an audio or video file. */
+  setMyVoice(file: string): Promise<MyVoice>;
+  removeMyVoice(): Promise<MyVoice>;
 }
 
 declare global {
@@ -52,6 +58,8 @@ export interface Utterance {
   text: string;
   /** A voice's id; the user's choice (Settings → Assistant) if unset or unknown. */
   voice?: string;
+  /** In the user's own voice instead, for a sample: only the desktop asks for it, never for an app. */
+  mine?: boolean;
   /** 0.5 to 2. */
   rate?: number;
   /** 0 to 1. */
@@ -69,13 +77,15 @@ export interface SpeechState {
   /** The voice is installed. */
   available: boolean;
   voices: SpeechVoice[];
+  /** The user's own, for calls. */
+  myVoice: MyVoice;
   /** What's being said (or made ready to say) now. */
   current: { owner: unknown; key: string | null; paused: boolean } | null;
   /** Utterances waiting after it. */
   pending: number;
 }
 
-let state: SpeechState = { available: false, voices: [], current: null, pending: 0 };
+let state: SpeechState = { available: false, voices: [], myVoice: { available: false, seconds: null }, current: null, pending: 0 };
 const listeners = new Set<() => void>();
 
 function setState(patch: Partial<SpeechState>): void {
@@ -116,10 +126,10 @@ let refreshing: Promise<void> | null = null;
 export function refreshSpeech(): Promise<void> {
   const api = bridge();
   if (!api) return Promise.resolve();
-  refreshing ??= Promise.all([api.available(), api.voices()])
-    .then(([available, voices]) => {
-      if (available !== state.available || JSON.stringify(voices) !== JSON.stringify(state.voices)) {
-        setState({ available, voices });
+  refreshing ??= Promise.all([api.available(), api.voices(), api.myVoice()])
+    .then(([available, voices, myVoice]) => {
+      if (available !== state.available || JSON.stringify([voices, myVoice]) !== JSON.stringify([state.voices, state.myVoice])) {
+        setState({ available, voices, myVoice });
       }
     })
     .catch(() => {})
@@ -151,6 +161,33 @@ export function setSpeechVoice(voice: string): void {
 export function defaultSpeechVoice(): string {
   const voices = state.voices;
   return voices.some((v) => v.id === defaultVoice) ? defaultVoice : (voices[0]?.id ?? '');
+}
+
+/** Copy the user's voice from a recording: an audio or video file's path. */
+export async function setMyVoice(file: string): Promise<void> {
+  const api = bridge();
+  if (!api) throw new Error('Speech isn’t available here');
+  try {
+    setState({ myVoice: await api.setMyVoice(file) });
+  } catch (error) {
+    throw new Error(cleanError(error), { cause: error });
+  }
+}
+
+/** Delete the recording kept. */
+export async function removeMyVoice(): Promise<void> {
+  const api = bridge();
+  if (api) setState({ myVoice: await api.removeMyVoice() });
+}
+
+/** Whether the Assistant can call in the user's own voice. */
+export function hasMyVoice(): boolean {
+  return state.myVoice.available && state.myVoice.seconds !== null;
+}
+
+/** The voice the Assistant calls in: the user's own if they chose it and it's there, or Din's. */
+export function callVoice(config: { phoneAssistantVoice?: 'din' | 'mine'; speechVoice?: string }): string {
+  return config.phoneAssistantVoice === 'mine' && hasMyVoice() ? MY_VOICE : config.speechVoice || defaultSpeechVoice();
 }
 
 // ---------------------------------------------------------------------------
@@ -346,7 +383,7 @@ async function say(p: Playing): Promise<void> {
 
 /** A piece of `utterance`, made in its voice and at its speed. */
 function makePiece(api: SpeechBridge, utterance: Utterance, text: string): Promise<AudioBuffer> {
-  const voice = state.voices.some((v) => v.id === utterance.voice) ? utterance.voice! : defaultSpeechVoice();
+  const voice = utterance.mine ? MY_VOICE : state.voices.some((v) => v.id === utterance.voice) ? utterance.voice! : defaultSpeechVoice();
   const rate = Math.min(2, Math.max(0.5, utterance.rate ?? 1));
   const ctx = audio();
   return api.synthesize(text, voice, rate).then((wav) => ctx.decodeAudioData(new Uint8Array(wav).buffer));

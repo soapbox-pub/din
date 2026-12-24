@@ -11,13 +11,15 @@ import { useAppContext } from '@/hooks/useAppContext';
 import { useAuthor } from '@/hooks/useAuthor';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { usePhoneState } from '@/hooks/usePhone';
+import { useSpeech } from '@/hooks/useSpeech';
 import type { AppComponentProps } from '@/lib/apps';
 import { getPhoneDesktopBridge, type PhoneBridge, type PhoneCall, type PhoneCallAgent, type PhoneCallLine } from '@/lib/phone';
 import { callName, describeCall, isAssistants, isNumber, isOngoing, matchPeople, recentPeople, speaker, usePhoneCalls, useSeconds, type CallablePerson } from '@/lib/phoneCalls';
-import { defaultSpeechVoice } from '@/lib/speech';
+import { callVoice } from '@/lib/speech';
 import { cn } from '@/lib/utils';
 import { SearchField, ToolButton } from '@/shared/appChrome';
 import { focusRing, toolIcon } from '@/shared/appChromeStyles';
+import { MY_VOICE } from '@/shared/myVoice';
 import { PanelError, PanelHero, PanelWindow } from '@/shared/panelWindow';
 import { PersonAvatar } from '@/shared/PersonAvatar';
 import { cleanPhoneError, formatAddress, phoneDigits } from '@/shared/phone';
@@ -241,14 +243,14 @@ function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; ca
       setError(null);
       try {
         await phone.dial(from.id, number, goal
-          ? { goal, onBehalfOf: author.data?.metadata?.display_name || author.data?.metadata?.name, voice: config.speechVoice || defaultSpeechVoice() }
+          ? { goal, onBehalfOf: author.data?.metadata?.display_name || author.data?.metadata?.name, voice: callVoice(config) }
           : undefined);
       } catch (e) {
         setError(cleanPhoneError(e));
         setBusy(false);
       }
     },
-    [phone, from, author.data, config.speechVoice],
+    [phone, from, author.data, config],
   );
 
   // Messages' and Contacts' Call: pressed there already.
@@ -405,6 +407,9 @@ function Person({
   onCall: (goal?: string) => void;
 }) {
   const id = useId();
+  const { config } = useAppContext();
+  useSpeech();
+  const mine = callVoice(config) === MY_VOICE;
   const [goal, setGoal] = useState('');
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -437,7 +442,7 @@ function Person({
               placeholder="Book a table for four on Saturday at 7. Anything from 6:30 to 8 is fine."
               className={cn('w-full resize-none rounded-2xl bg-foreground/[0.06] px-4 py-3 text-[15px] leading-snug placeholder:text-muted-foreground', focusRing)}
             />
-            <p className="px-1 text-xs text-muted-foreground">It says it’s an AI calling for you. You can follow along, tell it things, and take over.</p>
+            <p className="px-1 text-xs text-muted-foreground">It says it’s an AI calling for you{mine && ', in your voice'}. You can follow along, tell it things, and take over.</p>
             <div className="flex pt-1">
               <WideButton type="submit" tone="call" disabled={!goal.trim() || busy}>
                 <Handset className="size-4.5" />
