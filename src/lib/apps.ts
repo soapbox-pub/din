@@ -475,7 +475,7 @@ export const APPS: readonly AppDefinition[] = [
     name: 'Phone',
     icon: '/icons/apps/messages.png',
     component: PhoneWindow,
-    defaultSize: { width: 480, height: 660 },
+    defaultSize: { width: 420, height: 680 },
     floating: true,
     hidden: true,
     singleInstance: true,

@@ -11,9 +11,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { PhoneMessage } from '@/lib/phone';
 import { formatAddress } from '@/shared/phone';
 import { cn } from '@/lib/utils';
-import { Avatar } from './Avatar';
+import { PersonAvatar as Avatar } from '@/shared/PersonAvatar';
 import { linkify, openLink } from './links';
-import { colorsFor, separatorTime, type PersonColor } from './format';
+import { colorsFor, type PersonColor } from '@/shared/people';
+import { separatorTime } from './format';
 import { QUICK_REACTIONS, threadReactions, type Reaction } from '@/shared/phoneReactions';
 
 /** A new heading over the messages after this long a gap. */

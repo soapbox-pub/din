@@ -347,7 +347,7 @@ export class PhoneAgent {
     turn.work = turn.work.then(async () => {
       const samples = new Int16Array(frames.length * FRAME);
       frames.forEach((f, i) => samples.set(f, i * FRAME));
-      const text = words(await transcribePcm(samples, this.state.lines.slice(-4).map((l) => l.text).join(' ')));
+      const text = words(await transcribePcm(samples, this.state.lines.slice(-4).map((l) => l.text).join(' '), { quick: true }));
       if (!text || this.stopped) return;
       if (turn.line) turn.line.text += ` ${text}`;
       else turn.line = this.note('them', text);

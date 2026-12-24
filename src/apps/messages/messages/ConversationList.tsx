@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { PhoneConversation } from '@/lib/phone';
 import { cn } from '@/lib/utils';
 import { focusRing, listRowClass } from '@/shared/appChromeStyles';
-import { Avatar } from './Avatar';
+import { PersonAvatar as Avatar } from '@/shared/PersonAvatar';
 import { conversationKey, displayName, groupTitle, listTime, peopleOf, preview } from './format';
 
 /**

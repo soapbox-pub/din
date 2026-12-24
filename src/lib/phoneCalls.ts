@@ -90,8 +90,29 @@ export function isNumber(text: string): boolean {
   return /^[+*#\d][\d\s().\-/*#]*$|^\(\d/.test(text.trim()) && /\d/.test(text);
 }
 
+/** Someone to call, at one of their numbers. */
+export interface CallablePerson {
+  name: string;
+  number: string;
+}
+
+/** Who was called or called lately, then who texted, newest first, each number once. */
+export function recentPeople(calls: readonly PhoneCall[], conversations: readonly PhoneConversation[] = []): CallablePerson[] {
+  const seen = new Set<string>();
+  return [
+    ...calls.filter((c) => c.number).map((c) => ({ name: c.name, number: c.number })),
+    ...conversations.flatMap((c) => (c.addresses.length === 1 ? [{ name: c.name, number: c.addresses[0] }] : [])),
+  ].filter((p) => {
+    // An email address, or a business's short code, isn't anyone to call.
+    const key = phoneDigits(p.number);
+    if (!isNumber(p.number) || key.length < 7 || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** The people a phone knows with a name or number like this, best first: contacts, then conversations. */
-export function matchPeople(query: string, contacts: readonly PhoneContact[], conversations: readonly PhoneConversation[] = []): { name: string; number: string }[] {
+export function matchPeople(query: string, contacts: readonly PhoneContact[], conversations: readonly PhoneConversation[] = []): CallablePerson[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const digits = q.replace(/\D/g, '');

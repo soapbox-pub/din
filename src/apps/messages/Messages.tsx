@@ -21,10 +21,11 @@ import { ContentPane, SearchField, SidebarTitle, SidebarTitleIcon, ToolButton } 
 import { searchRow, toolIcon } from '@/shared/appChromeStyles';
 import { callNumber, cleanPhoneError, formatAddress, phoneDigits } from '@/shared/phone';
 import { useContacts, useConversations, useMessages, usePhone, usePhoneState, usePhoneSync } from './messages/api';
-import { Avatar } from './messages/Avatar';
+import { PersonAvatar as Avatar } from '@/shared/PersonAvatar';
 import { Composer } from './messages/Composer';
 import { ConversationList } from './messages/ConversationList';
-import { conversationKey, displayName, groupTitle, namedFirst, type Person } from './messages/format';
+import { namedFirst, type Person } from '@/shared/people';
+import { conversationKey, displayName, groupTitle } from './messages/format';
 import { reactionText } from '@/shared/phoneReactions';
 import { Recipients, type Recipient } from './messages/Recipients';
 import { Thread } from './messages/Thread';

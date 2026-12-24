@@ -1,6 +1,6 @@
 import { User } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { colorsFor, initials, namedFirst, type Person, type PersonColor } from './format';
+import { colorsFor, initials, namedFirst, type Person, type PersonColor } from './people';
 
 /**
  * Someone's avatar, or a group's. A person's is a circle in their own color
@@ -10,7 +10,7 @@ import { colorsFor, initials, namedFirst, type Person, type PersonColor } from '
  * side, three as one beside two, four or more as four, the last saying how
  * many more there are. The letters scale with the avatar's font size.
  */
-export function Avatar({
+export function PersonAvatar({
   people,
   colors,
   className,

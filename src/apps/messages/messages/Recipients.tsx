@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import type { PhoneContact } from '@/lib/phone';
 import { formatAddress, phoneDigits } from '@/shared/phone';
 import { cn } from '@/lib/utils';
-import { Avatar } from './Avatar';
+import { PersonAvatar as Avatar } from '@/shared/PersonAvatar';
 
 export interface Recipient {
   name: string;

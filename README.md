@@ -1417,10 +1417,12 @@ files — `git add` new source files before `npm run os:build`.
   and one can be moved either way. On Android, "Phone calls" must be on for
   this computer in its Bluetooth settings.
 - The Assistant can make a call for the user (`electron/phone-agent.mts`;
-  the Phone window's switch, or `din phone call <who> --goal "…"`): it hears
+  the Phone window's Assistant button, or `din phone call <who> --goal "…"`): it hears
   through whisper, thinks with OpenCode's one-shot text generation, which
   has no tools, and talks with Kokoro, on two virtual sound devices, so it
-  needs the Dictation and Speech features. It says it's an AI assistant
+  needs the Dictation and Speech features. Whisper's work gives way to the
+  desktop's on the GPU (`native/din-gpu-priority`), which it otherwise holds
+  up for as long as it takes. The Assistant says it's an AI assistant
   calling for the user, presses keys in phone menus, waits on hold, asks the
   user on screen when it needs to know something or would commit to more than
   it was asked, and says how it went. The user reads along, can tell it
