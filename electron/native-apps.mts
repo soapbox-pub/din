@@ -499,6 +499,9 @@ let entryCache: { at: number; entries: Map<string, DesktopEntry> } | null = null
 let wmClassIndex = new Map<string, string>();
 /** pid -> app id, for every app Din has launched this session. */
 const launchedPids = new Map<number, string>();
+
+/** Tell the desktop the process an app was launched as has exited (set in registerNativeAppHandlers). */
+let launchEnded: (appId: string) => void = () => {};
 /** pid -> the AppImage it runs, for every AppImage file Din has opened, until it exits. */
 const launchedAppImages = new Map<number, string>();
 
@@ -666,8 +669,9 @@ async function launch(appId: string, uri?: string, file?: string): Promise<void>
     const cwd = entry.cwd ?? undefined;
     const share = [...(cwd ? [cwd] : []), ...(file !== undefined ? [file] : [])];
     const command = await wineCommand([wine, ...argv.slice(1)], env, { cwd, share });
-    const { pid } = spawnDetached(command.argv, cwd && fs.existsSync(cwd) ? cwd : os.homedir(), command.env);
-    if (pid) launchedPids.set(pid, appId);
+    const child = spawnDetached(command.argv, cwd && fs.existsSync(cwd) ? cwd : os.homedir(), command.env);
+    if (child.pid) launchedPids.set(child.pid, appId);
+    child.once('exit', () => launchEnded(appId));
     return;
   }
   if (isWineCommand(argv[0])) {
@@ -676,8 +680,9 @@ async function launch(appId: string, uri?: string, file?: string): Promise<void>
   }
   Object.assign(env, entry.env);
 
-  const { pid } = spawnDetached(argv, entryCwd(entry), env);
-  if (pid) launchedPids.set(pid, appId);
+  const child = spawnDetached(argv, entryCwd(entry), env);
+  if (child.pid) launchedPids.set(child.pid, appId);
+  child.once('exit', () => launchEnded(appId));
 }
 
 /**
@@ -1644,6 +1649,7 @@ export function registerNativeAppHandlers(options: {
   const { assertShellSender } = options;
 
   appsChanged = () => options.shell()?.send('native-apps:changed');
+  launchEnded = (appId) => options.shell()?.send('native-apps:launch-ended', appId);
   watchUserApplications(appsChanged);
 
   // Apps are listed even where the display can't run: terminal apps don't
@@ -1694,8 +1700,12 @@ export function registerNativeAppHandlers(options: {
       replaceLauncher: r.replaceLauncher === true,
       allowSignerChange: r.allowSignerChange === true,
     }, await entries());
+    const installedId = `${NATIVE_PREFIX}${id}`;
+    const replacedId = replaced && `${NATIVE_PREFIX}${replaced.replace(/\.desktop$/, '')}`;
+    // The app may be running from the launcher this replaced: windows it opens from now on are the new one's.
+    if (replacedId) for (const [pid, appId] of launchedPids) if (appId === replacedId) launchedPids.set(pid, installedId);
     rescan();
-    return { appId: `${NATIVE_PREFIX}${id}`, name, replaced: replaced && `${NATIVE_PREFIX}${replaced.replace(/\.desktop$/, '')}` };
+    return { appId: installedId, name, replaced: replacedId };
   });
 
   ipcMain.handle('native-apps:file-handlers', async (event, file) => {

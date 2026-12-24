@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { AppDefinition } from '@/lib/apps';
 import { endLaunching } from '@/lib/appLaunches';
+import { frontmostWindow } from '@/lib/dockTileActions';
 import { createWindowStore, type WindowStore } from '@/lib/windowStore';
 import { closeIntercepted } from '@/lib/closeGuards';
 import {
@@ -983,6 +984,25 @@ export function useWindows(
       return takeOverLayout(ws === shown.windows ? shown : { ...shown, windows: ws }, id, areas, getTiling());
     });
   }, [store, update, getAreas, getTiling]);
+
+  /** Bring an app's window on top forward, if it has any; false when it has none. */
+  const focusApp = useCallback((appId: string): boolean => {
+    const top = frontmostWindow(store.get().windows.filter((w) => w.appId === appId && !w.closing && !w.assistant));
+    if (top) focus(top.id);
+    return top !== undefined;
+  }, [store, focus]);
+
+  /**
+   * One app has taken another's place (an installed AppImage, that of the
+   * launcher the user had for it): the windows open are the new one's.
+   */
+  const replaceApp = useCallback((from: string, to: string) => {
+    setWindows((ws) => ws.some((w) => w.appId === from)
+      ? ws.map((w) => (w.appId === from
+        ? { ...w, appId: to, params: w.params?.appId === from ? { ...w.params, appId: to } : w.params }
+        : w))
+      : ws);
+  }, [setWindows]);
 
   /**
    * Focus a window from the keyboard; while windows tile, the pointer then
@@ -2324,6 +2344,8 @@ export function useWindows(
       previousWorkspace,
       moveToWorkspace,
       handToUser,
+      focusApp,
+      replaceApp,
       takeFromUser,
       toggleScratchpad,
       moveToScratchpad,
@@ -2349,7 +2371,7 @@ export function useWindows(
       adoptSession,
       getSession,
     }),
-    [open, launchIn, close, closeApp, destroy, minimize, focus, move, resize, maximize, unmaximize, tile, setSnapSplit, toggleMaximize, cycleFocus, setFrameless, setTitle, setIcon, setAccent, fitToAreas, setCurrentMonitor, showWorkspaceOn, stepWorkspace, workspaceSteps, beginWorkspaceSwipe, previousWorkspace, moveToWorkspace, handToUser, takeFromUser, toggleScratchpad, moveToScratchpad, focusDirection, swapDirection, moveToMonitor, focusMonitor, moveWorkspaceToMonitor, liftTile, dropTile, tileDropRect, toggleFloating, toggleSplit, togglePseudo, toggleZoom, togglePop, togglePin, resizeBy, tileResizeRects, resizeTile, relayout, present, adoptSession, getSession],
+    [open, launchIn, close, closeApp, destroy, minimize, focus, move, resize, maximize, unmaximize, tile, setSnapSplit, toggleMaximize, cycleFocus, setFrameless, setTitle, setIcon, setAccent, fitToAreas, setCurrentMonitor, showWorkspaceOn, stepWorkspace, workspaceSteps, beginWorkspaceSwipe, previousWorkspace, moveToWorkspace, handToUser, focusApp, replaceApp, takeFromUser, toggleScratchpad, moveToScratchpad, focusDirection, swapDirection, moveToMonitor, focusMonitor, moveWorkspaceToMonitor, liftTile, dropTile, tileDropRect, toggleFloating, toggleSplit, togglePseudo, toggleZoom, togglePop, togglePin, resizeBy, tileResizeRects, resizeTile, relayout, present, adoptSession, getSession],
   );
 
   return { store: store as WindowStore, actions };

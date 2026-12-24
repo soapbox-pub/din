@@ -38,6 +38,11 @@ export function endLaunching(appId: string): void {
   notify();
 }
 
+/** Whether the app was launched and hasn't opened a window since. */
+export function isLaunching(appId: string): boolean {
+  return timers.has(appId);
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

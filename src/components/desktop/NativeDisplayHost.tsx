@@ -3,6 +3,7 @@ import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useMonitors } from '@/contexts/MonitorsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useNativeApps } from '@/hooks/useNativeApps';
+import { endLaunching, isLaunching } from '@/lib/appLaunches';
 import { addUnlistedNativeApp, getNativeAppsBridge } from '@/lib/nativeApps';
 import { ScreenLayer } from './MonitorsProvider';
 import {
@@ -30,6 +31,9 @@ import {
 /** Registry id of the generic host for windows no installed app claims. */
 const UNMATCHED_APP_ID = 'native-window';
 
+/** How long after an app's process exits a window it had started opening may still come. */
+const HANDOVER_WAIT = 1000;
+
 /** Popup kinds that take input; tooltips and the like are look-only. */
 const INTERACTIVE_POPUPS = new Set(['MENU', 'DROPDOWN_MENU', 'POPUP_MENU', 'COMBO', 'NORMAL', 'DIALOG', 'UTILITY']);
 
@@ -52,7 +56,7 @@ const isShown = (p: NativeSurface) => p.width > 2 && p.height > 2;
  * are drawn in an overlay above everything, at their screen position.
  */
 export function NativeDisplayHost() {
-  const { open, close, focus } = useWindowActions();
+  const { open, close, focus, focusApp } = useWindowActions();
   const { getApp } = useInstalledApps();
   // Windows can only be matched to apps the registry already knows, so the
   // display connects once the app list is in (after a shell reload, every
@@ -124,6 +128,16 @@ export function NativeDisplayHost() {
       }
     });
   }, [open, close, focus, getApp]);
+
+  // An app that runs once (Signal) hands a second launch over to the copy
+  // running, which can't bring a minimized window back by itself: no window
+  // opened, so the one it has comes forward.
+  useEffect(() => getNativeAppsBridge()?.onLaunchEnded((appId) => {
+    if (!isLaunching(appId)) return;
+    setTimeout(() => {
+      if (isLaunching(appId) && focusApp(appId)) endLaunching(appId);
+    }, HANDOVER_WAIT);
+  }), [focusApp]);
 
   const grabbing = popups.some((p) => GRABBING_POPUPS.has(p.kind) && isShown(p));
 

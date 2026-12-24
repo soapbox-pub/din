@@ -30,7 +30,7 @@ export function InstallAppImageWindow({ windowId, params }: AppComponentProps) {
 }
 
 function AppImage({ path, at, windowId }: { path: string; at: string; windowId: string }) {
-  const { close, open: openApp } = useWindowActions();
+  const { close, open: openApp, replaceApp } = useWindowActions();
   const { config } = useAppContext();
   const [pinned, setPinned] = usePinnedApps();
   const [replaceLauncher, setReplaceLauncher] = useState(false);
@@ -47,7 +47,9 @@ function AppImage({ path, at, windowId }: { path: string; at: string; windowId: 
     mutationFn: (i: AppImageInfo) =>
       installAppImage({ file: i.path, sha256: i.sha256, replaceLauncher, allowSignerChange: i.installed?.signerChanged }),
     onSuccess: ({ replaced, appId }) => {
-      if (replaced) setPinned((pins) => replacePin(pins, replaced, appId));
+      if (!replaced) return;
+      setPinned((pins) => replacePin(pins, replaced, appId));
+      replaceApp(replaced, appId);
     },
   });
   const open = useMutation({

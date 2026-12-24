@@ -255,7 +255,10 @@ export const appsArea: Area = {
         if (!ok) throw new CommandError('You didn’t allow it');
       }
       const done = await call(installAppImage({ file: info.path, sha256: info.sha256, replaceLauncher, allowSignerChange: info.installed?.signerChanged }));
-      if (done.replaced) ctx.replacePin(done.replaced, done.appId);
+      if (done.replaced) {
+        ctx.replacePin(done.replaced, done.appId);
+        ctx.actions.replaceApp(done.replaced, done.appId);
+      }
       if (args.optBool('open')) ctx.actions.open(done.appId);
       const kept = info.launcher && !replaceLauncher ? `. Your own launcher for ${info.launcher.name} is still there too; --replace-launcher replaces it` : '';
       return {

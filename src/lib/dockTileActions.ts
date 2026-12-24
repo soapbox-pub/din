@@ -21,6 +21,12 @@ export interface DockControls {
   closeAll: (appId: string, windows: DockWindow[]) => void;
 }
 
+/** The window on top of an app's, one that isn't minimized first. */
+export function frontmostWindow<T extends { z: number; minimized: boolean }>(windows: readonly T[]): T | undefined {
+  return windows.reduce<T | undefined>((top, w) =>
+    (!top || (w.minimized === top.minimized ? w.z > top.z : top.minimized) ? w : top), undefined);
+}
+
 /**
  * Raise the window `step` places from the active one among a tile's windows,
  * in launch order. If none of them is active, bring the frontmost forward
@@ -35,10 +41,7 @@ export function cycleTile(
   if (windows.length === 0) return;
   const current = windows.findIndex((w) => w.id === activeWindowId);
   if (current === -1) {
-    const frontmost = windows.reduce((top, w) =>
-      (w.minimized === top.minimized ? w.z > top.z : top.minimized) ? w : top,
-    );
-    focus(frontmost.id);
+    focus(frontmostWindow(windows)!.id);
     return;
   }
   const n = windows.length;

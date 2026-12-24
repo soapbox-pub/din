@@ -101,12 +101,71 @@ const entryValue = (text: string): string => text.replace(/\\/g, '\\\\');
 /** A program's path as an argument in Exec, quoted. */
 const execArg = (arg: string): string => `"${arg.replace(/[\\"`$]/g, '\\$&')}"`;
 
+/** An Exec's words, as written (quotes and all). */
+const execTokens = (exec: string): string[] => exec.match(/(?:"(?:[^"\\]|\\.)*"|[^\s"])+/g) ?? [];
+
+/**
+ * The arguments an AppImage's own entry gives its program, as written: its
+ * Exec's program is inside the AppImage, but what follows (Electron's
+ * --no-sandbox, a %U) goes after ours.
+ */
+function embeddedArgs(embedded: string | null): string {
+  const exec = entryValues(embedded ?? '').get('Exec');
+  if (!exec) return '';
+  const first = /^("(?:[^"\\]|\\.)*"|\S+)\s*/.exec(exec);
+  return first && first[1] !== 'env' ? exec.slice(first[0].length) : (/%[UuFf]/.exec(exec)?.[0] ?? '');
+}
+
+/** What a user added to an app's Exec, as written: before the program (env FOO=1), and after it (--foo). */
+export interface LaunchOptions {
+  before: string[];
+  after: string[];
+}
+
+/** An Exec's words around the program at `at`, without the ones Din or the AppImage put there. */
+function optionsAround(tokens: string[], at: number, embedded: string | null): LaunchOptions {
+  const theirs = execTokens(embeddedArgs(embedded));
+  const before = tokens.slice(0, at);
+  if (/^(?:.*\/)?appimage-run$/.test(before.at(-1) ?? '')) before.pop();
+  return { before, after: tokens.slice(at + 1).filter((arg) => !/^%[A-Za-z]$/.test(arg) && !theirs.includes(arg)) };
+}
+
+/**
+ * The options the user added to an installed AppImage's entry, for the one
+ * that replaces it to be opened with too (Signal's --password-store, without
+ * which it can't unlock its messages). Read before the new one is in place:
+ * what the installed one's own entry says isn't theirs.
+ */
+export async function addedOptions(id: string): Promise<LaunchOptions | null> {
+  const text = await fs.readFile(entryFile(id), 'utf8').catch(() => null);
+  const tokens = execTokens(entryValues(text ?? '').get('Exec') ?? '');
+  const at = tokens.findIndex((arg) => arg === entryValue(execArg(appImageFile(id))) || arg === appImageFile(id));
+  if (at < 0) return null;
+  const { entry } = await appImageEntryAndIcon(appImageFile(id)).catch(() => ({ entry: null }));
+  return optionsAround(tokens, at, entry);
+}
+
+/**
+ * The options in a launcher the user made that runs an AppImage itself;
+ * null for one that runs something else (a script), whose options are its own.
+ */
+function launcherOptions(text: string, embedded: string | null): LaunchOptions | null {
+  const tokens = execTokens(entryValues(text).get('Exec') ?? '');
+  const at = tokens.findIndex((arg) => /\.appimage"?$/i.test(arg));
+  if (at < 0) return null;
+  const options = optionsAround(tokens, at, embedded);
+  const [env, ...set] = options.before;
+  const onlyEnv = env === undefined || (env === 'env' && set.every((arg) => /^[A-Za-z_]\w*=/.test(arg)));
+  return onlyEnv ? options : null;
+}
+
 /**
  * The desktop entry for an installed AppImage: its name, its icon, and what
  * its own entry says of it (the arguments its Exec gives the program, the
  * types it opens, the window class that ties its windows to it), running the
  * AppImage itself the way Din runs any (appimage-run where there is one, as
- * on DinOS). `marks` are Din's own keys.
+ * on DinOS). `marks` are Din's own keys; `options` what the user added to
+ * the one it replaces.
  */
 export function appImageEntry(options: {
   name: string;
@@ -114,23 +173,21 @@ export function appImageEntry(options: {
   icon: string | null;
   embedded: string | null;
   marks: Record<string, string>;
+  options?: LaunchOptions | null;
 }): string {
   const { name, file, icon, embedded, marks } = options;
   const own = entryValues(embedded ?? '');
   const program = [...(onPath('appimage-run') ? ['appimage-run'] : []), execArg(file)].join(' ');
-  // Its Exec's own program is inside the AppImage; its arguments (Electron's
-  // --no-sandbox, a %U) follow ours, as written.
-  let args = '';
-  const exec = own.get('Exec');
-  if (exec) {
-    const first = /^("(?:[^"\\]|\\.)*"|\S+)\s*/.exec(exec);
-    args = first && first[1] !== 'env' ? exec.slice(first[0].length) : (/%[UuFf]/.exec(exec)?.[0] ?? '');
-  }
+  const theirs = embeddedArgs(embedded);
+  const has = execTokens(theirs);
+  const added = options.options?.after.filter((arg) => !has.includes(arg)) ?? [];
+  const before = options.options?.before ?? [];
+  const exec = [...before, entryValue(program), ...added, ...(theirs ? [theirs] : [])].join(' ');
   const lines = [
     '[Desktop Entry]',
     'Type=Application',
     `Name=${entryValue(name)}`,
-    `Exec=${entryValue(program)}${args ? ` ${args}` : ''}`,
+    `Exec=${exec}`,
     `TryExec=${entryValue(file)}`,
     ...(icon ? [`Icon=${entryValue(icon)}`] : []),
     ...['Comment', 'Categories', 'Keywords', 'MimeType', 'StartupWMClass', VERSION_KEY].flatMap((key) => {
@@ -526,6 +583,9 @@ export function installAppImage(request: AppImageInstall, known: Map<string, Kno
       const was = entryValues(await fs.readFile(entryFile(id), 'utf8').catch(() => ''));
       let replaced = was.get(ENTRY_MARK) === id ? was.get(REPLACED_KEY) ?? null : null;
       const replacing = launcherFile && request.replaceLauncher ? launcherFile : null;
+      const options = replacing
+        ? launcherOptions(await fs.readFile(replacing, 'utf8'), embedded)
+        : installed ? await addedOptions(id) : null;
 
       await fs.chmod(staged, 0o755);
       await removeAppImageIcons(id);
@@ -546,6 +606,7 @@ export function installAppImage(request: AppImageInstall, known: Map<string, Kno
           ? embedded.replace(/^\[Desktop Entry\][^\n]*$/m, `$&\n${VERSION_KEY}=${info.version}`)
           : embedded,
         marks: { [ENTRY_MARK]: id, ...(replaced ? { [REPLACED_KEY]: replaced } : {}) },
+        options,
       }));
       if (old) forgetExtraction(old.sha256);
 

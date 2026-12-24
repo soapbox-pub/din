@@ -57,7 +57,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ipcMain, net } from 'electron';
 import {
-  appImageArch, appImageDir, appImageEntry, appImageFile, entryFile, removeAppImageIcons, STORE_MARK, writeAtomically,
+  addedOptions, appImageArch, appImageDir, appImageEntry, appImageFile, entryFile, removeAppImageIcons, STORE_MARK, writeAtomically,
 } from './appimages.mts';
 import { appImageEntryAndIcon } from './files.mts';
 
@@ -549,9 +549,10 @@ async function installAppImage(req: InstallRequest, progress: (p: FlatpakProgres
       await removeAppImageIcons(req.appId);
       const iconFile = icon ? path.join(appImageDir(), `${req.appId}.${icon.type === 'image/svg+xml' ? 'svg' : 'png'}`) : null;
       if (icon && iconFile) await writeAtomically(iconFile, icon.data);
+      const options = await addedOptions(req.appId);
       // A running copy keeps the file it started from.
       await fs.rename(staged, file);
-      await writeAtomically(entryFile(req.appId), appImageEntry({ name: req.name, file, icon: iconFile, embedded, marks: { [STORE_MARK]: req.appId } }));
+      await writeAtomically(entryFile(req.appId), appImageEntry({ name: req.name, file, icon: iconFile, embedded, marks: { [STORE_MARK]: req.appId }, options }));
     } finally {
       await fs.rm(staging, { recursive: true, force: true });
     }

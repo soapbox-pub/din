@@ -1091,6 +1091,19 @@ expose('nativeApps', {
   },
 
   /**
+   * Subscribe to launched apps' processes exiting, by app id: one that opened
+   * no window may have handed over to a copy already running. Returns an
+   * unsubscribe fn.
+   * @param {(appId: string) => void} callback
+   */
+  onLaunchEnded: (callback) => {
+    /** @param {unknown} _event @param {string} appId */
+    const handler = (_event, appId) => callback(appId);
+    ipcRenderer.on('native-apps:launch-ended', handler);
+    return () => ipcRenderer.removeListener('native-apps:launch-ended', handler);
+  },
+
+  /**
    * Subscribe to links native apps open (electron/open-uri.mts). Returns an
    * unsubscribe fn.
    * @param {(url: string) => void} callback

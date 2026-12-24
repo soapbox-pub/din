@@ -119,6 +119,11 @@ export interface NativeAppsBridge {
   openFile(appId: string, file: string): Promise<void>;
   /** Subscribe to installed-app changes. Returns an unsubscribe fn. */
   onChanged(callback: () => void): () => void;
+  /**
+   * Subscribe to the processes apps were launched as exiting, by app id.
+   * Returns an unsubscribe fn.
+   */
+  onLaunchEnded(callback: (appId: string) => void): () => void;
   /** Subscribe to links native apps open. Returns an unsubscribe fn. */
   onOpenUrl(callback: (url: string) => void): () => void;
   /**
@@ -248,9 +253,11 @@ export async function openInInstalledApp(file: string): Promise<boolean> {
   if (!bridge) return false;
   const [app] = await bridge.fileHandlers(file).catch(() => []);
   if (!app) return false;
+  startLaunching(app.id);
   try {
     await bridge.openFile(app.id, file);
   } catch (error) {
+    endLaunching(app.id);
     throw new Error(cleanNativeAppError(error), { cause: error });
   }
   return true;
