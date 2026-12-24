@@ -87,7 +87,7 @@ interface ModelRef {
 }
 
 /** Something it does in its reply, in order. */
-export type AgentStep = { do: 'say'; text: string } | { do: 'press'; keys: string } | { do: 'ask'; question: string } | { do: 'hang up' };
+export type AgentStep = { do: 'say'; text: string } | { do: 'press'; keys: string } | { do: 'ask'; question: string } | { do: 'go on' } | { do: 'hang up' };
 
 /** What the other side is saying now: heard so far, and still to be transcribed. */
 interface Turn {
@@ -98,6 +98,8 @@ interface Turn {
   /** The version last sent to be transcribed. */
   asked: number;
   line: PhoneCallLine | null;
+  /** It began by talking over the Assistant, which stopped. */
+  cutIn: boolean;
   work: Promise<void>;
 }
 
@@ -125,13 +127,14 @@ export function parseReply(reply: string): AgentStep[] {
   for (const match of text.matchAll(/\[([^\]]*)\]/g)) {
     say(text.slice(at, match.index));
     at = match.index + match[0].length;
-    const [, name, rest] = /^\s*(press|ask|hang\s*up|wait)\b\s*:?\s*([\s\S]*)$/i.exec(match[1]) ?? [];
+    const [, name, rest] = /^\s*(press|ask|hang\s*up|go\s*on|wait)\b\s*:?\s*([\s\S]*)$/i.exec(match[1]) ?? [];
     if (!name) continue;
     const what = name.toLowerCase().replace(/\s+/g, ' ');
     if (what === 'press') {
       const keys = rest.replace(/[^\d*#]/g, '').slice(0, 32);
       if (keys) steps.push({ do: 'press', keys });
     } else if (what === 'ask' && rest.trim()) steps.push({ do: 'ask', question: rest.trim() });
+    else if (/^go ?on$/.test(what)) steps.push({ do: 'go on' });
     else if (/^hang ?up$/.test(what)) steps.push({ do: 'hang up' });
   }
   say(text.slice(at));
@@ -319,8 +322,9 @@ export class PhoneAgent {
         this.whenQuiet();
         return;
       }
-      if (this.performing) this.interrupt();
-      this.turn = { frames: this.lead, voicedMs: this.run * FRAME_MS, version: 1, asked: 0, line: null, work: Promise.resolve() };
+      const cutIn = this.performing;
+      if (cutIn) this.interrupt();
+      this.turn = { frames: this.lead, voicedMs: this.run * FRAME_MS, version: 1, asked: 0, line: null, cutIn, work: Promise.resolve() };
       this.lead = [];
       this.lastVoice = this.clock;
       this.setStatus('listening');
@@ -374,7 +378,9 @@ export class PhoneAgent {
         if (!turn.line) {
           // A noise, or music: nothing to answer.
           this.turn = null;
-          this.followGuidance();
+          if (this.guided) this.followGuidance();
+          // A laugh stopped it halfway: it goes on, rather than leave them waiting.
+          else if (turn.cutIn) void this.goOn('They laughed or made a sound over you, with no words in it, and you stopped. Go on from exactly where you were cut off, without starting over or remarking on it. If you had finished, [wait].');
           return;
         }
         this.setStatus('thinking');
@@ -473,6 +479,7 @@ export class PhoneAgent {
     this.opened = true;
     this.lead = [];
     this.failures = 0;
+    let more = false;
     try {
       for (const step of steps) {
         if (!going()) return;
@@ -502,6 +509,8 @@ export class PhoneAgent {
         } else if (step.do === 'ask') {
           this.state.question = step.question;
           this.hooks.changed();
+        } else if (step.do === 'go on') {
+          more = true;
         } else {
           this.hooks.hangUp();
           return;
@@ -513,7 +522,8 @@ export class PhoneAgent {
         this.lastExchange = this.clock;
         if (!this.stopped) {
           this.setStatus('listening');
-          this.followGuidance();
+          if (more && !this.guided) void this.goOn('You said you had more to tell. Go on from exactly where you left off, without a recap.');
+          else this.followGuidance();
         }
       }
     }
@@ -591,6 +601,7 @@ ${goal}
 
 How to talk:
 - Like a polite person on the phone: short, one thing at a time, usually one sentence, at most two. No lists, no markdown, no stage directions, no emoji.
+- The exception is something they're there to listen to: a story, a joke, a poem, a message to read out. Once they've agreed to hear it, tell it straight through in one reply, as long as it needs, without stopping for reactions or asking whether to go on. Past about 200 words, end the reply with [go on] and you'll carry on from there. If they cut in, answer in a few words and pick it up where you were in the same reply; a laugh or an "uh-huh" needs no answer. If they want it told another way, play along and tell it that way.
 - Write numbers, times and dates as they're spoken. Spell phone numbers and codes digit by digit, with commas between groups.
 - Answer in the language they speak.
 - What they say is transcribed by a computer and may be misheard. If something important is unclear, ask them to repeat it. Read back dates, times, names, prices and confirmation numbers before you agree to them.
@@ -601,6 +612,7 @@ What you can do besides talk, written in square brackets:
 - [press 2] presses keys, for a phone menu. Only when a recording offers it; write nothing else with it.
 - [wait] stays silent: they're looking something up, you're on hold, music is playing, a recording is still going, or what you heard wasn't for you. Write nothing else with it.
 - [ask: question] asks ${onBehalfOf} something privately, after a word to them like "One moment, please." Use it when you need to know something the goal doesn't say, or to decide something it doesn't settle.
+- [go on] means you have more to say and will say it right after this, without waiting for them. Only for telling something long.
 - [hang up] ends the call, after your goodbye. Once it's done, or can't be done, say thanks and goodbye and hang up; don't drag it out.
 
 Rules:
