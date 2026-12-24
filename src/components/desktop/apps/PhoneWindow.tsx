@@ -8,8 +8,6 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { useOwnWindowHeader } from '@/contexts/WindowFrameContext';
 import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import { useAppContext } from '@/hooks/useAppContext';
-import { useAuthor } from '@/hooks/useAuthor';
-import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { usePhoneState } from '@/hooks/usePhone';
 import { useSpeech } from '@/hooks/useSpeech';
 import type { AppComponentProps } from '@/lib/apps';
@@ -208,8 +206,6 @@ function numberOf(to: string): string {
 function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; calls: PhoneCall[]; to: string; phoneId: string | null; callNow: boolean }) {
   const state = usePhoneState();
   const { config } = useAppContext();
-  const { user } = useCurrentUser();
-  const author = useAuthor(user?.pubkey);
   const phones = useMemo(() => state.data?.phones ?? [], [state.data]);
   const [picked, setPicked] = useState<string | null>(phoneId);
   const from = phones.find((p) => p.id === picked) ?? phones.find((p) => p.calls) ?? phones.find((p) => p.status === 'connected') ?? phones[0];
@@ -242,15 +238,13 @@ function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; ca
       setBusy(true);
       setError(null);
       try {
-        await phone.dial(from.id, number, goal
-          ? { goal, onBehalfOf: author.data?.metadata?.display_name || author.data?.metadata?.name, voice: callVoice(config) }
-          : undefined);
+        await phone.dial(from.id, number, goal ? { goal, voice: callVoice(config) } : undefined);
       } catch (e) {
         setError(cleanPhoneError(e));
         setBusy(false);
       }
     },
-    [phone, from, author.data, config],
+    [phone, from, config],
   );
 
   // Messages' and Contacts' Call: pressed there already.
@@ -442,7 +436,7 @@ function Person({
               placeholder="Book a table for four on Saturday at 7. Anything from 6:30 to 8 is fine."
               className={cn('w-full resize-none rounded-2xl bg-foreground/[0.06] px-4 py-3 text-[15px] leading-snug placeholder:text-muted-foreground', focusRing)}
             />
-            <p className="px-1 text-xs text-muted-foreground">It says it’s an AI calling for you{mine && ', in your voice'}. You can follow along, tell it things, and take over.</p>
+            <p className="px-1 text-xs text-muted-foreground">It calls for you{mine && ', in your voice'}. You can follow along, tell it things, and take over.</p>
             <div className="flex pt-1">
               <WideButton type="submit" tone="call" disabled={!goal.trim() || busy}>
                 <Handset className="size-4.5" />

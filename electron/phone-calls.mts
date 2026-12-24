@@ -512,7 +512,7 @@ export async function dial(phone: CallPhone, given: string, options: PhoneDialOp
   const { call } = live;
   if (goal) {
     live.agent = new PhoneAgent(
-      { goal, callee: call.name === number ? number : `${call.name} (${number})`, onBehalfOf: options.onBehalfOf?.trim() || 'the person I work for', voice: options.voice, model: options.model },
+      { goal, callee: call.name === number ? number : `${call.name} (${number})`, voice: options.voice, model: options.model },
       {
         changed: emit,
         press: async (keys) => {

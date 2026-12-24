@@ -1,6 +1,5 @@
 import { getPhoneDesktopBridge, type PhoneCall, type PhoneDevice } from '@/lib/phone';
 import { callName, callTranscript, describeCall, getCalls, isNumber, isOngoing, matchPeople, subscribeCalls } from '@/lib/phoneCalls';
-import { profileMetadataSchema, readProfileCache } from '@/lib/profileCache';
 import { callVoice, getSpeechState, hasMyVoice, refreshSpeech, removeMyVoice, setMyVoice, speak } from '@/lib/speech';
 import { CALL_VOICE_SAMPLE, MY_VOICE } from '@/shared/myVoice';
 import { formatAddress, phoneDigits } from '@/shared/phone';
@@ -40,16 +39,6 @@ async function whoTo(to: string, p: PhoneDevice): Promise<{ name: string; number
   if (found.length === 0) throw new CommandError(`Nobody on ${p.name} is called “${to}”; give a number`);
   if (found.length > 1) throw new CommandError(`“${to}” could be ${found.slice(0, 8).map((x) => `${x.name} ${formatAddress(x.number)}`).join(', ')}; give the number`);
   return found[0];
-}
-
-async function ownName(ctx: CommandContext): Promise<string | undefined> {
-  if (!ctx.pubkey) return undefined;
-  let metadata = readProfileCache(ctx.pubkey)?.metadata;
-  if (!metadata) {
-    const [event] = await ctx.query([{ kinds: [0], authors: [ctx.pubkey], limit: 1 }]).catch(() => []);
-    metadata = event ? profileMetadataSchema.safeParse(event.content).data : undefined;
-  }
-  return metadata?.display_name || metadata?.name || undefined;
 }
 
 /** Wait for a call to be over, and the Assistant's word on it if it made it. */
@@ -104,7 +93,6 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
     command('phone', 'call', 'Call someone (asks on screen first). With --goal the Assistant makes the call and talks for the user; the command waits, then says how it went', [
       { name: 'to', type: 'string', positional: true, help: 'A contact’s name or a number' },
       { name: 'goal', type: 'string', optional: true, help: 'Have the Assistant call, for this: what to get done, everything it may need to say (names, dates, what’s flexible), and what it mustn’t agree to. It asks the user on screen for what’s missing' },
-      { name: 'for', type: 'string', optional: true, help: 'With --goal, who it says it’s calling for (default: the account’s name)' },
       { name: 'model', type: 'string', optional: true, help: 'With --goal, the model it talks with, as provider/model (default: a fast one)' },
       { name: 'voice', type: 'string', optional: true, choices: ['din', 'mine'], help: 'With --goal, talk in Din’s voice or the user’s own (default: as din phone voice says)' },
       { name: 'wait', type: 'boolean', optional: true, help: 'Wait for the call to be over (default: with --goal; --no-wait not to)' },
@@ -113,7 +101,6 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       const p = await device(args.optString('phone'));
       const { name, number } = await whoTo(args.string('to'), p);
       const goal = args.optString('goal')?.trim();
-      const onBehalfOf = goal ? args.optString('for') ?? (await ownName(ctx)) : undefined;
       const chosen = args.optString('voice') as 'din' | 'mine' | undefined;
       await refreshSpeech();
       if (goal && chosen === 'mine') needMyVoice();
@@ -122,12 +109,12 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       const ok = await ctx.confirm({
         title: goal ? `Have the Assistant call ${shown}?` : `Call ${shown}?`,
         description: goal
-          ? `It says it’s an AI assistant${onBehalfOf ? ` calling for ${onBehalfOf}` : ''}${voice === MY_VOICE ? ', in your voice' : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
+          ? `The Assistant calls${voice === MY_VOICE ? ' in your voice' : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
           : `From ${p.name}, with the sound on this computer.`,
         action: 'Call',
       });
       if (!ok) throw new CommandError('You didn’t allow it');
-      const id = await call(phone().dial(p.id, number, goal ? { goal, onBehalfOf, voice, model: args.optString('model') } : undefined));
+      const id = await call(phone().dial(p.id, number, goal ? { goal, voice, model: args.optString('model') } : undefined));
       if (!(args.optBool('wait') ?? !!goal)) return { data: { id }, text: `Calling ${name}` };
       const c = await finished(id, ctx);
       const transcript = callTranscript(c);

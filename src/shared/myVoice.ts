@@ -15,4 +15,4 @@ export interface MyVoice {
 export const MY_VOICE = 'my-voice';
 
 /** What a sample of the Assistant's voice on calls says. */
-export const CALL_VOICE_SAMPLE = 'Hi, this is an AI assistant calling to book a table for two on Friday at seven. Any time between six thirty and eight is fine.';
+export const CALL_VOICE_SAMPLE = 'Hi, I’m calling to book a table for two on Friday at seven. Any time between six thirty and eight is fine.';

@@ -742,7 +742,7 @@ function dialArg(v: unknown): PhoneDialOptions {
     if (typeof value !== 'string' || value.length > max) throw new Error('That call can’t be made.');
     return value;
   };
-  return { goal: text('goal', 8000), onBehalfOf: text('onBehalfOf', 200)?.replace(/\s+/g, ' '), voice: text('voice', 64), model: text('model', 200) };
+  return { goal: text('goal', 8000), voice: text('voice', 64), model: text('model', 200) };
 }
 
 function callArg(id: unknown): string {

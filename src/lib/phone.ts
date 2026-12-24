@@ -189,8 +189,6 @@ export interface PhoneCall {
 export interface PhoneDialOptions {
   /** The Assistant makes the call, for this. */
   goal?: string;
-  /** Who it says it's calling for. */
-  onBehalfOf?: string;
   /** The voice it speaks in: Kokoro's id, or MY_VOICE (src/shared/myVoice.ts). */
   voice?: string;
   /** The model it thinks with, as provider/model. */

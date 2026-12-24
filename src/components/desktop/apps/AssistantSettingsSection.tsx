@@ -461,7 +461,7 @@ function MyVoiceSetting() {
           </Label>
           <p className="text-xs text-muted-foreground">
             {recorded
-              ? 'The Assistant still says it’s an AI calling for you. Your recording stays on this computer.'
+              ? 'Your recording stays on this computer.'
               : 'Copied from a recording of you alone, talking for 20 seconds. It stays on this computer.'}
           </p>
         </div>
