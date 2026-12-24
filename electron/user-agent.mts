@@ -15,16 +15,38 @@
 // got a clearance that didn't fit it: ticking the box reloaded the page to
 // the same challenge, forever (getalby.com's sign-in). So the app's user agent
 // is Chrome's, and every session but the browser's is given Electron's back.
+//
+// Google's sign-in is the exception: it tells an Electron browser that says
+// it's Chrome from Chrome, and turns it away once an email is entered ("This
+// browser or app may not be secure"), while one that says it's Electron may
+// sign in (tried on Electron 45). So requests to its host say what Din is
+// (GOOGLE_SIGN_IN_HOST, sayElectronToGoogle).
 
 import { app } from 'electron';
 
 const ELECTRON_TOKENS = /\s(Electron|din)\/\S+/gi;
 
 /** Electron's own user agent, as it was before any of this. */
-const electronUserAgent = app.userAgentFallback;
+export const electronUserAgent = app.userAgentFallback;
 
 /** The same user agent, saying it's Chrome. */
 export const chromeUserAgent = electronUserAgent.replace(ELECTRON_TOKENS, '');
+
+/** The host of Google's sign-in, which hears Electron's user agent. */
+export const GOOGLE_SIGN_IN_HOST = 'accounts.google.com';
+
+/**
+ * Has a request to Google's sign-in say it's from Electron, changing `headers`
+ * in place, and says whether it was one; for a session.webRequest
+ * onBeforeSendHeaders listener. The persistent session's requests are changed
+ * by the ad blocker's extension instead (adblock-extension/background.js).
+ */
+export function sayElectronToGoogle(url: string, headers: Record<string, string>): boolean {
+  if (!url.startsWith(`https://${GOOGLE_SIGN_IN_HOST}/`)) return false;
+  for (const name of Object.keys(headers)) if (name.toLowerCase() === 'user-agent') delete headers[name];
+  headers['User-Agent'] = electronUserAgent;
+  return true;
+}
 
 /**
  * Makes Chrome's user agent the app's, for frames whose session doesn't give

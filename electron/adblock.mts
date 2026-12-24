@@ -44,6 +44,7 @@ import { parse as parseDomain } from 'tldts-experimental';
 import { stripTrackingParams } from './tracking-params.mts';
 import { ENGINE_BUILD } from './adblock-build.mts';
 import { HeaderFilters, electronHeaders, type HeaderRule } from './adblock-headers.mts';
+import { electronUserAgent } from './user-agent.mts';
 import { referrerForFrame } from './youtube-embed.mts';
 
 const require = createRequire(import.meta.url);
@@ -586,6 +587,9 @@ export function setupAdblock(options: {
   ipcMain.handle('adblock-ext:settings', (event) => {
     if (!isExtensionSender(event)) throw new Error('adblock: unauthorized sender');
     return settings;
+  });
+  ipcMain.on('adblock-ext:electronUserAgent', (event) => {
+    event.returnValue = isExtensionSender(event) ? electronUserAgent : null;
   });
   ipcMain.on('adblock-ext:embedReferrer', (event, frameId: unknown) => {
     event.returnValue = isExtensionSender(event) ? referrerForFrame(frameId) : null;

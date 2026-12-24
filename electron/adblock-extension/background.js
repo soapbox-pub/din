@@ -150,6 +150,25 @@ chrome.webRequest.onBeforeRequest.addListener(
   ['blocking'],
 );
 
+// Google's sign-in turns away an Electron browser that says it's Chrome, and
+// lets in one that says it's Electron, so requests to it say so, whatever the
+// ad blocker's settings (see electron/user-agent.mts, which does the same for
+// private windows).
+const GOOGLE_SIGN_IN = 'https://accounts.google.com/';
+const electronUserAgent = dinAdblock.electronUserAgent();
+if (electronUserAgent) {
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    (details) => ({
+      requestHeaders: [
+        ...(details.requestHeaders ?? []).filter((h) => h.name.toLowerCase() !== 'user-agent'),
+        { name: 'User-Agent', value: electronUserAgent },
+      ],
+    }),
+    { urls: [`${GOOGLE_SIGN_IN}*`] },
+    ['blocking', 'requestHeaders'],
+  );
+}
+
 // Pages and frames get the client hints Chrome sends with them and Electron
 // leaves off (see electron/client-hints.mts, which does the same for the
 // in-memory sessions), whatever the ad blocker's settings: they're this
@@ -167,6 +186,7 @@ const clientHints = (() => {
 if (clientHints) {
   chrome.webRequest.onBeforeSendHeaders.addListener(
     (details) => {
+      if (details.url.startsWith(GOOGLE_SIGN_IN)) return {};
       const headers = details.requestHeaders ?? [];
       if (headers.some((h) => h.name.toLowerCase() === 'sec-ch-ua')) return {};
       return { requestHeaders: [...headers, ...clientHints] };

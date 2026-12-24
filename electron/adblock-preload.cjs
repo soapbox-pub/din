@@ -53,6 +53,13 @@ if (location.origin === EXTENSION_ORIGIN) {
      */
     embedReferrer: (frameId) => ipcRenderer.sendSync('adblock-ext:embedReferrer', frameId),
 
+    /**
+     * Electron's own user agent, for Google's sign-in (electron/user-agent.mts):
+     * this session's, and so this page's, is Chrome's.
+     * @returns {string | null}
+     */
+    electronUserAgent: () => ipcRenderer.sendSync('adblock-ext:electronUserAgent'),
+
     /** @param {(settings: { enabled: boolean, allowlist: string[] }) => void} callback */
     onSettings: (callback) => {
       ipcRenderer.on('adblock-ext:settings', (_event, settings) => callback(settings));
