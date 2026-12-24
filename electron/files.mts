@@ -1421,8 +1421,8 @@ async function readIconFile(file: string): Promise<AppImageIcon | null> {
   }
 }
 
-/** The icon file `name` in the AppImage, following links inside it. */
-async function appImageIconAt(file: string, dest: string, name: string, extracted: boolean): Promise<AppImageIcon | null> {
+/** Where the file `name` in the AppImage was extracted to in `dest`, following links inside it. */
+async function appImageFileAt(file: string, dest: string, name: string, extracted: boolean): Promise<string | null> {
   let current = name;
   for (let hop = 0; hop <= MAX_ICON_LINKS; hop++) {
     if (!extracted || hop > 0) await extractFromAppImage(file, dest, [current]);
@@ -1433,12 +1433,18 @@ async function appImageIconAt(file: string, dest: string, name: string, extracte
     } catch {
       return null;
     }
-    if (link === null) return readIconFile(out);
+    if (link === null) return out;
     const next = appDirLink(current, link);
     if (!next) return null;
     current = next;
   }
   return null;
+}
+
+/** The icon file `name` in the AppImage, following links inside it. */
+async function appImageIconAt(file: string, dest: string, name: string, extracted: boolean): Promise<AppImageIcon | null> {
+  const found = await appImageFileAt(file, dest, name, extracted);
+  return found ? readIconFile(found) : null;
 }
 
 /** The Icon= of the first desktop entry at the top of the extracted folder. */
@@ -1495,24 +1501,29 @@ function findAppImageIcon(file: string): Promise<AppImageIcon | null> {
 
 /**
  * An AppImage's own desktop entry (the first at the top of its folder, as
- * text) and its icon, for the entry Din writes for one it installs
- * (electron/nostr-appimages.mts). Either may be null.
+ * text, and its file name) and its icon, for the entry Din writes for one it
+ * installs (electron/appimages.mts). Any may be null.
  */
-export function appImageEntryAndIcon(file: string): Promise<{ entry: string | null; icon: AppImageIcon | null }> {
+export function appImageEntryAndIcon(file: string): Promise<{ entry: string | null; entryName: string | null; icon: AppImageIcon | null }> {
   return withAppImageTop(file, async (dest) => {
     let entry: string | null = null;
+    let entryName: string | null = null;
     const names = (await fsp.readdir(dest).catch(() => [] as string[])).filter((n) => n.endsWith('.desktop')).sort();
     for (const name of names) {
       try {
-        const stats = await fsp.lstat(path.join(dest, name));
+        // Often a link to the one in usr/share/applications.
+        const found = await appImageFileAt(file, dest, name, true);
+        if (!found) continue;
+        const stats = await fsp.lstat(found);
         if (!stats.isFile() || stats.size > 64 * 1024) continue;
-        entry = await fsp.readFile(path.join(dest, name), 'utf8');
+        entry = await fsp.readFile(found, 'utf8');
+        entryName = name;
         break;
       } catch {
         // Next one.
       }
     }
-    return { entry, icon: await iconInExtracted(file, dest) };
+    return { entry, entryName, icon: await iconInExtracted(file, dest) };
   });
 }
 

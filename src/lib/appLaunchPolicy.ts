@@ -1,3 +1,4 @@
+import { INSTALL_APPIMAGE_APP_ID } from '@/lib/appImages';
 import type { AppDefinition } from '@/lib/apps';
 import type { Permission } from '@/sdk/din';
 import { PHONE_WINDOW_APP_ID } from '@/lib/phoneWindow';
@@ -62,6 +63,8 @@ const DESKTOP_WINDOWS: Record<string, { params: readonly string[]; needs?: Permi
   // Calling someone, from Messages and Contacts, which may text them too: the window that opens is the call.
   [PHONE_WINDOW_APP_ID]: { params: ['to', 'phoneId', 'call', 'at'], needs: 'phone' },
   [SIGNATURE_WINDOW_APP_ID]: { params: ['operation'], opener: 'file-browser' },
+  // Files' Install… on an AppImage, which it hands over.
+  [INSTALL_APPIMAGE_APP_ID]: { params: ['at'], opener: 'file-browser' },
 };
 
 /**

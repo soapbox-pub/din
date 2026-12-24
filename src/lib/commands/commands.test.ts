@@ -20,6 +20,7 @@ function context(config: Partial<AppConfig> = {}): CommandContext & { config: Ap
     actions: {} as CommandContext['actions'],
     apps: {} as CommandContext['apps'],
     setAppPinned: vi.fn(),
+    replacePin: vi.fn(),
     widgets: {} as CommandContext['widgets'],
     desktopIcons: {} as CommandContext['desktopIcons'],
     workspaces: {},

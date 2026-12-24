@@ -56,6 +56,7 @@ import { appsDockedAs, windowTile, type AppDefinition } from '@/lib/apps';
 import { registerDockTile } from '@/lib/dockTiles';
 import { clickTile, cycleTile, type DockControls, type DockWindow } from '@/lib/dockTileActions';
 import { getFsBridge } from '@/lib/fs';
+import { isUnlistedAppId } from '@/lib/nativeApps';
 import { barItemPosition, TASKBAR_ALIGNMENTS, type TaskbarAlignment, type TaskbarItem } from '@/lib/taskbarItems';
 import { isTaskbarVertical, TASKBAR_POSITIONS, TASKBAR_STYLES } from '@/lib/taskbarStyles';
 import { cn } from '@/lib/utils';
@@ -493,7 +494,10 @@ function TaskButtons({ sizes, separate, alignment, unpinnedOrder, setUnpinnedOrd
         setUnpinnedOrder(order);
       }
     },
-    constrain: (appId, to) => (pinned.includes(appId) ? Math.min(to, pinnedIds.length - 1) : to),
+    constrain: (appId, to) =>
+      pinned.includes(appId)
+        ? Math.min(to, pinnedIds.length - 1)
+        : isUnlistedAppId(appId) ? Math.max(to, pinnedIds.length) : to,
     axis: sizes.vertical ? 'y' : 'x',
   });
   const { register } = reorder;

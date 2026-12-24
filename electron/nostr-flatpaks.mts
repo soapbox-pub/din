@@ -43,18 +43,22 @@
 // (<id>.desktop, so the launcher has it under the same id a Flatpak's
 // would be) that runs it the way Din runs any AppImage (appimage-run where
 // there is one). An app is installed one way at a time: the other is
-// refused until it's removed.
+// refused until it's removed. One the user installs from a file is kept the
+// same way (electron/appimages.mts, whose code this shares).
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
 
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import fsSync, { constants as fsConstants, createWriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ipcMain, net } from 'electron';
+import {
+  appImageArch, appImageDir, appImageEntry, appImageFile, entryFile, removeAppImageIcons, STORE_MARK, writeAtomically,
+} from './appimages.mts';
 import { appImageEntryAndIcon } from './files.mts';
 
 /** The user remote Din's own repository is added as. */
@@ -117,11 +121,6 @@ function dataHome(): string {
 const base = (): string => path.join(dataHome(), 'din/flatpak');
 const repoDir = (): string => path.join(base(), 'repo');
 const stateFile = (): string => path.join(base(), 'installed.json');
-const appImageDir = (): string => path.join(dataHome(), 'din/appimages');
-const appImageFile = (appId: string): string => path.join(appImageDir(), `${appId}.AppImage`);
-const entryFile = (appId: string): string => path.join(dataHome(), 'applications', `${appId}.desktop`);
-/** The key in a desktop entry Din wrote for an AppImage it installed, naming the app. */
-const ENTRY_MARK = 'X-Din-Nostr-App';
 
 /** This computer's Flatpak arch, and the NIP-82 platform it runs. */
 function arch(): { flatpak: string; platform: string } | null {
@@ -511,117 +510,10 @@ async function uninstall(appId: unknown, progress: (p: FlatpakProgress) => void,
 // AppImages
 // ---------------------------------------------------------------------------
 
-/** ELF machines (e_machine) by Flatpak arch name. */
-const ELF_MACHINES: Record<number, string> = { 0x3e: 'x86_64', 0xb7: 'aarch64' };
-
-/**
- * The arch an AppImage is built for, or null when the file isn't one: an
- * ELF executable (its runtime) with the AppImage magic, "AI" and its type,
- * at byte 8.
- */
-async function appImageArch(file: string): Promise<string | null> {
-  const handle = await fs.open(file, 'r');
-  try {
-    const head = Buffer.alloc(20);
-    const { bytesRead } = await handle.read(head, 0, head.length, 0);
-    if (bytesRead < head.length || !head.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) return null;
-    if (head[8] !== 0x41 || head[9] !== 0x49 || (head[10] !== 1 && head[10] !== 2)) return null;
-    // e_machine, in the file's byte order (EI_DATA: 1 little-endian).
-    const machine = head[5] === 1 ? head.readUInt16LE(18) : head.readUInt16BE(18);
-    return ELF_MACHINES[machine] ?? `machine ${machine}`;
-  } finally {
-    await handle.close();
-  }
-}
-
-/** Whether a program is on PATH, as a desktop entry's Exec finds it. */
-function onPath(command: string): boolean {
-  return (process.env.PATH ?? '').split(':').some((dir) => {
-    if (!dir) return false;
-    try {
-      fsSync.accessSync(path.join(dir, command), fsConstants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
-/** The [Desktop Entry] group's keys, as written. */
-function entryValues(text: string): Map<string, string> {
-  const values = new Map<string, string>();
-  let inEntry = false;
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('[')) {
-      if (inEntry) break;
-      inEntry = line === '[Desktop Entry]';
-      continue;
-    }
-    const eq = line.indexOf('=');
-    if (inEntry && eq > 0) values.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim().replace(/\p{Cc}/gu, ''));
-  }
-  return values;
-}
-
-/** A string as a desktop entry's value. */
-const entryValue = (text: string): string => text.replace(/\\/g, '\\\\');
-
-/** A program's path as an argument in Exec, quoted. */
-const execArg = (arg: string): string => `"${arg.replace(/[\\"`$]/g, '\\$&')}"`;
-
-/**
- * The desktop entry for an installed AppImage: its name as the store has it,
- * its icon, and what its own entry says of it (the arguments its Exec gives
- * the program, the types it opens, the window class that ties its windows
- * to it), running the AppImage itself the way Din runs any (appimage-run
- * where there is one, as on DinOS).
- */
-function appImageEntry(req: InstallRequest, file: string, icon: string | null, embedded: string | null): string {
-  const own = entryValues(embedded ?? '');
-  const program = [...(onPath('appimage-run') ? ['appimage-run'] : []), execArg(file)].join(' ');
-  // Its Exec's own program is inside the AppImage; its arguments (Electron's
-  // --no-sandbox, a %U) follow ours, as written.
-  let args = '';
-  const exec = own.get('Exec');
-  if (exec) {
-    const first = /^("(?:[^"\\]|\\.)*"|\S+)\s*/.exec(exec);
-    args = first && first[1] !== 'env' ? exec.slice(first[0].length) : (/%[UuFf]/.exec(exec)?.[0] ?? '');
-  }
-  const lines = [
-    '[Desktop Entry]',
-    'Type=Application',
-    `Name=${entryValue(req.name)}`,
-    `Exec=${entryValue(program)}${args ? ` ${args}` : ''}`,
-    `TryExec=${entryValue(file)}`,
-    ...(icon ? [`Icon=${entryValue(icon)}`] : []),
-    ...['Comment', 'Categories', 'Keywords', 'MimeType', 'StartupWMClass'].flatMap((key) => {
-      const value = own.get(key);
-      return value ? [`${key}=${value}`] : [];
-    }),
-    'Terminal=false',
-    `${ENTRY_MARK}=${req.appId}`,
-    '',
-  ];
-  return lines.join('\n');
-}
-
 /** Whether the entry at `file` is the one Din wrote for this app (or there's none). */
 async function entryIsOurs(appId: string): Promise<boolean> {
   const text = await fs.readFile(entryFile(appId), 'utf8').catch(() => null);
-  return text === null || text.split('\n').some((line) => line.trim() === `${ENTRY_MARK}=${appId}`);
-}
-
-async function removeAppImageIcons(appId: string): Promise<void> {
-  for (const ext of ['png', 'svg']) await fs.rm(path.join(appImageDir(), `${appId}.${ext}`), { force: true });
-}
-
-async function writeAtomically(file: string, data: string | Buffer): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.din-tmp`;
-  await fs.writeFile(tmp, data);
-  await fs.rename(tmp, file);
+  return text === null || text.split('\n').some((line) => line.trim() === `${STORE_MARK}=${appId}`);
 }
 
 async function installAppImage(req: InstallRequest, progress: (p: FlatpakProgress) => void, changed: () => void): Promise<InstalledFlatpak> {
@@ -659,7 +551,7 @@ async function installAppImage(req: InstallRequest, progress: (p: FlatpakProgres
       if (icon && iconFile) await writeAtomically(iconFile, icon.data);
       // A running copy keeps the file it started from.
       await fs.rename(staged, file);
-      await writeAtomically(entryFile(req.appId), appImageEntry(req, file, iconFile, embedded));
+      await writeAtomically(entryFile(req.appId), appImageEntry({ name: req.name, file, icon: iconFile, embedded, marks: { [STORE_MARK]: req.appId } }));
     } finally {
       await fs.rm(staging, { recursive: true, force: true });
     }

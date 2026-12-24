@@ -100,6 +100,7 @@ import { guestElements, guestsAvailable, isGuestFullscreen } from '@/platform/gu
 import { GuestSurface, type GuestSurfaceHandle } from '@/platform/GuestSurface';
 import type { AppComponentProps } from '@/lib/apps';
 import { saveWindowState, wasRestored, windowStateOf } from '@/lib/windowSession';
+import { runProgramFile } from '@/lib/appImages';
 import { appLaunchParams } from '@/lib/appLaunchPolicy';
 import type { AssistantSettings, DinManifest, FrameStyle, MenuItem, Menu, Permission, Rect, WindowChrome } from '@/sdk/din';
 import type { FromApp, HandleData, Hello, LaunchData, MediaReport, SpeechErrorCode, Method, Push, Requests, WindowState } from '@/sdk/protocol';
@@ -521,7 +522,7 @@ export function DinAppFrame({ appId, manifest, windowId, params }: Props) {
           const native = getNativeAppsBridge();
           if (g.kind === 'file' && isProgram(name)) {
             need('fs');
-            if (native) await native.runProgram(g.path);
+            await runProgramFile(g.path, live.current.actions.open);
           } else if (typeof app === 'string' && g.kind === 'file') {
             need('fs');
             if (native) await native.openFile(app, g.path);

@@ -1888,6 +1888,11 @@ function FileBrowserTab({
                       {single && isProgram(single.name) ? 'Run' : 'Open'}
                       <ContextMenuShortcut>Enter</ContextMenuShortcut>
                     </ContextMenuItem>
+                    {single?.kind === 'file' && !isTrash && single.name.toLowerCase().endsWith('.appimage') && (
+                      <ContextMenuItem onSelect={() => openIn('install-appimage', pathsOf([single.name]), { at: Date.now() })}>
+                        Install…
+                      </ContextMenuItem>
+                    )}
                     {single?.name.includes('/') && (
                       <ContextMenuItem onSelect={() => showInFolder(single.name)}>Show in Enclosing Folder</ContextMenuItem>
                     )}

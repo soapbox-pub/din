@@ -4,11 +4,14 @@ import { useNotificationCenter } from '@/lib/notificationCenter';
 import { useAppBadges, type AppBadge } from '@/lib/appBadges';
 import { useAppContext } from '@/hooks/useAppContext';
 import { hiddenBadges } from '@/lib/hiddenBadges';
+import { isUnlistedAppId } from '@/lib/nativeApps';
 
 /** Apps kept in the Dock (or taskbar) out of the box. */
 const DEFAULT_PINNED = ['file-browser', 'settings', 'customize', 'web-browser', 'app-store'];
 
-const PinnedAppsSchema = z.array(z.string());
+// Without programs that aren't installed, which could be pinned once: those
+// pins opened nothing after a restart.
+const PinnedAppsSchema = z.array(z.string()).transform((ids) => ids.filter((id) => !isUnlistedAppId(id)));
 
 /**
  * The apps pinned to the Dock, in order, which the taskbar shares. They
@@ -24,9 +27,16 @@ export function usePinnedApps() {
   );
 }
 
+/** The pins with an app kept or not (switched, by default). One that isn't installed can't be kept. */
 export function withAppPinned(pins: string[], appId: string, keep = !pins.includes(appId)): string[] {
   if (!keep) return pins.filter((id) => id !== appId);
-  return pins.includes(appId) ? pins : [...pins, appId];
+  return pins.includes(appId) || isUnlistedAppId(appId) ? pins : [...pins, appId];
+}
+
+/** The pins with one app in another's place, where that was pinned. */
+export function replacePin(pins: string[], from: string, to: string): string[] {
+  if (from === to || !pins.includes(from)) return pins;
+  return pins.filter((id) => id !== to).map((id) => (id === from ? to : id));
 }
 
 /**

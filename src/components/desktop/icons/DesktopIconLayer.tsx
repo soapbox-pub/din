@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
-import { AppWindow, ClipboardCopy, CloudUpload, FolderOpen, Pencil, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
+import { AppWindow, ClipboardCopy, CloudUpload, FolderOpen, PackagePlus, Pencil, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -24,6 +24,7 @@ import { cleanFsError, decodedImageUrl, localFileUrl } from '@/lib/fs';
 import { uploadWindowParams } from '@/lib/blossomUpload';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { entryApp } from '@/lib/openPath';
+import { INSTALL_APPIMAGE_APP_ID, installAppImageParams, isAppImage } from '@/lib/appImages';
 import type { AppDefinition } from '@/lib/apps';
 import { NATIVE_APP_ICON } from '@/lib/appIcons';
 import { getNativeAppsBridge, isProgram } from '@/lib/nativeApps';
@@ -302,6 +303,11 @@ function DesktopIconTile({
           <SquareArrowOutUpRight aria-hidden /> Open
           <ContextMenuShortcut>Enter</ContextMenuShortcut>
         </ContextMenuItem>
+        {single && !folder && isAppImage(icon.name) && (
+          <ContextMenuItem onSelect={() => openWindow(INSTALL_APPIMAGE_APP_ID, installAppImageParams(icon.path))}>
+            <PackagePlus aria-hidden /> Install…
+          </ContextMenuItem>
+        )}
         <OpenWithSub
           apps={openWithApps}
           path={single && !icon.entry && !folder && !isProgram(icon.name) ? icon.path : null}

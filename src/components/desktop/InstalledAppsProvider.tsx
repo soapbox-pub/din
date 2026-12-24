@@ -227,8 +227,9 @@ function nativeAppToDefinition(app: NativeApp): AppDefinition {
     icon: app.icon ?? NATIVE_APP_ICON,
     component: NativeWindowView,
     native: true,
+    ...(app.appImage ? { appImage: app.appImage } : {}),
     // A Windows program in Din's prefix runs on Wine.
-    ...(app.uninstallable ? { feature: 'windows' } : {}),
+    ...(app.uninstallable && !app.appImage ? { feature: 'windows' } : {}),
     terminal: app.terminal,
     keywords: [...app.keywords, ...app.categories],
     // Desktop entries can't say which kinds they show.

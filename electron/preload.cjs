@@ -1019,9 +1019,30 @@ expose('nativeApps', {
   /**
    * Run a program file by absolute path: a Windows program (.exe, .msi,
    * .bat, .lnk) through Wine (electron/windows-apps.mts), or an AppImage.
+   * Resolves 'ask' instead of running an AppImage that's neither installed
+   * nor one the user has chosen to open as it is.
    * @param {string} file
    */
   runProgram: (file) => ipcRenderer.invoke('native-apps:run-program', file),
+
+  /**
+   * What an AppImage is, and what installing it would do, without running it.
+   * @param {string} file
+   */
+  inspectAppImage: (file) => ipcRenderer.invoke('native-apps:inspect-appimage', file),
+
+  /**
+   * Run an AppImage from where it is, now and from now on.
+   * @param {string} file
+   */
+  openAppImage: (file) => ipcRenderer.invoke('native-apps:open-appimage', file),
+
+  /**
+   * Install an AppImage as inspected (electron/appimages.mts), or replace
+   * the installed one with it.
+   * @param {{ file: string, sha256: string, replaceLauncher?: boolean, allowSignerChange?: boolean }} request
+   */
+  installAppImage: (request) => ipcRenderer.invoke('native-apps:install-appimage', request),
 
   /**
    * Force quit the program that owns a window (by its pid), for windows
@@ -1031,7 +1052,8 @@ expose('nativeApps', {
   forceQuit: (pid) => ipcRenderer.invoke('native-apps:force-quit', pid),
 
   /**
-   * Uninstall a Windows program installed in Din's prefix, by its own
+   * Uninstall an AppImage installed from a file, or a Windows program
+   * installed in Din's prefix, by its own
    * uninstaller, or take away its shortcut where it has none.
    * @param {string} appId
    */

@@ -23,6 +23,7 @@ import {
 } from '@/lib/screenRecorder';
 import { builtinWidget, builtinWidgets, widgetTitle, WIDGET_SIZES, type WidgetSize } from '@/lib/widgets';
 import { websiteLabel } from '@/lib/nsiteApps';
+import { inspectAppImage, installAppImage } from '@/lib/appImages';
 import { getNativeAppsBridge, resetWindowsApps, WINDOWS_RESET_CONSEQUENCE } from '@/lib/nativeApps';
 import { reopenSkippedSession } from '@/lib/windowSession';
 import { getAppsBridge } from '@/lib/dinApps';
@@ -221,6 +222,45 @@ export const appsArea: Area = {
       return {
         data: { id: opened.appId, name, path: opened.path, added: !already },
         text: already ? `${name} is already in the launcher (${opened.appId})` : `Added ${name} (${opened.appId}) from ${opened.path}`,
+      };
+    }),
+    command('apps', 'install-appimage', 'Install an AppImage from a file, or update the installed one with it, as Install in its window does (asks on screen first only if the installed one is signed and this one isn’t by the same key)', [
+      { name: 'file', type: 'path', positional: true, help: 'The .AppImage; one in Downloads moves from there, one anywhere else is copied' },
+      { name: 'replace-launcher', type: 'boolean', optional: true, help: 'Replace a launcher you made for the app yourself (uninstalling the app brings it back)' },
+      { name: 'inspect', type: 'boolean', optional: true, help: 'Only say what it is, who signed it and what installing it would do' },
+      { name: 'open', type: 'boolean', optional: true, help: 'Open it once it’s installed' },
+    ], async (args, ctx) => {
+      need(getNativeAppsBridge(), 'AppImages');
+      const info = await call(inspectAppImage(args.string('file')));
+      const { icon: _icon, ...data } = info;
+      if (args.optBool('inspect')) return { data };
+      if (info.problem) throw new CommandError(info.problem);
+      const appId = `native:${info.id}`;
+      const version = info.version ? ` ${info.version}` : '';
+      if (info.installed?.same) {
+        if (args.optBool('open')) ctx.actions.open(appId);
+        return { data: { id: appId, name: info.name, version: info.version }, text: `${info.name}${version} is already installed (${appId})` };
+      }
+      const replaceLauncher = args.optBool('replace-launcher') ?? false;
+      if (info.launcher?.required && !replaceLauncher) {
+        throw new CommandError(`You have your own launcher for ${info.launcher.name} (it runs ${info.launcher.command}) where this one goes; --replace-launcher puts this one in its place`);
+      }
+      if (info.installed?.signerChanged) {
+        const ok = await ctx.confirm({
+          title: `Replace ${info.installed.name}?`,
+          description: `A command asked to replace it with ${info.path}. The ${info.installed.name} you have is signed, and this one isn’t signed with the same key, so it may not be from the same people.`,
+          action: 'Replace',
+          destructive: true,
+        });
+        if (!ok) throw new CommandError('You didn’t allow it');
+      }
+      const done = await call(installAppImage({ file: info.path, sha256: info.sha256, replaceLauncher, allowSignerChange: info.installed?.signerChanged }));
+      if (done.replaced) ctx.replacePin(done.replaced, done.appId);
+      if (args.optBool('open')) ctx.actions.open(done.appId);
+      const kept = info.launcher && !replaceLauncher ? `. Your own launcher for ${info.launcher.name} is still there too; --replace-launcher replaces it` : '';
+      return {
+        data: { id: done.appId, name: done.name, version: info.version },
+        text: `${info.installed ? 'Replaced' : 'Installed'} ${done.name}${version} (${done.appId})${kept}`,
       };
     }),
     command('apps', 'info', 'An app’s info, as its App Info window shows it: what it is, where it’s from, what it may do, what it does while closed and what it opens', [

@@ -12,6 +12,7 @@
  * launching one notifies the user why it can't start.
  */
 
+import type { AppImageInfo, AppImageInstallRequest, InstalledAppImage } from '@/lib/appImages';
 import { endLaunching, startLaunching } from '@/lib/appLaunches';
 import { closeNotification, notify } from '@/lib/notificationCenter';
 import { cleanPackageError, getSystemPackagesBridge, type SystemPackagesBridge } from '@/lib/systemPackages';
@@ -19,6 +20,16 @@ import { notifyWithFeature } from '@/lib/featureNotifications';
 
 /** Registry id prefix for native apps, e.g. `native:org.gnome.Calculator`. */
 export const NATIVE_APP_PREFIX = 'native:';
+
+/**
+ * Whether an app is on the desktop only because it's running: an AppImage or
+ * .exe opened from its file, a `nix run` program, a Steam game
+ * (electron/native-apps.mts' UNLISTED_MARK). Nothing opens it once it's
+ * closed, so it can't be pinned.
+ */
+export function isUnlistedAppId(appId: string): boolean {
+  return appId.startsWith(`${NATIVE_APP_PREFIX}+`);
+}
 
 /** Whether an app registry id belongs to a native (non-Din) application. */
 export function isNativeAppId(appId: string): boolean {
@@ -46,8 +57,10 @@ export interface NativeApp {
   terminal?: boolean;
   /** URL schemes it opens (its desktop entry's x-scheme-handler types), e.g. ["nostr"]. */
   schemes?: string[];
-  /** A Windows program installed in Din's prefix, which Din can uninstall. */
+  /** One Din can uninstall: a Windows program in its prefix, or an AppImage it installed from a file. */
   uninstallable?: boolean;
+  /** The AppImage it runs: installed from a file, or (`isUnlistedAppId`) wherever that is. */
+  appImage?: string;
 }
 
 /** What `list()` reports. */
@@ -73,12 +86,21 @@ export interface NativeAppsBridge {
    * Run a program file by absolute path: a Windows program (.exe, .msi,
    * .bat, .lnk) through Wine, set up on first use, or an AppImage. Rejects
    * with a user-facing message when it can't (e.g. Wine isn't installed).
+   * 'ask' is an AppImage it didn't run, for the user to say what to do with
+   * (`runProgramFile` in src/lib/appImages.ts, which is what to call).
    */
-  runProgram(file: string): Promise<void>;
+  runProgram(file: string): Promise<'ran' | 'ask'>;
+  /** What an AppImage is, and what installing it would do, without running it. */
+  inspectAppImage(file: string): Promise<AppImageInfo>;
+  /** Run an AppImage from where it is, now and from now on. */
+  openAppImage(file: string): Promise<void>;
+  /** Install an AppImage as inspected, or replace the installed one with it. */
+  installAppImage(request: AppImageInstallRequest): Promise<InstalledAppImage>;
   /** Force quit the program owning a window, by pid (apps on Din's display only). */
   forceQuit(pid: number): Promise<void>;
   /**
-   * Uninstall an `uninstallable` Windows program: run its own uninstaller,
+   * Uninstall an `uninstallable` app: move an AppImage to the Trash
+   * ('uninstalled'), or, for a Windows program, run its own uninstaller,
    * in a window of its own, resolving once it's done ('uninstalled'), or,
    * for one without, take away its shortcut ('removed').
    */
@@ -136,7 +158,7 @@ const unlistedListeners = new Set<() => void>();
 /** Register a running app that isn't installed, replacing its old record. */
 export function addUnlistedNativeApp(app: NativeApp): void {
   const old = unlisted.find((a) => a.id === app.id);
-  if (old && old.name === app.name && old.icon === app.icon) return;
+  if (old && old.name === app.name && old.icon === app.icon && old.appImage === app.appImage) return;
   unlisted = [...unlisted.filter((a) => a.id !== app.id), app];
   for (const listener of unlistedListeners) listener();
 }
@@ -166,7 +188,7 @@ export function getNativeAppsBridge(): NativeAppsBridge | undefined {
 }
 
 /** Strip Electron's IPC error prefix so users see just the underlying message. */
-function cleanNativeAppError(error: unknown): string {
+export function cleanNativeAppError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '');
 }
@@ -250,8 +272,8 @@ export async function resetWindowsApps(): Promise<void> {
 }
 
 /**
- * Uninstall a Windows program (`uninstallable`), notifying the user of what
- * came of it: its uninstaller's window says the rest.
+ * Uninstall an AppImage or a Windows program (`uninstallable`), notifying the
+ * user of what came of it: an uninstaller's window says the rest.
  */
 export function uninstallNativeApp(app: { id: string; name: string }): void {
   const bridge = getNativeAppsBridge();

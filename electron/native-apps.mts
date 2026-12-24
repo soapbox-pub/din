@@ -19,6 +19,9 @@
 // listed, and launching one fails with a message saying why.
 
 import fs from 'node:fs';
+import {
+  appImageDir, appImageFile, ENTRY_MARK, inspectAppImage, installAppImage, installedAs, openedBefore, rememberOpened, uninstallAppImage,
+} from './appimages.mts';
 import os from 'node:os';
 import path from 'node:path';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -71,8 +74,10 @@ export interface NativeApp {
   terminal: boolean;
   /** URL schemes it opens (MimeType=x-scheme-handler/…), e.g. ["nostr"]. */
   schemes: string[];
-  /** A Windows program installed in Din's prefix, which Din can uninstall. */
+  /** One Din can uninstall: a Windows program in its prefix, or an AppImage it installed from a file. */
   uninstallable?: boolean;
+  /** The AppImage it runs: installed from a file, or (not installed) wherever that is. */
+  appImage?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +111,8 @@ interface DesktopEntry {
    * Windows program's own window's.
    */
   windows?: boolean;
+  /** The AppImage Din installed from a file that it runs (electron/appimages.mts). */
+  appImage?: string;
   /** The file it was read from, when it's one. */
   file?: string;
   /** Where in argv a file goes (Exec's %f or %F), or null when it takes none. */
@@ -382,6 +389,7 @@ function parseDesktopFile(file: string, id: string, running = false, windowsShel
     urlIndex,
     schemes,
     windows,
+    ...(values.get(ENTRY_MARK) === id.replace(/\.desktop$/, '') ? { appImage: appImageFile(id.replace(/\.desktop$/, '')) } : {}),
     file,
     fileIndex,
     mimeTypes,
@@ -568,6 +576,7 @@ async function listApps(): Promise<NativeApp[]> {
       terminal: entry.terminal,
       schemes: entry.schemes,
       ...(entry.windows ? { uninstallable: true } : {}),
+      ...(entry.appImage ? { uninstallable: true, appImage: entry.appImage } : {}),
     });
     if (apps.length % BATCH === 0) await breathe();
   }
@@ -774,8 +783,13 @@ async function runAppImage(file: string): Promise<void> {
  * .msi, .bat, .lnk) through Wine, running in the file's own folder as
  * double-clicking it in Explorer would; an AppImage as itself. Throws with a
  * user-facing message when it can't.
+ *
+ * An AppImage that isn't installed, and that the user hasn't chosen to open
+ * as it is, isn't run: 'ask' has the desktop show what it is, with Install
+ * and Open (src/components/desktop/apps/InstallAppImageWindow.tsx). One
+ * that's installed opens the installed app.
  */
-export async function runProgram(file: string): Promise<void> {
+export async function runProgram(file: string): Promise<'ran' | 'ask'> {
   if (!path.isAbsolute(file) || !isProgram(file) || !fs.statSync(file).isFile()) {
     throw new Error('Not a program');
   }
@@ -784,10 +798,23 @@ export async function runProgram(file: string): Promise<void> {
   if (isWindows) {
     const error = await shell.openPath(file);
     if (error) throw new Error(error);
-    return;
+    return 'ran';
   }
-  if (isAppImage(file)) await runAppImage(file);
-  else await runWindowsProgram(file);
+  if (!isAppImage(file)) {
+    await runWindowsProgram(file);
+    return 'ran';
+  }
+  const installed = await installedAs(file);
+  if (installed && (await entries()).has(`${installed}.desktop`)) await launch(`${NATIVE_PREFIX}${installed}`);
+  else if (openedBefore(file)) await runAppImage(file);
+  else return 'ask';
+  return 'ran';
+}
+
+/** An AppImage's path from the shell, checked. */
+function appImagePath(file: unknown): string {
+  if (typeof file !== 'string' || !path.isAbsolute(file) || !isAppImage(file) || !fs.statSync(file).isFile()) throw new Error('Not an AppImage');
+  return path.normalize(file);
 }
 
 // ---------------------------------------------------------------------------
@@ -919,13 +946,19 @@ export function rescanNativeApps(): void {
 }
 
 /**
- * Uninstall a Windows program, as Windows' Apps & Features does: by its
+ * Uninstall an AppImage installed from a file (electron/appimages.mts), or
+ * a Windows program, as Windows' Apps & Features does: by its
  * own uninstaller, which asks what it asks and takes away its shortcuts,
  * then its entries go from the list. One with none (a program that only
  * made a shortcut) loses its shortcut. Resolves once that's done.
  */
 async function uninstall(appId: string): Promise<'uninstalled' | 'removed'> {
   const entry = await entryFor(appId);
+  if (entry.appImage) {
+    await uninstallAppImage(entry.id.replace(/\.desktop$/, ''));
+    rescan();
+    return 'uninstalled';
+  }
   if (!entry.windows || !entry.file) throw new Error(`${entry.name} can’t be uninstalled here`);
   const program = programForShortcut({ name: entry.name, folder: entry.cwd });
   if (program) {
@@ -1534,12 +1567,14 @@ async function unlistedAppFor(pid: number | null, wmClass: string[]): Promise<Un
         keywords: found.keywords,
         terminal: false,
         schemes: entry.urlIndex === null ? [] : found.schemes,
+        ...(bundle.appImage ? { appImage: bundle.appImage } : {}),
       },
     };
   }
   // Nothing to go on but the window's class: "localsend_app", "Gimp".
   const name = wmClass[1] || wmClass[0];
   if (!name) return null;
+  const opened = launchedAppImageFor(pid);
   return {
     entry: null,
     app: {
@@ -1553,6 +1588,7 @@ async function unlistedAppFor(pid: number | null, wmClass: string[]): Promise<Un
       keywords: [],
       terminal: false,
       schemes: [],
+      ...(opened ? { appImage: opened } : {}),
     },
   };
 }
@@ -1575,16 +1611,22 @@ async function appForWindow(pid: number | null, wmClass: string[]): Promise<Wind
     const unlisted = unlistedApps.get(byPid);
     return unlisted ? { appId: byPid, app: unlisted.app } : { appId: byPid };
   }
-  await entries();
+  const known = await entries();
+  // An AppImage opened from its file isn't the installed one of the same
+  // app, though their windows' class is the same.
+  const opened = pid === null ? null : launchedAppImageFor(pid);
   for (const name of wmClass) {
     const appId = wmClassIndex.get(name.toLowerCase());
-    if (appId) return { appId };
+    if (!appId) continue;
+    if (opened && known.get(`${appId.slice(NATIVE_PREFIX.length)}.desktop`)?.argv.some((arg) => path.dirname(arg) === appImageDir())) break;
+    return { appId };
   }
   const unlisted = await unlistedAppFor(pid, wmClass);
   if (!unlisted) return null;
   // A program seen before keeps the record it had, so it's one Dock tile.
-  const known = unlistedApps.get(unlisted.app.id);
-  if (!known || (unlisted.entry && !known.entry)) unlistedApps.set(unlisted.app.id, unlisted);
+  // (Unless it's from another AppImage now: the one before may be gone.)
+  const seen = unlistedApps.get(unlisted.app.id);
+  if (!seen || (unlisted.entry && (!seen.entry || unlisted.app.appImage !== seen.app.appImage))) unlistedApps.set(unlisted.app.id, unlisted);
   const app = unlistedApps.get(unlisted.app.id)!.app;
   return { appId: app.id, app };
 }
@@ -1627,7 +1669,33 @@ export function registerNativeAppHandlers(options: {
   ipcMain.handle('native-apps:run-program', async (event, file) => {
     assertShellSender(event);
     if (typeof file !== 'string') throw new Error('A file path is required');
-    await runProgram(file);
+    return runProgram(file);
+  });
+
+  ipcMain.handle('native-apps:inspect-appimage', async (event, file) => {
+    assertShellSender(event);
+    return inspectAppImage(appImagePath(file), await entries());
+  });
+
+  ipcMain.handle('native-apps:open-appimage', async (event, file) => {
+    assertShellSender(event);
+    const checked = appImagePath(file);
+    await runAppImage(checked);
+    await rememberOpened(checked);
+  });
+
+  ipcMain.handle('native-apps:install-appimage', async (event, request) => {
+    assertShellSender(event);
+    const r = (request ?? {}) as Record<string, unknown>;
+    if (typeof r.sha256 !== 'string') throw new Error('Not an AppImage');
+    const { id, name, replaced } = await installAppImage({
+      file: appImagePath(r.file),
+      sha256: r.sha256,
+      replaceLauncher: r.replaceLauncher === true,
+      allowSignerChange: r.allowSignerChange === true,
+    }, await entries());
+    rescan();
+    return { appId: `${NATIVE_PREFIX}${id}`, name, replaced: replaced && `${NATIVE_PREFIX}${replaced.replace(/\.desktop$/, '')}` };
   });
 
   ipcMain.handle('native-apps:file-handlers', async (event, file) => {

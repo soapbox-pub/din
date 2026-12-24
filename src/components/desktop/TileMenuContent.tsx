@@ -1,4 +1,4 @@
-import { Info, MailCheck, Maximize2, Minimize2, Minus, Pin, PinOff, Plus, SquareArrowOutUpRight, Trash2, X } from 'lucide-react';
+import { Info, MailCheck, Maximize2, Minimize2, Minus, PackagePlus, Pin, PinOff, Plus, SquareArrowOutUpRight, Trash2, X } from 'lucide-react';
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -6,9 +6,11 @@ import {
 } from '@/components/ui/context-menu';
 import { MuteNotificationsMenu } from '@/components/desktop/MuteNotificationsMenu';
 import type { MenuAboveContentProps } from '@/hooks/useMenuAbove';
+import { INSTALL_APPIMAGE_APP_ID, installAppImageParams } from '@/lib/appImages';
 import type { AppDefinition } from '@/lib/apps';
 import type { DockControls, DockWindow } from '@/lib/dockTileActions';
 import { markInboxesRead, useMailUnseen } from '@/lib/mailInbox';
+import { isUnlistedAppId } from '@/lib/nativeApps';
 import { notify } from '@/lib/notificationCenter';
 import { APP_INFO_APP_ID, appInfoParams } from '@/lib/settingsWindows';
 import { cn } from '@/lib/utils';
@@ -17,7 +19,8 @@ import { roomyMenu } from '@/shared/appChromeStyles';
 /**
  * A Dock or taskbar tile's right-click menu: its app's windows by what
  * they're showing, the app's own actions (and, for Mail, Mark All as Read
- * while it has unread mail), a new window, pin or unpin, muting its
+ * while it has unread mail), a new window, pin or unpin
+ * (Install… for an AppImage that isn't installed), muting its
  * notifications for a while, App Info (where its badge is hidden or shown),
  * close, and uninstall. `bar`
  * names the bar in the pin item ("Keep in Dock"). Given `taskWindow`, it's
@@ -120,17 +123,25 @@ export function TileMenuContent({
           <Plus aria-hidden /> {app.native ? 'New instance' : 'New window'}
         </ContextMenuItem>
       )}
-      <ContextMenuItem onSelect={() => onTogglePin(app.id)}>
-        {isPinned ? (
-          <>
-            <PinOff aria-hidden /> {bar === 'dock' ? 'Remove from Dock' : 'Unpin from taskbar'}
-          </>
-        ) : (
-          <>
-            <Pin aria-hidden /> {bar === 'dock' ? 'Keep in Dock' : 'Pin to taskbar'}
-          </>
-        )}
-      </ContextMenuItem>
+      {/* A program that isn't installed is here only while it runs: an
+          AppImage can be installed, then pinned; no other can be. */}
+      {!isUnlistedAppId(app.id) ? (
+        <ContextMenuItem onSelect={() => onTogglePin(app.id)}>
+          {isPinned ? (
+            <>
+              <PinOff aria-hidden /> {bar === 'dock' ? 'Remove from Dock' : 'Unpin from taskbar'}
+            </>
+          ) : (
+            <>
+              <Pin aria-hidden /> {bar === 'dock' ? 'Keep in Dock' : 'Pin to taskbar'}
+            </>
+          )}
+        </ContextMenuItem>
+      ) : app.appImage && (
+        <ContextMenuItem onSelect={() => open(INSTALL_APPIMAGE_APP_ID, installAppImageParams(app.appImage!))}>
+          <PackagePlus aria-hidden /> Install…
+        </ContextMenuItem>
+      )}
       <MuteNotificationsMenu appId={app.id} name={app.name} className={cn('z-[10000]', roomyMenu)} />
       {app.id !== APP_INFO_APP_ID && (
         <ContextMenuItem onSelect={() => open(APP_INFO_APP_ID, appInfoParams(app.id))}>

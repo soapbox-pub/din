@@ -93,6 +93,7 @@ import { announceZoom } from '@/lib/zoomHud';
 import { consumeInspectorDock } from '@/lib/inspectorBus';
 import { onFullscreenMonitor } from '@/lib/pageFullscreen';
 import { isWebviewAvailable } from '@/lib/isElectron';
+import { INSTALL_APPIMAGE_APP_ID, installAppImageParams } from '@/lib/appImages';
 import type { AppComponentProps } from '@/lib/apps';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -4403,7 +4404,13 @@ function DownloadChip({
   // Open and show-in-folder use Din's own apps, as Files does; only programs
   // (Windows's, AppImages) go to the main process, which runs them.
   const openFile = () => {
-    if (isProgram(filename)) bridge?.openDownload(savePath).catch(() => {});
+    if (isProgram(filename)) {
+      bridge?.openDownload(savePath).then(
+        // An AppImage that isn't installed: its window has Install and Open.
+        (result) => result === 'ask' && open(INSTALL_APPIMAGE_APP_ID, installAppImageParams(savePath)),
+        () => {},
+      );
+    }
     else open(appForFile(filename), { path: savePath });
   };
   const showInFolder = () => open('file-browser', { path: parentPath(savePath), select: filename });

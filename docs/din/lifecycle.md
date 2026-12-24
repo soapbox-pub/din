@@ -198,8 +198,10 @@ its own) and nothing else, so a message for one names it by its
 (Files' undo history, a torn-off tab waiting for its new window):
 `sessionGet` and `sessionSet` in `src/shared/appSession.ts`.
 
-`openFiles` runs a Windows program (`.exe`) through Wine instead of
-opening it, for an app with the `fs` permission; any other gets a
+`openFiles` runs a Windows program (`.exe`) through Wine, and an AppImage,
+instead of opening it (an AppImage that isn't installed, and that the user
+hasn't chosen to open as it is, shows a window with Install and Open
+instead), for an app with the `fs` permission; any other gets a
 `DinPermissionError`, so an app that can write a folder can't make a
 program there and run it. Opening a file in an installed app (a Linux
 app, a Windows program), which reaches whatever the user can, takes `fs`

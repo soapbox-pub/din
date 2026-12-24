@@ -127,6 +127,8 @@ export interface CommandContext {
   readonly actions: WindowActions;
   readonly apps: InstalledAppsManager;
   setAppPinned(id: string, keep: boolean): void;
+  /** Pin one app in another's place, where that was pinned. */
+  replacePin(from: string, to: string): void;
   readonly widgets: WidgetsContextValue;
   readonly desktopIcons: DesktopIconsContextValue;
   /** The workspace each monitor shows, by work area id. */

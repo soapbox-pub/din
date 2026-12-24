@@ -22,6 +22,7 @@ import { DRAG_MIME, acceptDrag, currentDrag, subscribeDrag } from '@/lib/dinDrag
 import { dockTakes, openDropped, type DroppedItem } from '@/lib/dockDrop';
 import { poof } from '@/lib/dockPoof';
 import { getFsBridge } from '@/lib/fs';
+import { isUnlistedAppId } from '@/lib/nativeApps';
 import { registerDockTile } from '@/lib/dockTiles';
 import type { AppBadge } from '@/lib/appBadges';
 import { cn } from '@/lib/utils';
@@ -325,8 +326,11 @@ export function Dock({
         setUnpinnedOrder(order);
       }
     },
+    // One that isn't installed stays among the running ones, unpinned.
     constrain: (appId, to) =>
-      pinned.includes(appId) ? Math.min(to, pinnedIds.length - 1) : to,
+      pinned.includes(appId)
+        ? Math.min(to, pinnedIds.length - 1)
+        : isUnlistedAppId(appId) ? Math.max(to, pinnedIds.length) : to,
     relayout: magnifies ? paint : undefined,
     // As on macOS, a pinned tile dragged well up off the Dock is unpinned
     // when it's let go, in a puff of smoke; one with windows open stays on as

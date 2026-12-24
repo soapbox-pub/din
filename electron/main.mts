@@ -7102,7 +7102,8 @@ function registerBrowserDownloadHandlers(): void {
     return typeof url === 'string' ? isVideoPage(url) : false;
   });
 
-  // Run a downloaded setup.exe, the way it would on Windows, or an AppImage. Everything else
+  // Run a downloaded setup.exe, the way it would on Windows, or an AppImage
+  // ('ask' when it's the user's to say whether to install it). Everything else
   // opens in Din's own apps from the renderer; the OS default handler isn't
   // Din's (it picked whatever desktop app was installed, VSCodium for
   // folders). Restricted to files under ~/Downloads, or that a download was

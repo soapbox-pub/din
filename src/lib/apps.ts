@@ -17,6 +17,7 @@ import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
 import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
 import { PHONE_WINDOW_APP_ID } from '@/lib/phoneWindow';
 import { PUBLISH_PACKAGE_APP_ID } from '@/lib/publishPackageWindows';
+import { INSTALL_APPIMAGE_APP_ID } from '@/lib/appImages';
 import { SAVE_THEME_APP_ID } from '@/lib/themeWindows';
 import { ABOUT_WIDGET_APP_ID, PUBLISH_WIDGET_APP_ID, WIDGET_GALLERY_APP_ID } from '@/lib/widgetWindows';
 
@@ -106,6 +107,9 @@ const Screenshot = lazy(() =>
 const DevTools = lazy(() =>
   import('@/components/desktop/apps/DevTools').then((m) => ({ default: m.DevTools })),
 );
+const InstallAppImageWindow = lazy(() =>
+  import('@/components/desktop/apps/InstallAppImageWindow').then((m) => ({ default: m.InstallAppImageWindow })),
+);
 const FolderAppWindow = lazy(() =>
   import('@/components/desktop/apps/FolderAppWindow').then((m) => ({ default: m.FolderAppWindow })),
 );
@@ -152,6 +156,8 @@ export interface AppDefinition {
    * (see src/lib/nativeDisplay.ts).
    */
   native?: boolean;
+  /** The AppImage a native app runs, for one opened from its file or installed from it (src/lib/appImages.ts). */
+  appImage?: string;
   /** The optional feature a native app needs to run (Windows apps, for a Windows program). */
   feature?: string;
   /**
@@ -696,6 +702,19 @@ export const APPS: readonly AppDefinition[] = [
     icon: '/icons/apps/app-store.png',
     component: FolderAppWindow,
     defaultSize: { width: 720, height: 560 },
+    hidden: true,
+    singleInstance: true,
+    dockAs: 'app-store',
+  },
+  {
+    // An AppImage that isn't installed, opened: what it is, Install and Open
+    // (installAppImageParams).
+    id: INSTALL_APPIMAGE_APP_ID,
+    name: 'Install an App',
+    icon: '/icons/apps/app-store.png',
+    component: InstallAppImageWindow,
+    defaultSize: { width: 480, height: 640 },
+    floating: true,
     hidden: true,
     singleInstance: true,
     dockAs: 'app-store',

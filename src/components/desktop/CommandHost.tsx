@@ -14,7 +14,7 @@ import { useNostrLinks } from '@/hooks/useNostrLinks';
 import { useSchemeLinks } from '@/hooks/useSchemeLinks';
 import { useUploadFile } from '@/hooks/useUploadFile';
 import { useOpenUrl } from '@/hooks/useOpenUrl';
-import { usePinnedApps, withAppPinned } from '@/hooks/usePinnedApps';
+import { replacePin, usePinnedApps, withAppPinned } from '@/hooks/usePinnedApps';
 import { runCommandLine, runStructured, type CommandContext } from '@/lib/commands';
 import { getCommandBridge, parseCommandRequest, type CommandRequest } from '@/lib/commands/bridge';
 import { addCommandQuestion, answerCommandQuestion, COMMAND_CONFIRM_APP_ID, type CommandAnswer, type CommandQuestion } from '@/lib/commandConfirmWindows';
@@ -77,6 +77,7 @@ export function CommandHost() {
         get actions() { return live.current.actions; },
         get apps() { return live.current.apps; },
         setAppPinned: (id, keep) => live.current.setPinned((current) => withAppPinned(current, id, keep)),
+        replacePin: (from, to) => live.current.setPinned((current) => replacePin(current, from, to)),
         get widgets() { return live.current.widgets; },
         get desktopIcons() { return live.current.desktopIcons; },
         get workspaces() { return store.get().active; },

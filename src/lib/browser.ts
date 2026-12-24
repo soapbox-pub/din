@@ -240,7 +240,7 @@ export interface BrowserBridge {
    */
   onDownload(callback: (info: DownloadInfo) => void): () => void;
   /** Run a completed download that is a Windows program. */
-  openDownload(savePath: string): Promise<void>;
+  openDownload(savePath: string): Promise<'ran' | 'ask' | undefined>;
   /** The shelf no longer shows these downloads: their files can't be run from it. */
   forgetDownloads(ids: number[]): void;
   /** Whether a download asks where to save it, or goes straight to ~/Downloads. */

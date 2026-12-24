@@ -1,3 +1,4 @@
+import { runProgramFile } from '@/lib/appImages';
 import type { AppDefinition } from '@/lib/apps';
 import { isDesktopEntryName, parseDesktopEntry, type DesktopEntry } from '@/lib/desktopIcons';
 import { appForFile, dinOpens } from '@/lib/fileTypes';
@@ -51,7 +52,7 @@ export async function openPath(path: string, kind: FsEntryKind, deps: OpenPathDe
   }
   const native = getNativeAppsBridge();
   if (native && isProgram(name)) {
-    await native.runProgram(path);
+    await runProgramFile(path, deps.open);
     return;
   }
   if (isDesktopEntryName(name)) {
