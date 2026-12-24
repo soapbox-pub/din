@@ -92,6 +92,8 @@ const MMS_TRIES = 4;
 const MMS_BUDGET_MS = POLL_MS;
 /** Picture messages up to this size are always asked for, however slow the phone was. */
 const MMS_LIMIT_MIN = 1024 * 1024;
+/** How much bigger a picture message is on its way than its listing says: its attachments go as base64, in lines. */
+const MMS_ENCODING = 1.37;
 /** How long a phone's speed, as a limit on picture messages' size, is gone by. */
 const MMS_LIMIT_KEEP_MS = 12 * 60 * 60_000;
 /** Inbox listings that go unanswered in a row before the session is given up for a new one. */
@@ -572,13 +574,19 @@ export class MapConnection implements PhoneConnection {
           for (const entry of listed.mms) mms.push({ entry, outgoing: folder !== 'inbox' });
         }
         const until = Date.now() + MMS_BUDGET_MS;
-        for (const { entry, outgoing } of mms) {
-          // The next sync lists what's left again, after any new texts.
-          if (!this.session || this.pushed.size || Date.now() >= until) break;
-          const message = await this.listedMms(entry, outgoing);
-          if (message) this.hooks.messages([message]);
+        // Reported together: only so many of those that come at once are announced (phone.mts).
+        const pictures: BackendMessage[] = [];
+        try {
+          for (const { entry, outgoing } of mms) {
+            // The next sync lists what's left again, after any new texts.
+            if (!this.session || this.pushed.size || Date.now() >= until) break;
+            const message = await this.listedMms(entry, outgoing);
+            if (message) pictures.push(message);
+          }
+        } finally {
+          if (pictures.length) this.hooks.messages(pictures);
         }
-        if (!pushed && Date.now() < until && this.mms && this.catchUpAt.folder < 2 && this.hooks.olderMmsPending()) await this.catchUp();
+        if (!pushed && !this.pushed.size && Date.now() < until && this.mms && this.catchUpAt.folder < 2 && this.hooks.olderMmsPending()) await this.catchUp(until);
       } catch (error) {
         if (!this.session) return;
         if (/not connected|disconnected|closed|reset|NotConnected|No such/i.test(String(error))) this.lost();
@@ -636,19 +644,22 @@ export class MapConnection implements PhoneConnection {
    * (and stand-ins for ones it couldn't read: see the end)
    * before it read MMS whole, filed under whoever sent them: the newest
    * listing (LIST_COUNT) never reaches them again, so each folder's MMS are
-   * paged through once, a few fetched each sync so new texts aren't kept
-   * waiting, and every one this computer has from before is read again
-   * (listedMms), which moves it into its group. Ones it never had stay on
-   * the phone. Once both folders are through, the phone doesn't do it again.
+   * paged through once, a few fetched each sync, and none started after
+   * `until` (but the first) or once a listing is asked for, so new texts
+   * aren't kept waiting, and every one this computer has from before is
+   * read again (listedMms), which moves it into its group. Ones it never had
+   * stay on the phone. Once both folders are through, the phone doesn't do
+   * it again.
    */
-  private async catchUp(): Promise<void> {
+  private async catchUp(until: number): Promise<void> {
     const session = this.session;
     if (!session) return;
     const folders = ['inbox', 'sent'];
     const outMessages: BackendMessage[] = [];
     let fetches = 0;
     let pages = 0;
-    while (this.catchUpAt.folder < folders.length && fetches < CATCH_UP_FETCHES && pages < CATCH_UP_PAGES) {
+    const enough = () => fetches >= CATCH_UP_FETCHES || !this.session || this.pushed.size > 0 || (fetches > 0 && Date.now() >= until);
+    while (this.catchUpAt.folder < folders.length && !enough() && pages < CATCH_UP_PAGES) {
       const folder = folders[this.catchUpAt.folder];
       const filter = new Map([
         ['Offset', new Variant('q', this.catchUpAt.offset)],
@@ -668,28 +679,32 @@ export class MapConnection implements PhoneConnection {
         continue;
       }
       let seen = 0;
+      let cut = false;
       for (const [objectPath, rawProps] of listing) {
         seen++;
         const props = new Map([...rawProps].map(([k, v]) => [k, unwrap(v)]));
         if (String(props.get('Type') ?? '') !== 'mms') continue;
         const handle = objectPath.slice(objectPath.lastIndexOf('/message') + '/message'.length);
         this.catchUpAt.listed.add(`bt:${handle}`);
-        if (this.known.has(handle)) continue;
+        if (this.known.has(handle)) {
+          // Given up on already, as one of the newest.
+          if (this.fetchFailures.has(handle)) this.catchUpAt.failed = true;
+          continue;
+        }
         const kept = this.hooks.stored(`bt:${handle}`);
         if (!kept || kept.mms) continue;
+        if (enough()) {
+          cut = true;
+          break;
+        }
         fetches++;
         const message = await this.listedMms({ objectPath, handle, props, type: 'mms' }, folder !== 'inbox');
         if (message && !message.unfetched) outMessages.push(message);
         // Not marked done while any wouldn't come: the next connection goes through again for them.
-        if (this.fetchFailures.has(handle)) {
-          this.catchUpAt.failed = true;
-          // One that wouldn't come may have taken a minute: new texts first, then the rest.
-          fetches = CATCH_UP_FETCHES;
-          break;
-        }
+        if (this.fetchFailures.has(handle)) this.catchUpAt.failed = true;
       }
-      // Where the next sync picks up; a page cut short by the fetch limit is read again, which skips what's done.
-      if (fetches >= CATCH_UP_FETCHES) break;
+      // Where the next sync picks up; a page cut short is read again, which skips what's done.
+      if (cut) break;
       if (seen < CATCH_UP_PAGE) this.catchUpAt = { ...this.catchUpAt, folder: this.catchUpAt.folder + 1, offset: 0 };
       else this.catchUpAt.offset += CATCH_UP_PAGE;
     }
@@ -773,7 +788,8 @@ export class MapConnection implements PhoneConnection {
     try {
       if (!tooBig) whole = await this.fetch(objectPath, true);
     } catch (error) {
-      if (error instanceof TransferTimeout) this.mmsLimit = { bytes: Math.max(MMS_LIMIT_MIN, error.bytes), at: Date.now() };
+      // One of which nothing came says nothing of the phone's speed: it waited behind something, or the phone went out of range.
+      if (error instanceof TransferTimeout && error.bytes > 0) this.mmsLimit = { bytes: Math.max(MMS_LIMIT_MIN, error.bytes / MMS_ENCODING), at: Date.now() };
       console.warn('phone: fetching a picture message failed', error instanceof Error ? error.message : error);
     }
     const listedOther = String((outgoing ? props.get('RecipientAddress') ?? props.get('Recipient') : props.get('SenderAddress') ?? props.get('Sender')) ?? '');
@@ -782,13 +798,12 @@ export class MapConnection implements PhoneConnection {
       // Android lists an MMS as it arrives, before it has downloaded it, and
       // won't give it until then: it's tried again each sync, and only after
       // a few tries shown, as a placeholder under whoever sent it, until the
-      // next connection tries again. One too big to come in time is shown so
-      // at once.
-      if (!tooBig) {
-        const tries = (this.fetchFailures.get(handle) ?? 0) + 1;
-        this.fetchFailures.set(handle, tries);
-        if (tries < MMS_TRIES) return null;
-      }
+      // next connection tries again. One too big to ask for waits as many
+      // syncs: it may be Android's notice of one it's downloading, which goes
+      // away once it has, the message coming under an id of its own.
+      const tries = (this.fetchFailures.get(handle) ?? 0) + 1;
+      this.fetchFailures.set(handle, tries);
+      if (tries < MMS_TRIES) return null;
       const message: BackendMessage = {
         id,
         threadId: kept?.threadId ?? (digits(listedOther) || listedOther || 'unknown'),

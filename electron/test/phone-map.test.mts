@@ -18,6 +18,8 @@ const phone = vi.hoisted(() => ({
   bus: null as unknown,
   inbox: [] as unknown[],
   sent: [] as unknown[],
+  /** The inbox's older picture messages, which only catching up lists. */
+  older: [] as unknown[],
   sessions: 0,
   fetched: [] as string[],
   cancelled: 0,
@@ -125,9 +127,8 @@ class FakeObexd {
       if (member === 'Get' && body[1] === 'SupportedTypes') return reply(new Variant('as', ['SMS_GSM', 'MMS']));
       if (member === 'ListMessages') {
         const [folder, filter] = body as [string, Map<string, unknown>];
-        // The catching up on older ones, which these tests leave out.
-        if (filter.has('Types')) return reply(new Map());
-        this.request(200, () => reply(new Map((phone[folder as 'inbox' | 'sent'] as Item[]).map((m) => [
+        const items = () => (!filter.has('Types') ? phone[folder as 'inbox' | 'sent'] : folder === 'inbox' ? phone.older : []) as Item[];
+        this.request(200, () => reply(new Map(items().map((m) => [
           `${path}/message${m.handle}`,
           new Map(Object.entries({ Type: m.type, Size: m.size, Timestamp: m.time, SenderAddress: m.sender, Subject: m.subject, Read: false })
             .map(([k, v]) => [k, new Variant(typeof v === 'string' ? 's' : typeof v === 'boolean' ? 'b' : 't', v)])),
@@ -136,7 +137,7 @@ class FakeObexd {
       }
       if (member === 'Get') {
         const handle = path.slice(path.lastIndexOf('message') + 'message'.length);
-        const item = ([...phone.inbox, ...phone.sent] as Item[]).find((m) => m.handle === handle)!;
+        const item = ([...phone.inbox, ...phone.sent, ...phone.older] as Item[]).find((m) => m.handle === handle)!;
         const bytes = item.size * 1.37;
         phone.fetched.push(handle);
         const transfer = this.request((bytes / BYTES_PER_SECOND) * 1000, () => {
@@ -165,14 +166,15 @@ describe('MapConnection with picture messages too big for Bluetooth', () => {
   const got = new Map<string, BackendMessage>();
   let status: Partial<LiveStatus> = {};
   let connection: InstanceType<typeof MapConnection>;
+  let olderPending = false;
 
   const hooks: PhoneHooks = {
     status: (patch) => { status = { ...status, ...patch }; },
     messages: (list) => { for (const m of list) got.set(m.id, m); },
     contacts: () => {},
     stored: (id) => got.get(id) ?? null,
-    olderMmsPending: () => false,
-    olderMmsDone: () => {},
+    olderMmsPending: () => olderPending,
+    olderMmsDone: () => { olderPending = false; },
     forgetStaleMms: () => {},
   };
 
@@ -180,9 +182,10 @@ describe('MapConnection with picture messages too big for Bluetooth', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     phone.bus ??= new FakeObexd();
-    Object.assign(phone, { inbox: [], sent: [], sessions: 0, fetched: [], cancelled: 0, stuck: false });
+    Object.assign(phone, { inbox: [], sent: [], older: [], sessions: 0, fetched: [], cancelled: 0, stuck: false });
     got.clear();
     status = {};
+    olderPending = false;
   });
 
   afterEach(async () => {
@@ -245,5 +248,56 @@ describe('MapConnection with picture messages too big for Bluetooth', () => {
     expect(phone.sessions).toBeGreaterThan(1);
     expect(status.status).toBe('connected');
     expect(got.has('bt:14')).toBe(true);
+  });
+
+  it('asks once for one that is listed as small enough, but too big once encoded', async () => {
+    phone.inbox = [picture(1, 1_400_000)];
+    connection = new MapConnection('00:00:00:00:00:01', hooks);
+    await pass(5 * 60_000);
+    expect(phone.fetched).toEqual(['91']);
+  });
+
+  it('does not show the notice of one the phone is still downloading', async () => {
+    phone.inbox = [picture(1, 8_000_000)];
+    connection = new MapConnection('00:00:00:00:00:01', hooks);
+    await pass(3 * 60_000);
+    phone.inbox = [picture(20, 2_000_000), picture(1, 8_000_000)];
+    await pass(21_000);
+    phone.inbox = [picture(21, 2_000_000), picture(1, 8_000_000)];
+    await pass(3 * 60_000);
+    expect(got.has('bt:920')).toBe(false);
+    expect(got.get('bt:921')?.unfetched).toBe(true);
+  });
+
+  /** Older picture messages, kept here as texts from before. */
+  function keepOlder(items: Item[]) {
+    phone.older = items;
+    olderPending = true;
+    for (const { handle } of items) {
+      got.set(`bt:${handle}`, { id: `bt:${handle}`, threadId: '5550002222', addresses: ['+15550002222'], sender: '+15550002222', body: '…', time: 1, outgoing: false, read: false, images: [] });
+    }
+  }
+
+  it('is not done catching up while older ones are too big to ask for', async () => {
+    phone.inbox = [picture(1, 8_000_000)];
+    keepOlder([picture(70, 5_000_000), picture(71, 600_000)]);
+    connection = new MapConnection('00:00:00:00:00:01', hooks);
+    await pass(10 * 60_000);
+    expect(phone.fetched).toEqual(['91', '971']);
+    expect(got.get('bt:971')?.mms).toBe(true);
+    expect(olderPending).toBe(true);
+  });
+
+  it('has a text that comes while catching up, and catches up on the rest after', async () => {
+    keepOlder(Array.from({ length: 10 }, (_, i) => picture(60 + i, 1_000_000)));
+    connection = new MapConnection('00:00:00:00:00:01', hooks);
+    await pass(5000);
+    phone.inbox = [text(5)];
+    connection.refresh();
+    await pass(60_000);
+    expect(got.has('bt:15')).toBe(true);
+    await pass(20 * 60_000);
+    expect(phone.fetched).toHaveLength(10);
+    expect(olderPending).toBe(false);
   });
 });
