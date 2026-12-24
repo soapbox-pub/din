@@ -119,6 +119,7 @@ import {
   webPort,
 } from './server-compose.mts';
 import type { ComposePort, ComposeVariable } from './server-compose.mts';
+import { upCommand } from './server-up.mts';
 import type {
   AddFileRequest,
   PublishablePicture,
@@ -1489,6 +1490,11 @@ function composeArgs(id: string): string[] {
   return ['-p', id, '--project-directory', serverDir(id), '-f', composePath(id)];
 }
 
+/** What brings its containers up, making them anew if Podman was updated since they were made. */
+function upArgs(id: string, t: { podman: string; compose: string; bash: string }): [string, ...string[]] {
+  return upCommand({ bash: t.bash, podman: t.podman, compose: [t.compose, ...composeArgs(id)], madeWith: path.join(stateDir(id), 'podman') });
+}
+
 /** The compose file as docker-compose reads it, cached until it or the environment changes. */
 const resolved = new Map<string, { key: string; project: Json | null; error: string | null }>();
 
@@ -2018,7 +2024,8 @@ async function writeUnit(id: string, t: { podman: string; compose: string; bash:
     ...(hooks.length ? ['Environment=ELECTRON_RUN_AS_NODE=1'] : []),
     `ExecStartPre=-${[t.podman, ...networkCreateArgs()].map(unitValue).join(' ')}`,
     ...hookLine('ExecStartPre', 'pre-start'),
-    `ExecStart=${compose} up -d --remove-orphans`,
+    // systemd expands variables in a command, quoted or not, unless their $ is doubled.
+    `ExecStart=${upArgs(id, t).map((arg) => unitValue(arg).replaceAll('$', () => '$$')).join(' ')}`,
     ...hookLine('ExecStartPost', 'post-start'),
     ...hookLine('ExecStop', 'pre-stop'),
     `ExecStop=${compose} stop`,
@@ -2773,7 +2780,10 @@ async function update(id: string, raw: unknown): Promise<ServerInfo> {
       await prepare(id);
       await writeUnit(id, t, prepared.deps);
       const unit = await unitOf(id);
-      if (unit?.active === 'active') await run(t.compose, [...composeArgs(id), 'up', '-d', '--remove-orphans'], env);
+      if (unit?.active === 'active') {
+        const [file, ...args] = upArgs(id, t);
+        await run(file, args, env);
+      }
     },
     'Updating it failed',
   );

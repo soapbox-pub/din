@@ -1031,6 +1031,11 @@ file is replaced (the one it had kept beside its state), and it's brought up
 again with its volumes, secrets and settings. One whose file was changed
 since asks first, and detaching it keeps it, with no more releases.
 
+A server's containers are kept from one start to the next, but made anew
+(their volumes and folders kept) on the first start after Podman is updated
+(`electron/server-up.mts`): Podman writes paths of its own build into those
+with `init: true`, which are gone once the old build is garbage-collected.
+
 A server installed from a store stays linked to it: when the store's version
 of the app differs, it has an update, which copies the store's files over it
 again (never `data/`; the files it had are kept beside its state), pulls its
