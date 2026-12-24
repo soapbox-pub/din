@@ -3029,11 +3029,14 @@ in
   # pauses media itself when headphones actually leave (electron/main.mts).
   #
   # Over Bluetooth the computer only ever plays to things (headphones,
-  # speakers) and takes calls' audio from a headset; it's never a speaker or
-  # headset itself. WirePlumber's default roles also make it an A2DP sink and
-  # an HFP/HSP headset, so a phone connected for files or messages sent its
-  # music and calls out of the laptop's speakers. LE Audio's roles stay as
-  # they are: a headset needs both of them for its microphone.
+  # speakers) and takes calls' audio from a headset; it's never a speaker
+  # itself. WirePlumber's default roles also make it an A2DP sink, so a phone
+  # connected for files or messages sent its music out of the laptop's
+  # speakers. It is a hands-free kit to phones (hfp_hf), so calls can be made
+  # and taken here (electron/phone-calls.mts), but refuses a call's audio
+  # (default-reject-sco) until one is: calls answered on the phone stay on
+  # it. LE Audio's roles stay as they are: a headset needs both of them for
+  # its microphone.
   #
   # Bluetooth audio carries on while the screen is locked. WirePlumber lets
   # go of Bluetooth devices whenever its session isn't the one on screen
@@ -3054,8 +3057,11 @@ in
     wireplumber.extraConfig.din-bluetooth-while-locked = {
       "wireplumber.profiles".main."monitor.bluez.seat-monitoring" = "disabled";
     };
-    wireplumber.extraConfig.din-bluetooth-source-only = {
-      "monitor.bluez.properties"."bluez5.roles" = [ "a2dp_source" "bap_sink" "bap_source" "hsp_ag" "hfp_ag" ];
+    wireplumber.extraConfig.din-bluetooth-roles = {
+      "monitor.bluez.properties" = {
+        "bluez5.roles" = [ "a2dp_source" "bap_sink" "bap_source" "hsp_ag" "hfp_ag" "hfp_hf" ];
+        "bluez5.telephony.default-reject-sco" = true;
+      };
     };
   };
 

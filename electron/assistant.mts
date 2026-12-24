@@ -484,6 +484,11 @@ async function request(method: string, apiPath: string, body: string | undefined
   }
 }
 
+/** Ask OpenCode's API for main itself (phone-agent.mts), starting it if need be. */
+export function askOpenCode(method: 'GET' | 'POST', apiPath: string, body?: unknown): Promise<Reply> {
+  return request(method, apiPath, body === undefined ? undefined : JSON.stringify(body));
+}
+
 /** The parts of an event the shell acts on. */
 function slim(event: Record<string, unknown>): unknown {
   const type = typeof event.type === 'string' ? event.type : '';

@@ -1,5 +1,6 @@
 import type { AppDefinition } from '@/lib/apps';
 import type { Permission } from '@/sdk/din';
+import { PHONE_WINDOW_APP_ID } from '@/lib/phoneWindow';
 import { PROVIDER_WINDOW_APP_ID } from '@/shared/assistant/providerWindow';
 import { SIGNATURE_WINDOW_APP_ID } from '@/shared/fileSignatures';
 
@@ -58,6 +59,8 @@ const DESKTOP_WINDOWS: Record<string, { params: readonly string[]; needs?: Permi
   screenshot: { params: [] },
   // Adding or reconnecting an AI provider, from the Assistant and apps that talk to it.
   [PROVIDER_WINDOW_APP_ID]: { params: ['provider', 'at'], needs: 'assistant' },
+  // Calling someone, from Messages and Contacts, which may text them too: the window that opens is the call.
+  [PHONE_WINDOW_APP_ID]: { params: ['to', 'phoneId', 'call', 'at'], needs: 'phone' },
   [SIGNATURE_WINDOW_APP_ID]: { params: ['operation'], opener: 'file-browser' },
 };
 

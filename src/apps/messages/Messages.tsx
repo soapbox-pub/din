@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, MessageCircle, RefreshCw, Smartphone, SquarePen } from 'lucide-react';
+import { ChevronLeft, MessageCircle, Phone, RefreshCw, Smartphone, SquarePen } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,7 +19,7 @@ import { useDocumentVisible, useMediaQuery, useMenuBar, useWindowFocused, Window
 import { toast } from '@/shared/toast';
 import { ContentPane, SearchField, SidebarTitle, SidebarTitleIcon, ToolButton } from '@/shared/appChrome';
 import { searchRow, toolIcon } from '@/shared/appChromeStyles';
-import { cleanPhoneError, formatAddress, phoneDigits } from '@/shared/phone';
+import { callNumber, cleanPhoneError, formatAddress, phoneDigits } from '@/shared/phone';
 import { useContacts, useConversations, useMessages, usePhone, usePhoneState, usePhoneSync } from './messages/api';
 import { Avatar } from './messages/Avatar';
 import { Composer } from './messages/Composer';
@@ -130,6 +130,7 @@ export function Messages() {
 
   const markRead = (c: PhoneConversation) => void phone?.markRead(c.phoneId, c.threadId);
   const copyNumbers = (c: PhoneConversation) => void navigator.clipboard.writeText(c.addresses.join(', '));
+  const call = (c: PhoneConversation) => callNumber(c.addresses[0], c.phoneId);
   const remove = (c: PhoneConversation) => {
     void phone?.deleteConversation(c.phoneId, c.threadId).then(() => {
       if (current && conversationKey(current) === conversationKey(c)) setSelection(null);
@@ -163,11 +164,15 @@ export function Messages() {
     [
       {
         label: 'File',
-        items: [{ id: 'new', label: 'New Message', accelerator: 'Ctrl+N', enabled: phones.length > 0 }],
+        items: [
+          { id: 'new', label: 'New Message', accelerator: 'Ctrl+N', enabled: phones.length > 0 },
+          { id: 'new-call', label: 'New Call…', accelerator: 'Ctrl+Shift+N', enabled: phones.length > 0 },
+        ],
       },
       {
         label: 'Conversation',
         items: [
+          { id: 'call', label: 'Call', enabled: current?.addresses.length === 1 },
           { id: 'read', label: 'Mark as Read', enabled: !!current && current.unread > 0 },
           { id: 'copy', label: 'Copy Number', enabled: !!current },
           { type: 'separator' },
@@ -187,6 +192,8 @@ export function Messages() {
     (id) => {
       switch (id) {
         case 'new': return startNew();
+        case 'new-call': return callNumber();
+        case 'call': return current && call(current);
         case 'read': return current && markRead(current);
         case 'copy': return current && copyNumbers(current);
         case 'delete': return current && setDeleting(current);
@@ -254,6 +261,7 @@ export function Messages() {
                 selected={current ? conversationKey(current) : null}
                 phoneNames={phones.length > 1 ? new Map(phones.map((p) => [p.id, p.name])) : null}
                 onSelect={select}
+                onCall={call}
                 onMarkRead={markRead}
                 onCopyNumbers={copyNumbers}
                 onDelete={setDeleting}
@@ -288,6 +296,7 @@ export function Messages() {
               phone={currentPhone}
               narrow={narrow}
               onBack={() => setSelection(null)}
+              onCall={current.addresses.length === 1 ? () => call(current) : null}
               onSend={(text) => send(current.phoneId, current.addresses, text).then(() => {})}
               onRetry={retry}
             />
@@ -332,6 +341,7 @@ function ConversationPane({
   phone,
   narrow,
   onBack,
+  onCall,
   onSend,
   onRetry,
 }: {
@@ -339,6 +349,8 @@ function ConversationPane({
   phone: PhoneDevice | undefined;
   narrow: boolean;
   onBack: () => void;
+  /** Call them; null for a group. */
+  onCall: (() => void) | null;
   onSend: (text: string) => Promise<void>;
   onRetry: (m: PhoneMessage) => void;
 }) {
@@ -377,6 +389,11 @@ function ConversationPane({
                 : conversation.addresses.map(formatAddress).join(', ')}
           </p>
         </div>
+        {onCall && (
+          <ToolButton label={`Call ${name}`} onClick={onCall}>
+            <Phone {...toolIcon} />
+          </ToolButton>
+        )}
         <WindowControls />
       </WindowDragRegion>
       <ContentPane inset={!narrow}>

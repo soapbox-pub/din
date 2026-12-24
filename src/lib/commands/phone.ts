@@ -1,6 +1,7 @@
 import { describePhone, getPhoneDesktopBridge, type PhoneConversation, type PhoneDevice } from '@/lib/phone';
 import { formatAddress, phoneDigits } from '@/shared/phone';
 import { parseReaction, reactionText, threadReactions } from '@/shared/phoneReactions';
+import { callCommands } from './phoneCalls';
 import { CommandError, type Area, type Param } from './types';
 import { call, command, need, pick } from './util';
 
@@ -37,7 +38,7 @@ function time(ms: number): string {
 
 export const phoneArea: Area = {
   name: 'phone',
-  summary: 'Phones and their text messages: list, read, send',
+  summary: 'Phones, their text messages and calls: list, read, send, call (or have the Assistant call)',
   commands: [
     command('phone', 'list', 'The phones, and whether each is connected', [], async () => {
       const state = await call(phone().state());
@@ -131,6 +132,7 @@ export const phoneArea: Area = {
       await call(phone().send(p.id, c.addresses, text));
       return { data: { text }, text: `Sent: ${text}` };
     }),
+    ...callCommands(device, PHONE),
     command('phone', 'mark-read', 'Mark a conversation read', [CONVERSATION, PHONE], async (args) => {
       const p = await device(args.optString('phone'));
       const c = await conversation(args.string('conversation'), p.id);

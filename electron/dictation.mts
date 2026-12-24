@@ -183,6 +183,25 @@ async function transcribe(samples: Int16Array, prompt: string): Promise<string> 
   return typeof body.text === 'string' ? body.text : '';
 }
 
+/** Whether speech can be turned into text here. */
+export { available as canTranscribe };
+
+/** Load the model ahead of what's to be heard. */
+export async function prepareTranscriber(): Promise<void> {
+  if (!available()) throw new Error('Dictation isn’t available here');
+  touch();
+  await ensureServer();
+}
+
+/** The text in 16 kHz mono samples, in turn with other requests; `prompt` is what was said before. */
+export function transcribePcm(samples: Int16Array, prompt = ''): Promise<string> {
+  if (!available()) return Promise.reject(new Error('Dictation isn’t available here'));
+  touch();
+  const run = queue.then(() => transcribe(samples, prompt.slice(-MAX_PROMPT)));
+  queue = run.catch(() => {});
+  return run.then((text) => text.replace(/\s+/g, ' ').trim());
+}
+
 export function registerDictationHandlers(options: {
   assertShellSender: (event: Electron.IpcMainInvokeEvent) => void;
   guestFromId: (wcId: unknown) => Electron.WebContents | null;
@@ -197,9 +216,7 @@ export function registerDictationHandlers(options: {
   // Load the model while the user is still speaking.
   ipcMain.handle('dictation:prepare', async (event) => {
     assertShellSender(event);
-    if (!available()) throw new Error('Dictation isn’t available here');
-    touch();
-    await ensureServer();
+    await prepareTranscriber();
   });
 
   ipcMain.handle('dictation:transcribe', (event, pcm: unknown, prompt: unknown) => {
@@ -210,11 +227,7 @@ export function registerDictationHandlers(options: {
     }
     // Copied: the IPC buffer may not be aligned for 16-bit reads.
     const samples = new Int16Array(new Uint8Array(pcm).buffer);
-    const context = typeof prompt === 'string' ? prompt.slice(-MAX_PROMPT) : '';
-    touch();
-    const run = queue.then(() => transcribe(samples, context));
-    queue = run.catch(() => {});
-    return run.then((text) => text.replace(/\s+/g, ' ').trim());
+    return transcribePcm(samples, typeof prompt === 'string' ? prompt : '');
   });
 
   ipcMain.handle('dictation:insert-guest', (event, wcId: unknown, text: unknown) => {

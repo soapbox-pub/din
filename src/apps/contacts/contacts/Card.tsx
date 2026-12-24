@@ -1,4 +1,4 @@
-import { Cake, Copy, ExternalLink, Mail, MapPin, MessageCircle, MoreHorizontal, Pencil, UserPlus, UserRound } from 'lucide-react';
+import { Cake, Copy, ExternalLink, Mail, MapPin, MessageCircle, MoreHorizontal, Pencil, Phone, UserPlus, UserRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -12,6 +12,8 @@ import { DropdownEntries } from './MenuEntries';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
 
 export interface FieldActions {
+  /** Call a phone number; absent when there's no phone to call from. */
+  call?: (number: string) => void;
   /** Text a phone number, in Messages; absent when there's no phone to text from. */
   message?: (number: string) => void;
   email: (address: string) => void;
@@ -39,7 +41,7 @@ export function ContactCard({
   const name = displayName(c) || 'No Name';
   const role = [c.title, c.department, c.organization !== name ? c.organization : ''].filter(Boolean).join(' · ');
   const address = addressLines;
-  const message = fields.message;
+  const { call, message } = fields;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -57,6 +59,7 @@ export function ContactCard({
             ) : (
               <QuickAction icon={Pencil} label="Edit" onClick={() => onAction('edit')} />
             )}
+            {call && c.phones[0] && <QuickAction icon={Phone} label="Call" onClick={() => call(c.phones[0].value)} />}
             {message && c.phones[0] && <QuickAction icon={MessageCircle} label="Message" onClick={() => message(c.phones[0].value)} />}
             {c.emails[0] && <QuickAction icon={Mail} label="Email" onClick={() => fields.email(c.emails[0].value)} />}
             <DropdownMenu>
@@ -87,6 +90,7 @@ export function ContactCard({
                   label={labelText(p.label)}
                   value={p.value}
                   primary={message ? { icon: MessageCircle, label: 'Send Message', run: () => message(p.value) } : undefined}
+                  secondary={call ? { icon: Phone, label: 'Call', run: () => call(p.value) } : undefined}
                   onCopy={() => fields.copy(p.value, 'Number')}
                   mono
                 />
@@ -166,6 +170,7 @@ function Field({
   label,
   value,
   primary,
+  secondary,
   onCopy,
   icon: Icon,
   mono,
@@ -173,6 +178,7 @@ function Field({
   label: string;
   value: string;
   primary?: { icon: LucideIcon; label: string; run: () => void };
+  secondary?: { icon: LucideIcon; label: string; run: () => void };
   onCopy: () => void;
   icon?: LucideIcon;
   mono?: boolean;
@@ -199,6 +205,7 @@ function Field({
             )}
           </div>
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 motion-reduce:transition-none">
+            {secondary && <IconButton icon={secondary.icon} label={secondary.label} onClick={secondary.run} />}
             {primary && <IconButton icon={primary.icon} label={primary.label} onClick={primary.run} />}
             <IconButton icon={Copy} label={`Copy ${label}`} onClick={onCopy} />
           </div>
@@ -208,6 +215,11 @@ function Field({
         {primary && (
           <ContextMenuItem onSelect={primary.run}>
             <primary.icon /> {primary.label}
+          </ContextMenuItem>
+        )}
+        {secondary && (
+          <ContextMenuItem onSelect={secondary.run}>
+            <secondary.icon /> {secondary.label}
           </ContextMenuItem>
         )}
         <ContextMenuItem onSelect={onCopy}>

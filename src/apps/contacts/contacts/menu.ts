@@ -1,10 +1,11 @@
-import { Copy, Download, FolderPlus, Mail, MessageCircle, Pencil, Tag, Trash2, UserPlus, UserRound } from 'lucide-react';
+import { Copy, Download, FolderPlus, Mail, MessageCircle, Pencil, Phone, Tag, Trash2, UserPlus, UserRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { StoredContact } from '@/shared/contacts';
 import type { Contact } from '@/shared/vcard';
 
 export type ContactAction =
   | 'edit'
+  | 'call'
   | 'message'
   | 'email'
   | 'copy'
@@ -59,7 +60,7 @@ export function contactMenu(targets: readonly StoredContact[], groups: readonly 
   return joined([
     [item('edit', 'Edit…', Pencil)],
     [
-      ...(can.message && c.phones.length ? [item('message', 'Send Message', MessageCircle)] : []),
+      ...(can.message && c.phones.length ? [item('call', 'Call', Phone), item('message', 'Send Message', MessageCircle)] : []),
       ...(c.emails.length ? [item('email', 'Send Email', Mail)] : []),
     ],
     [groupMenu(targets, groups)],
@@ -72,7 +73,7 @@ export function contactMenu(targets: readonly StoredContact[], groups: readonly 
 export function phoneContactMenu(c: Contact, inBook: boolean, can: { message: boolean }): MenuEntry[] {
   return joined([
     [inBook ? item('show', 'Show in My Contacts', UserRound) : item('add', 'Add to My Contacts', UserPlus)],
-    can.message && c.phones.length ? [item('message', 'Send Message', MessageCircle)] : [],
+    can.message && c.phones.length ? [item('call', 'Call', Phone), item('message', 'Send Message', MessageCircle)] : [],
     [item('copy', 'Copy Card', Copy), item('export', 'Export vCard…', Download)],
   ]);
 }

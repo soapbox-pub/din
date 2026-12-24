@@ -1,9 +1,17 @@
 import type { PhoneAppBridge } from '@/lib/phone';
+import { PHONE_WINDOW_APP_ID, type PhoneWindowParams } from '@/lib/phoneWindow';
+import { appLink } from '@/shared/launch';
 
 /** Messages' phone bridge (`din.system.phone`); types in src/lib/phone.ts. */
 export function getPhoneBridge(): PhoneAppBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return window.din?.system.phone;
+}
+
+/** Call someone in the desktop's Phone window, at once; with no number, open it to type one. */
+export function callNumber(to?: string, phoneId?: string): void {
+  const params: PhoneWindowParams = { ...(to ? { to, call: true } : {}), ...(phoneId ? { phoneId } : {}), at: Date.now() };
+  void window.open(appLink(PHONE_WINDOW_APP_ID, params));
 }
 
 /** Strip Electron's IPC error prefix so users see just the underlying message. */

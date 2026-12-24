@@ -1,0 +1,171 @@
+import { getPhoneDesktopBridge, type PhoneCall, type PhoneDevice } from '@/lib/phone';
+import { callName, callTranscript, describeCall, getCalls, isNumber, isOngoing, matchPeople, subscribeCalls } from '@/lib/phoneCalls';
+import { profileMetadataSchema, readProfileCache } from '@/lib/profileCache';
+import { defaultSpeechVoice } from '@/lib/speech';
+import { formatAddress, phoneDigits } from '@/shared/phone';
+import { CommandError, type Command, type CommandContext, type Param } from './types';
+import { call, command, need } from './util';
+
+/**
+ * `din phone`'s calls (electron/phone-calls.mts): making one, by the user or
+ * by the Assistant for them, and what the Phone window's buttons do. Calling
+ * asks on screen first, as sending a text does; the Assistant's call shows
+ * what it's for there, and the command waits for it to be over and answers
+ * with how it went and what was said.
+ */
+
+const phone = () => need(getPhoneDesktopBridge(), 'Phones');
+
+/** The call going on, or a ringing one. */
+async function going(want: (c: PhoneCall) => boolean = isOngoing, none = 'There’s no call going on'): Promise<PhoneCall> {
+  const found = (await call(phone().calls())).find(want);
+  if (!found) throw new CommandError(none);
+  return found;
+}
+
+async function whoTo(to: string, p: PhoneDevice): Promise<{ name: string; number: string }> {
+  const [contacts, conversations] = await Promise.all([call(phone().contacts(p.id)), call(phone().conversations(p.id))]);
+  if (isNumber(to)) {
+    const known = contacts.find((c) => c.numbers.some((n) => phoneDigits(n) === phoneDigits(to)));
+    return { name: known?.name ?? formatAddress(to), number: to };
+  }
+  const people = matchPeople(to, contacts, conversations);
+  const exact = people.filter((x) => x.name.toLowerCase() === to.trim().toLowerCase());
+  const found = exact.length ? exact : people;
+  if (found.length === 0) throw new CommandError(`Nobody on ${p.name} is called “${to}”; give a number`);
+  if (found.length > 1) throw new CommandError(`“${to}” could be ${found.slice(0, 8).map((x) => `${x.name} ${formatAddress(x.number)}`).join(', ')}; give the number`);
+  return found[0];
+}
+
+async function ownName(ctx: CommandContext): Promise<string | undefined> {
+  if (!ctx.pubkey) return undefined;
+  let metadata = readProfileCache(ctx.pubkey)?.metadata;
+  if (!metadata) {
+    const [event] = await ctx.query([{ kinds: [0], authors: [ctx.pubkey], limit: 1 }]).catch(() => []);
+    metadata = event ? profileMetadataSchema.safeParse(event.content).data : undefined;
+  }
+  return metadata?.display_name || metadata?.name || undefined;
+}
+
+/** Wait for a call to be over, and the Assistant's word on it if it made it. */
+function finished(id: string, ctx: CommandContext): Promise<PhoneCall> {
+  return new Promise((resolve, reject) => {
+    let said = -1;
+    let summing: ReturnType<typeof setTimeout> | null = null;
+    let off = () => {};
+    const done = (c: PhoneCall) => {
+      if (summing) clearTimeout(summing);
+      off();
+      resolve(c);
+    };
+    const look = () => {
+      const c = getCalls().find((x) => x.id === id);
+      if (!c) return;
+      const lines = c.agent?.lines ?? [];
+      if (lines.length !== said) {
+        said = lines.length;
+        const last = lines.at(-1);
+        ctx.progress?.({ text: last ? `${last.who === 'them' ? callName(c) : last.who === 'assistant' ? 'Assistant' : last.who === 'user' ? 'You' : 'Call'}: ${last.text}` : describeCall(c) });
+      }
+      if (isOngoing(c)) return;
+      const summary = c.agent && !c.agent.takenOver && lines.some((l) => l.who === 'them');
+      if (!summary || c.agent?.outcome) return done(c);
+      summing ??= setTimeout(() => done(getCalls().find((x) => x.id === id) ?? c), 20_000);
+    };
+    off = subscribeCalls(look);
+    if (getCalls().length === 0) call(phone().calls()).then(look, reject);
+    look();
+  });
+}
+
+function summary(c: PhoneCall) {
+  return {
+    id: c.id, name: callName(c), number: c.number, phone: c.phoneName, state: c.state, outgoing: c.outgoing, audio: c.audio, muted: c.muted,
+    startedAt: c.startedAt, answeredAt: c.answeredAt, endedAt: c.endedAt, error: c.error,
+    ...(c.agent ? { assistant: { goal: c.agent.goal, outcome: c.agent.outcome, question: c.agent.question, takenOver: c.agent.takenOver, transcript: callTranscript(c) } } : {}),
+  };
+}
+
+export function callCommands(device: (query: string | undefined) => Promise<PhoneDevice>, PHONE: Param): Command[] {
+  return [
+    command('phone', 'call', 'Call someone (asks on screen first). With --goal the Assistant makes the call and talks for the user; the command waits, then says how it went', [
+      { name: 'to', type: 'string', positional: true, help: 'A contact’s name or a number' },
+      { name: 'goal', type: 'string', optional: true, help: 'Have the Assistant call, for this: what to get done, everything it may need to say (names, dates, what’s flexible), and what it mustn’t agree to. It asks the user on screen for what’s missing' },
+      { name: 'for', type: 'string', optional: true, help: 'With --goal, who it says it’s calling for (default: the account’s name)' },
+      { name: 'model', type: 'string', optional: true, help: 'With --goal, the model it talks with, as provider/model (default: a fast one)' },
+      { name: 'wait', type: 'boolean', optional: true, help: 'Wait for the call to be over (default: with --goal; --no-wait not to)' },
+      PHONE,
+    ], async (args, ctx) => {
+      const p = await device(args.optString('phone'));
+      const { name, number } = await whoTo(args.string('to'), p);
+      const goal = args.optString('goal')?.trim();
+      const onBehalfOf = goal ? args.optString('for') ?? (await ownName(ctx)) : undefined;
+      const shown = name === formatAddress(number) ? name : `${name} (${formatAddress(number)})`;
+      const ok = await ctx.confirm({
+        title: goal ? `Have the Assistant call ${shown}?` : `Call ${shown}?`,
+        description: goal
+          ? `It says it’s an AI assistant${onBehalfOf ? ` calling for ${onBehalfOf}` : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
+          : `From ${p.name}, with the sound on this computer.`,
+        action: 'Call',
+      });
+      if (!ok) throw new CommandError('You didn’t allow it');
+      const id = await call(phone().dial(p.id, number, goal ? { goal, onBehalfOf, voice: ctx.config.speechVoice || defaultSpeechVoice(), model: args.optString('model') } : undefined));
+      if (!(args.optBool('wait') ?? !!goal)) return { data: { id }, text: `Calling ${name}` };
+      const c = await finished(id, ctx);
+      const transcript = callTranscript(c);
+      return {
+        data: summary(c),
+        text: [
+          `${describeCall(c)}${c.error ? `. ${c.error}` : ''}`,
+          c.agent?.takenOver ? 'The user took the call over; what was said after that isn’t here.' : c.agent?.outcome,
+          transcript && `\n${transcript}`,
+        ].filter(Boolean).join('\n'),
+      };
+    }),
+    command('phone', 'calls', 'The call going on and the last ones, with what was said on the Assistant’s', [], async () => {
+      const list = await call(phone().calls());
+      return {
+        data: list.map(summary),
+        text: list.length
+          ? list.map((c) => `${callName(c)}  ${describeCall(c)}${c.agent ? '  (the Assistant’s)' : ''}${c.agent?.outcome ? `\n  ${c.agent.outcome}` : ''}${c.agent?.question ? `\n  Asking you: ${c.agent.question}` : ''}`).join('\n')
+          : 'No calls since Din started',
+      };
+    }),
+    command('phone', 'answer', 'Answer the call that’s ringing, on this computer', [], async () => {
+      const c = await going((x) => x.state === 'incoming', 'Nobody is calling');
+      await call(phone().answer(c.id));
+      return { text: `Answered ${callName(c)}` };
+    }),
+    command('phone', 'hang-up', 'End the call, or decline the one that’s ringing', [], async () => {
+      const c = await going();
+      await call(phone().hangUp(c.id));
+      return { text: `Hung up on ${callName(c)}` };
+    }),
+    command('phone', 'hold', 'Put the call on hold, or take it off', [], async () => {
+      await call(phone().hold((await going((x) => x.state === 'active' || x.state === 'held')).id));
+    }),
+    command('phone', 'mute', 'Mute the user’s microphone in the call, or unmute it', [
+      { name: 'state', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on (muted, the default) or off' },
+    ], async (args) => {
+      await call(phone().setMuted((await going()).id, args.optString('state') !== 'off'));
+    }),
+    command('phone', 'press', 'Press keys in the call, for a phone menu', [
+      { name: 'keys', type: 'string', positional: true, help: 'Digits, * and #' },
+    ], async (args) => {
+      await call(phone().sendTones((await going((x) => x.state === 'active')).id, args.string('keys')));
+    }),
+    command('phone', 'move', 'Move the call’s sound to the phone, or to this computer', [
+      { name: 'to', type: 'string', positional: true, choices: ['phone', 'computer'], help: 'phone or computer' },
+    ], async (args) => {
+      await call(phone().moveCall((await going()).id, args.string('to') === 'phone' ? 'phone' : 'computer'));
+    }),
+    command('phone', 'take-over', 'Take the call over from the Assistant: it stops, and the user talks', [], async () => {
+      await call(phone().takeOver((await going((x) => !!x.agent && isOngoing(x), 'The Assistant isn’t on a call')).id));
+    }),
+    command('phone', 'tell', 'Tell the Assistant something during its call that the other side can’t hear, or answer its question', [
+      { name: 'text', type: 'string', positional: true, rest: true, help: 'What to tell it' },
+    ], async (args) => {
+      await call(phone().guide((await going((x) => !!x.agent && isOngoing(x), 'The Assistant isn’t on a call')).id, args.list('text').join(' ')));
+    }),
+  ];
+}

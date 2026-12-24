@@ -3,6 +3,9 @@
  * with the `phone` permission): text messages from the user's phones, run in
  * Electron main by electron/phone.mts. iPhones and Android phones alike
  * connect over Bluetooth's Message Access Profile (electron/phone-map.mts).
+ * Calls on them too, made and taken here over its Hands-Free Profile
+ * (electron/phone-calls.mts), by the user or by the Assistant for them
+ * (electron/phone-agent.mts).
  * Types shared by both sides (main checks every argument itself), and the
  * desktop's getter; Messages' is in src/shared/phone.ts.
  */
@@ -39,6 +42,10 @@ export interface PhoneDevice {
    * their own. As of when it last connected.
    */
   groupTexts: boolean;
+  /** Whether calls can be made and taken here through it (electron/phone-calls.mts). */
+  calls: boolean;
+  /** Why not, when it's connected and won't share them, in words for the user. */
+  callsError: string | null;
 }
 
 /** A phone that could be added: one paired over Bluetooth, or one found on the network. */
@@ -130,7 +137,86 @@ export interface PhoneReceive {
   error: string | null;
 }
 
+export type PhoneCallState = 'dialing' | 'ringing' | 'incoming' | 'active' | 'held' | 'ended';
+
+/** Something said on a call the Assistant is making, or that happened in it. */
+export interface PhoneCallLine {
+  /** `them`: the other side. `user`: what the user told the Assistant privately. `note`: a key pressed, say. */
+  who: 'them' | 'assistant' | 'user' | 'note';
+  text: string;
+  /** ms since the epoch. */
+  time: number;
+}
+
+/** The Assistant's side of a call it's making for the user (electron/phone-agent.mts). */
+export interface PhoneCallAgent {
+  /** What it's calling for, as the user put it. */
+  goal: string;
+  status: 'waiting' | 'listening' | 'thinking' | 'speaking' | 'done';
+  /** What it needs to know from the user before it goes on. */
+  question: string | null;
+  lines: PhoneCallLine[];
+  /** How it went, once the call is over. */
+  outcome: string | null;
+  /** The user took the call over from it. */
+  takenOver: boolean;
+}
+
+/** A call on one of the user's phones. */
+export interface PhoneCall {
+  id: string;
+  phoneId: string;
+  phoneName: string;
+  /** The other side's number; '' when it's withheld. */
+  number: string;
+  /** Their contact name, or the number itself. */
+  name: string;
+  state: PhoneCallState;
+  outgoing: boolean;
+  startedAt: number;
+  answeredAt: number | null;
+  endedAt: number | null;
+  /** Made or answered from this computer, rather than on the phone. */
+  here: boolean;
+  /** Where its sound is. */
+  audio: 'computer' | 'phone' | 'moving';
+  muted: boolean;
+  agent: PhoneCallAgent | null;
+  /** What went wrong, in words for the user. */
+  error: string | null;
+}
+
+export interface PhoneDialOptions {
+  /** The Assistant makes the call, for this. */
+  goal?: string;
+  /** Who it says it's calling for. */
+  onBehalfOf?: string;
+  /** The voice it speaks in (Kokoro's id). */
+  voice?: string;
+  /** The model it thinks with, as provider/model. */
+  model?: string;
+}
+
 export interface PhoneBridge {
+  /** Calls going on, and the last few that ended, newest first. */
+  calls(): Promise<PhoneCall[]>;
+  /** Call a number; resolves with the call's id once the phone is dialing. */
+  dial(phoneId: string, number: string, options?: PhoneDialOptions): Promise<string>;
+  /** Answer an incoming call on this computer. */
+  answer(callId: string): Promise<void>;
+  /** End a call, or decline one that's ringing. */
+  hangUp(callId: string): Promise<void>;
+  /** Put a call on hold, or take it off. */
+  hold(callId: string): Promise<void>;
+  /** Press keys in a call. */
+  sendTones(callId: string, tones: string): Promise<void>;
+  setMuted(callId: string, muted: boolean): Promise<void>;
+  /** Move a call's sound between the phone and this computer. */
+  moveCall(callId: string, to: 'phone' | 'computer'): Promise<void>;
+  /** Take a call over from the Assistant. */
+  takeOver(callId: string): Promise<void>;
+  /** Tell the Assistant something privately during its call, or answer its question. */
+  guide(callId: string, text: string): Promise<void>;
   state(): Promise<PhoneState>;
   /** Every conversation, newest first; one phone's with `phoneId`. */
   conversations(phoneId?: string): Promise<PhoneConversation[]>;
@@ -160,10 +246,11 @@ export interface PhoneBridge {
   onMessages(cb: (change: PhoneMessagesChange) => void): () => void;
   onIncoming(cb: (incoming: PhoneIncoming) => void): () => void;
   onReceive(cb: (receive: PhoneReceive) => void): () => void;
+  onCalls(cb: (calls: PhoneCall[]) => void): () => void;
 }
 
-/** What Messages has of it (`din.system.phone`): the messages, not adding, disconnecting or forgetting phones, or their files. */
-export type PhoneAppBridge = Omit<PhoneBridge, 'add' | 'disconnect' | 'forget' | 'setReceiveFiles' | 'setFillCodes' | 'cancelReceive' | 'onReceive'>;
+/** What Messages has of it (`din.system.phone`): the messages, not calls, adding, disconnecting or forgetting phones, or their files. */
+export type PhoneAppBridge = Omit<PhoneBridge, 'calls' | 'dial' | 'answer' | 'hangUp' | 'hold' | 'sendTones' | 'setMuted' | 'moveCall' | 'takeOver' | 'guide' | 'onCalls' | 'add' | 'disconnect' | 'forget' | 'setReceiveFiles' | 'setFillCodes' | 'cancelReceive' | 'onReceive'>;
 
 declare global {
   interface Dinos {

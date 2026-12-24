@@ -2516,7 +2516,7 @@ expose('passkeys', {
 });
 
 // Phones (window.dinos.phone), backed by electron/phone.mts: text messages
-// from the user's phones, and files they share, for Settings > Phone,
+// and calls on the user's phones, and files they share, for Settings > Phone, the Phone window,
 // notifications and the `din phone` commands; Messages has them through its bridge port. Types
 // in src/lib/phone.ts.
 /** @type {Record<string, (...args: unknown[]) => unknown>} */
@@ -2524,6 +2524,7 @@ const phone = {};
 for (const method of [
   'state', 'conversations', 'messages', 'contacts', 'send', 'markRead', 'deleteConversation', 'refresh', 'disconnect', 'add', 'forget',
   'setReceiveFiles', 'setFillCodes', 'cancelReceive',
+  'calls', 'dial', 'answer', 'hangUp', 'hold', 'sendTones', 'setMuted', 'moveCall', 'takeOver', 'guide',
 ]) {
   phone[method] = (...args) => ipcRenderer.invoke(`phone:${method}`, ...args);
 }
@@ -2537,6 +2538,8 @@ expose('phone', {
   onIncoming: (callback) => listen('phone:incoming', callback),
   /** @param {(receive: unknown) => void} callback */
   onReceive: (callback) => listen('phone:receive', callback),
+  /** @param {(calls: unknown) => void} callback */
+  onCalls: (callback) => listen('phone:calls', callback),
 });
 
 // Mail (window.dinos.mail), backed by electron/mail.mts: the accounts'

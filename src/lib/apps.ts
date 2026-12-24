@@ -15,6 +15,7 @@ import { FINGERPRINT_SETUP_APP_ID } from '@/lib/lock';
 import { PROGRAM_SIGNER_APP_ID } from '@/lib/programSignerWindows';
 import { COMMAND_CONFIRM_APP_ID } from '@/lib/commandConfirmWindows';
 import { WIFI_ADD_NETWORK_APP_ID, WIFI_SHARE_APP_ID } from '@/lib/wifiWindows';
+import { PHONE_WINDOW_APP_ID } from '@/lib/phoneWindow';
 import { PUBLISH_PACKAGE_APP_ID } from '@/lib/publishPackageWindows';
 import { SAVE_THEME_APP_ID } from '@/lib/themeWindows';
 import { ABOUT_WIDGET_APP_ID, PUBLISH_WIDGET_APP_ID, WIDGET_GALLERY_APP_ID } from '@/lib/widgetWindows';
@@ -50,6 +51,9 @@ const AddPrinterWindow = lazy(() =>
 );
 const WifiAddNetworkWindow = lazy(() =>
   import('@/components/desktop/apps/WifiAddNetworkWindow').then((m) => ({ default: m.WifiAddNetworkWindow })),
+);
+const PhoneWindow = lazy(() =>
+  import('@/components/desktop/apps/PhoneWindow').then((m) => ({ default: m.PhoneWindow })),
 );
 const WifiShareWindow = lazy(() =>
   import('@/components/desktop/apps/WifiShareWindow').then((m) => ({ default: m.WifiShareWindow })),
@@ -462,6 +466,21 @@ export const APPS: readonly AppDefinition[] = [
     hidden: true,
     singleInstance: true,
     dockAs: 'settings',
+  },
+  {
+    // A call on the user's phone, or a number to call (src/lib/phoneWindow.ts).
+    // Hidden from the launcher; a call starting opens it, as do Messages,
+    // Contacts and tel: links, which fill the number in and never dial it.
+    id: PHONE_WINDOW_APP_ID,
+    name: 'Phone',
+    icon: '/icons/apps/messages.png',
+    component: PhoneWindow,
+    defaultSize: { width: 480, height: 660 },
+    floating: true,
+    hidden: true,
+    singleInstance: true,
+    dockAs: 'messages',
+    protocols: { tel: { params: { to: '%s' } } },
   },
   {
     // A saved network's Share: its QR code and password, to keep beside

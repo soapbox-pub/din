@@ -1,4 +1,4 @@
-import { Copy, MailCheck, Trash2 } from 'lucide-react';
+import { Copy, MailCheck, Phone, Trash2 } from 'lucide-react';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -23,6 +23,7 @@ export function ConversationList({
   selected,
   phoneNames,
   onSelect,
+  onCall,
   onMarkRead,
   onCopyNumbers,
   onDelete,
@@ -33,6 +34,7 @@ export function ConversationList({
   /** The phone each conversation is on, shown when there's more than one. */
   phoneNames: Map<string, string> | null;
   onSelect: (c: PhoneConversation) => void;
+  onCall: (c: PhoneConversation) => void;
   onMarkRead: (c: PhoneConversation) => void;
   onCopyNumbers: (c: PhoneConversation) => void;
   onDelete: (c: PhoneConversation) => void;
@@ -125,6 +127,12 @@ export function ConversationList({
               </li>
             </ContextMenuTrigger>
             <ContextMenuContent>
+              {c.addresses.length === 1 && (
+                <ContextMenuItem onSelect={() => onCall(c)}>
+                  <Phone aria-hidden />
+                  Call
+                </ContextMenuItem>
+              )}
               <ContextMenuItem disabled={c.unread === 0} onSelect={() => onMarkRead(c)}>
                 <MailCheck aria-hidden />
                 Mark as Read

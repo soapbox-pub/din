@@ -31,6 +31,10 @@
 // Share too (quickshare.mts, connectedFilePhones), and what it shares that
 // way over Bluetooth arrives without asking (fileSender).
 //
+// Calls are phone-calls.mts, which this gives the phones and their
+// contacts' names; `phone:calls` (the shell's alone) tells the desktop how
+// each is going.
+//
 // Types are src/lib/phone.ts. Runs as TypeScript directly via Node's native
 // type stripping - erasable syntax only, like the rest of electron/.
 
@@ -41,12 +45,14 @@ import { needsReseal, seal, sealNow, unseal } from './sealing.mts';
 import { bluetoothPhones, onBluetoothChanged } from './bluetooth.mts';
 import { extractCode, forgetCodes, noteCode } from './verification-codes.mts';
 import { groupThreadId, MapConnection } from './phone-map.mts';
+import * as phoneCalls from './phone-calls.mts';
 import { cancelReceive, startReceiving } from './phone-receive.mts';
 import type {
   PhoneCandidate,
   PhoneContact,
   PhoneConversation,
   PhoneDevice,
+  PhoneDialOptions,
   PhoneKind,
   PhoneMessage,
   PhoneState,
@@ -317,6 +323,7 @@ function state(): PhoneState {
       receiveFiles: p.receiveFiles !== false,
       fillCodes: p.fillCodes !== false,
       groupTexts: l?.groupTexts ?? p.groupTexts === true,
+      ...phoneCalls.callsReady(p),
     };
   });
   const candidates = bluetoothCandidates.filter((c) => !added.has(c.id));
@@ -560,6 +567,7 @@ function hooks(phoneId: string): PhoneHooks {
           if (next.groupTexts !== undefined) p.groupTexts = next.groupTexts;
           savePhones();
         }
+        phoneCalls.checkPhones();
       }
       changed();
     },
@@ -638,6 +646,7 @@ function disconnect(phoneId: string): void {
 
 /** Ask a phone for what's new, connecting again after a disconnect. */
 function refresh(phoneId: string): void {
+  phoneCalls.checkPhones();
   const connection = connections.get(phoneId);
   if (connection) return connection.refresh();
   const p = phones.find((x) => x.id === phoneId);
@@ -724,6 +733,23 @@ function addressesArg(v: unknown): string[] {
   });
 }
 
+/** A dial's options, each checked. */
+function dialArg(v: unknown): PhoneDialOptions {
+  const given = (v ?? {}) as Record<string, unknown>;
+  const text = (name: string, max: number): string | undefined => {
+    const value = given[name];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string' || value.length > max) throw new Error('That call can’t be made.');
+    return value;
+  };
+  return { goal: text('goal', 8000), onBehalfOf: text('onBehalfOf', 200)?.replace(/\s+/g, ' '), voice: text('voice', 64), model: text('model', 200) };
+}
+
+function callArg(id: unknown): string {
+  if (typeof id !== 'string') throw new Error('No such call.');
+  return id;
+}
+
 export function registerPhoneHandlers(options: Deps): void {
   deps = options;
   const { assertShellSender } = options;
@@ -768,7 +794,32 @@ export function registerPhoneHandlers(options: Deps): void {
     cancelReceive(id);
   });
 
+  handle('phone:calls', () => phoneCalls.listCalls());
+  handle('phone:dial', (phoneId, number, dialOptions) => {
+    const id = phoneArg(phoneId);
+    if (typeof number !== 'string' || number.length > 100) throw new Error('That isn’t a phone number.');
+    return phoneCalls.dial(phones.find((p) => p.id === id)!, number, dialArg(dialOptions));
+  });
+  handle('phone:answer', (id) => phoneCalls.answer(callArg(id)));
+  handle('phone:hangUp', (id) => phoneCalls.hangUp(callArg(id)));
+  handle('phone:hold', (id) => phoneCalls.hold(callArg(id)));
+  handle('phone:sendTones', (id, tones) => phoneCalls.sendTones(callArg(id), String(tones)));
+  handle('phone:setMuted', (id, muted) => phoneCalls.setMuted(callArg(id), muted === true));
+  handle('phone:moveCall', (id, to) => phoneCalls.moveCall(callArg(id), to === 'phone' ? 'phone' : 'computer'));
+  handle('phone:takeOver', (id) => phoneCalls.takeOver(callArg(id)));
+  handle('phone:guide', (id, text) => {
+    if (typeof text !== 'string' || !text.trim() || text.length > 2000) throw new Error('Write something to tell it.');
+    phoneCalls.guide(callArg(id), text.trim());
+  });
+
   void loaded.then(() => {
+    phoneCalls.startCalls({
+      phones: () => phones,
+      connected: (id) => live.get(id)?.status === 'connected',
+      nameFor: (id, number) => contactName(phoneData(id).contacts, number),
+      readyChanged: changed,
+      callsChanged: (calls) => deps.sendToShell('phone:calls', calls),
+    });
     onBluetoothChanged(() => {
       void refreshBluetoothCandidates();
       for (const p of phones) connections.get(p.id)?.bluetoothChanged?.();
@@ -781,5 +832,6 @@ export function registerPhoneHandlers(options: Deps): void {
   app.on('will-quit', () => {
     for (const id of [...saveTimers.keys()]) flushNow(id);
     for (const c of connections.values()) c.stop();
+    phoneCalls.stopCalls();
   });
 }

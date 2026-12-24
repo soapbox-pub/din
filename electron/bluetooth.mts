@@ -769,6 +769,22 @@ export async function bluetoothPhones(): Promise<BluetoothPhone[] | null> {
   return phones;
 }
 
+/**
+ * Ask a connected device to connect one of its services too: a phone's
+ * hands-free calls (phone-calls.mts), which it may have been paired without.
+ */
+export async function connectService(address: string, uuid: string): Promise<void> {
+  if (!(await connection()) || !bluezOwner) throw new Error('Can’t reach Bluetooth.');
+  for (const [objectPath, ifaces] of objects) {
+    const props = ifaces.get(DEVICE);
+    if (String(props?.get('Address') ?? '').toUpperCase() !== address.toUpperCase()) continue;
+    if (props?.get('Connected') !== true) throw new Error('The phone isn’t connected.');
+    await call('ConnectProfile', objectPath, DEVICE, 's', [uuid], 20_000);
+    return;
+  }
+  throw new Error('The phone isn’t paired.');
+}
+
 // ---------------------------------------------------------------------------
 // Trezors, for Wallet (trezor.mts)
 // ---------------------------------------------------------------------------

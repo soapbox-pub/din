@@ -200,6 +200,36 @@ async function synthesize(text: string, sid: number, rate: number): Promise<Uint
   }
 }
 
+/** Whether text can be read aloud here. */
+export { available as canSpeak };
+
+/** Load the model ahead of what's to be said. */
+export async function prepareVoice(): Promise<void> {
+  if (!available()) return;
+  touch();
+  helper ??= startHelper();
+  await helper.ready.catch(() => {});
+}
+
+/** `text` in a voice (Kokoro's id), as a WAV file, in turn with other requests; `wanted` is asked as its turn comes. */
+function say(text: string, voice: unknown, speed: number, wanted: () => boolean): Promise<Uint8Array> {
+  const sid = (VOICES.find((v) => v.id === voice) ?? VOICES[0]).sid;
+  touch();
+  const run = queue.then(() => {
+    if (!wanted()) throw new Cancelled();
+    return synthesize(text.replace(/\s+/g, ' ').trim(), sid, speed);
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
+/** `text` as raw 16-bit mono samples, for main itself (phone-agent.mts): the desktop's cancel leaves it be. */
+export async function speakPcm(text: string, voice: string | undefined, wanted: () => boolean = () => true): Promise<{ pcm: Buffer; rate: number }> {
+  if (!available()) throw new Error('Speech isn’t available here');
+  const file = Buffer.from(await say(text.slice(0, MAX_TEXT), voice, 1, wanted));
+  return { pcm: file.subarray(44), rate: file.readUInt32LE(24) };
+}
+
 export function registerSpeechHandlers(options: { assertShellSender: (event: Electron.IpcMainInvokeEvent) => void }): void {
   const { assertShellSender } = options;
 
@@ -216,26 +246,16 @@ export function registerSpeechHandlers(options: { assertShellSender: (event: Ele
   // Load the model ahead of what's to be said (a call starting).
   ipcMain.handle('speech:prepare', async (event) => {
     assertShellSender(event);
-    if (!available()) return;
-    touch();
-    helper ??= startHelper();
-    await helper.ready.catch(() => {});
+    await prepareVoice();
   });
 
   ipcMain.handle('speech:synthesize', (event, text: unknown, voice: unknown, rate: unknown) => {
     assertShellSender(event);
     if (!available()) throw new Error('Speech isn’t available here');
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_TEXT) throw new Error('Not text to speak');
-    const sid = (VOICES.find((v) => v.id === voice) ?? VOICES[0]).sid;
     const speed = typeof rate === 'number' && Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 1;
     const asked = generation;
-    touch();
-    const run = queue.then(() => {
-      if (asked !== generation) throw new Cancelled();
-      return synthesize(text.replace(/\s+/g, ' ').trim(), sid, speed);
-    });
-    queue = run.catch(() => {});
-    return run;
+    return say(text, voice, speed, () => asked === generation);
   });
 
   ipcMain.handle('speech:cancel', (event) => {

@@ -27,6 +27,7 @@ import { DialogButton, Overlay } from '@/shared/dialogs';
 import { droppedHandles, fileTypes, pickFiles, pickSaveFile, useLaunchFiles, writeFile } from '@/shared/fileHandles';
 import { DRAG_MIME } from '@/sdk';
 import { toast } from '@/shared/toast';
+import { callNumber } from '@/shared/phone';
 import { ContentPane, SearchField, SidebarTitle, SidebarTitleIcon, ToolButton } from '@/shared/appChrome';
 import { sidebarWidthClass, titleSearch, toolIcon } from '@/shared/appChromeStyles';
 import {
@@ -276,7 +277,9 @@ export function Contacts() {
 
   // ---- reaching people ----
 
+  const callOn = source.kind === 'phone' ? source.id : undefined;
   const fields: FieldActions = {
+    call: canMessage ? (number) => callNumber(number, callOn) : undefined,
     message: canMessage
       ? (address: string) => {
           const name = current ? displayName(current.contact) : '';
@@ -306,6 +309,9 @@ export function Contacts() {
     switch (action) {
       case 'edit':
         if (one?.stored) setEditor({ draft: one.stored, was: one.stored });
+        return;
+      case 'call':
+        if (one?.contact.phones[0] && canMessage) callNumber(one.contact.phones[0].value, callOn);
         return;
       case 'message':
         if (one?.contact.phones[0] && canMessage) {
@@ -439,6 +445,7 @@ export function Contacts() {
       {
         label: 'Contact',
         items: [
+          { id: 'call', label: 'Call', enabled: canMessage && !!current?.contact.phones.length },
           { id: 'message', label: 'Send Message', enabled: canMessage && !!current?.contact.phones.length },
           { id: 'email', label: 'Send Email', enabled: !!current?.contact.emails.length },
           { id: 'copy', label: 'Copy Card', enabled: chosen.length > 0 },
@@ -466,7 +473,7 @@ export function Contacts() {
         case 'edit': return current && act([current], 'edit');
         case 'select-all': return setSelected(items.map((it) => it.key));
         case 'delete': return chosenStored.length > 0 && setDeleting(chosenStored);
-        case 'message': case 'email': case 'copy': case 'add':
+        case 'call': case 'message': case 'email': case 'copy': case 'add':
           return chosen.length > 0 && act(chosen, id);
         case 'sort:given': return setSortBy('given');
         case 'sort:family': return setSortBy('family');

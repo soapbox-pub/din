@@ -5,6 +5,7 @@ import {
   BluetoothOff,
   Loader2,
   MessageCircle,
+  Phone,
   RefreshCw,
   Settings2,
   Smartphone,
@@ -47,6 +48,7 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import { usePhoneActions, usePhoneState } from '@/hooks/usePhone';
 import { useToast } from '@/hooks/useToast';
 import { describePhone, getPhoneDesktopBridge, type PhoneDevice } from '@/lib/phone';
+import { PHONE_WINDOW_APP_ID } from '@/lib/phoneWindow';
 import { cleanPhoneError } from '@/shared/phone';
 import { PhoneSetupWizard } from './PhoneSetupWizard';
 import { settingsGroup } from '@/shared/settingsChromeStyles';
@@ -87,6 +89,7 @@ export function PhoneSettingsSection({ addRequest }: { addRequest?: unknown }) {
 
   const rowActions = (phone: PhoneDevice) => ({
     onOpen: () => open('messages', messagesParams(phone.id)),
+    onCall: () => open(PHONE_WINDOW_APP_ID, { phoneId: phone.id, at: Date.now() }),
     onConnect: () => actions.refresh.mutate(phone.id, { onError: failed(`Couldn’t reach ${phone.name}`) }),
     onDisconnect: () => actions.disconnect.mutate(phone.id, { onError: failed(`Couldn’t disconnect ${phone.name}`) }),
     onDetails: () => setViewing(phone.id),
@@ -187,7 +190,7 @@ export function PhoneSettingsSection({ addRequest }: { addRequest?: unknown }) {
         <div className="px-8 py-12 text-center">
           <Smartphone className="mx-auto mb-4 size-8 text-muted-foreground/80" aria-hidden />
           <p className="mx-auto max-w-sm text-sm text-muted-foreground">
-            Read and answer your texts on this computer, in Messages and in notifications. Works with iPhone and Android.
+            Read and answer your texts and calls on this computer, in Messages and in notifications. Works with iPhone and Android.
           </p>
           <Button className="mt-6" onClick={() => setAdding(true)}>
             <Plus className="size-4.5" strokeWidth={1.75} aria-hidden />
@@ -231,6 +234,7 @@ function messagesParams(phoneId: string) {
 
 interface PhoneActions {
   onOpen: () => void;
+  onCall: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
   onDetails: () => void;
@@ -238,7 +242,7 @@ interface PhoneActions {
 }
 
 const noop = () => {};
-const NO_ACTIONS: PhoneActions = { onOpen: noop, onConnect: noop, onDisconnect: noop, onDetails: noop, onForget: noop };
+const NO_ACTIONS: PhoneActions = { onOpen: noop, onCall: noop, onConnect: noop, onDisconnect: noop, onDetails: noop, onForget: noop };
 
 /** Battery and unread messages, for a connected phone's row. */
 function connectedDetail(phone: PhoneDevice): string {
@@ -265,6 +269,7 @@ function PhoneIcon({ phone }: { phone: PhoneDevice }) {
 function PhoneRow({
   phone,
   onOpen,
+  onCall,
   onConnect,
   onDisconnect,
   onDetails,
@@ -304,6 +309,10 @@ function PhoneRow({
           <ContextMenuItem onSelect={onOpen}>
             <MessageCircle aria-hidden />
             Open in Messages
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={onCall}>
+            <Phone aria-hidden />
+            New Call…
           </ContextMenuItem>
           {connected ? (
             <>
@@ -351,6 +360,7 @@ function PhoneDetails({
   onReceiveFiles,
   onFillCodes,
   onOpen,
+  onCall,
   onConnect,
   onDisconnect,
   onForget,
@@ -394,9 +404,11 @@ function PhoneDetails({
               />
             )}
             <ActionButton icon={MessageCircle} label="Messages" onClick={onOpen} />
+            <ActionButton icon={Phone} label="New Call" onClick={onCall} />
           </ActionButtons>
 
           {phone.error && <DetailsError>{phone.error}</DetailsError>}
+          {connected && phone.callsError && <DetailsError>{phone.callsError}</DetailsError>}
 
           <DetailsGroup>
             <ToggleRow
@@ -415,6 +427,7 @@ function PhoneDetails({
 
           <InfoList>
             <InfoRow label="Connects over" value="Bluetooth" />
+            {connected && <InfoRow label="Calls" value={phone.calls ? 'On this computer' : 'Not shared'} />}
             {phone.battery !== null && (
               <InfoRow label="Battery" value={`${phone.battery}%${phone.charging ? ', charging' : ''}`} />
             )}

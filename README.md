@@ -1406,6 +1406,27 @@ files — `git add` new source files before `npm run os:build`.
   group text; iPhones share texts alone, and nothing can send a picture.
   New texts pop up as notifications with a reply field.
   Messages are kept only on this computer, sealed (`electron/sealing.mts`).
+- Calls on those phones are made and taken here too, the computer being a
+  hands-free kit to them (Bluetooth's HFP), as a car is:
+  `electron/phone-calls.mts` drives PipeWire's `org.pipewire.Telephony`, and
+  `electron/phone-audio.mts` puts the call's sound through an echo canceller
+  to the speakers and microphone. An incoming call is a notification with
+  Answer and Decline; Messages, Contacts, Settings → Phone and `tel:` links
+  open the Phone window (`src/components/desktop/apps/PhoneWindow.tsx`), and
+  only the first two dial at once. A call answered on the phone stays on it,
+  and one can be moved either way. On Android, "Phone calls" must be on for
+  this computer in its Bluetooth settings.
+- The Assistant can make a call for the user (`electron/phone-agent.mts`;
+  the Phone window's switch, or `din phone call <who> --goal "…"`): it hears
+  through whisper, thinks with OpenCode's one-shot text generation, which
+  has no tools, and talks with Kokoro, on two virtual sound devices, so it
+  needs the Dictation and Speech features. It says it's an AI assistant
+  calling for the user, presses keys in phone menus, waits on hold, asks the
+  user on screen when it needs to know something or would commit to more than
+  it was asked, and says how it went. The user reads along, can tell it
+  things the other side can't hear, and can take the call over. Nothing is
+  recorded; the transcript lasts until Din closes. It won't call emergency
+  numbers.
 - A text with a verification code in it (`electron/verification-codes.mts`
   finds it) has the code offered in the Web Browser's code fields for 10
   minutes, as a Mac offers the codes from Messages: the suggestions below
