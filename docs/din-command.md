@@ -424,6 +424,8 @@ din browser show                        # in front of the user: that tab, its wi
 din browser hand-off --reason "Sign in with your code" --wait
 din browser fill-login                  # the login Passwords has for the page's site (asks on screen)
 din browser fill-login --code           # its current verification code, or the one the site texted or emailed
+din browser save-passkey                # the passkey the page is asking to make, into Passwords
+din browser use-passkey                 # answer the page with a passkey (asks on screen every time)
 ```
 
 `fill-login` signs in as the browser's autofill does (`fillPage` in
@@ -451,6 +453,16 @@ it waits up to two minutes for one to arrive. The code goes from main into the
 tab's frames of the page's own origin, never through the Assistant; the
 command says whose text or email it was and how long ago it came, so a code
 older than the one the site just sent can be noticed and filled again.
+
+`save-passkey` and `use-passkey` answer what `PasskeyPrompt` asks over a page
+(`passkeys.answer`), after the page's own passkey button is pressed; they wait
+up to 15 seconds for it to ask. Saving one is what the user asked for, so it
+isn't asked about again, unless it would replace a passkey they have. Using one
+is asked about on screen every time, naming the site and the account, whatever
+the conversation was allowed before ("Allow All in This Conversation" doesn't
+cover it): sites ask for a passkey the same way to sign in and to approve a
+withdrawal, and Din can't tell which. What's allowed is that one request. Only
+the Assistant can run them, and a security key is still the user's to touch.
 
 `type --focused` types into whatever has the keyboard, in whichever frame:
 `snapshot` and refs reach only the top frame, so a sign-in form inside

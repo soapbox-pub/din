@@ -63,7 +63,7 @@ export function PasskeyPrompt() {
   );
 }
 
-function Prompt({ request, onAnswer }: { request: PasskeyRequest; onAnswer: (answer: PasskeyAnswer) => Promise<void> }) {
+function Prompt({ request, onAnswer }: { request: PasskeyRequest; onAnswer: (answer: PasskeyAnswer) => Promise<boolean> }) {
   const { open } = useWindowActions();
   const box = useGuestBox(request.wcId);
   const [busy, setBusy] = useState(false);

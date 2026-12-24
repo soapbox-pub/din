@@ -131,6 +131,15 @@ not the first: they asked you to do the task.
    shows every code. Check the tab is on that service's own site, then
    `din passwords read <id> --field otp --as CODE`, click the field, and
    `din browser type --focused "$CODE"` right away (it lasts 30 seconds).
+4. A passkey: when Passwords has one for the site (`din passwords list`
+   marks it), press the page's passkey button, then `din browser
+   use-passkey`. The user allows it on screen every time, since a site may
+   be asking for a payment or withdrawal to be approved: say in the
+   conversation what it's for before you run it, and use it only for what
+   they asked you to do. If they say no, stop.
+   To add one the user asked for, press the page's button that creates it,
+   then `din browser save-passkey` (a page may say "use your phone" or show
+   a QR code: Din answers it all the same). Then check the page took it.
 
 Pages that remember the browser often skip the code once the password is
 right; try before assuming you'll need the user.
@@ -142,7 +151,7 @@ din browser hand-off --reason "Apple wants the code it sent to your iPhone" --wa
 ```
 
 A code that reached none of their phones or inboxes on this computer and
-isn't in Passwords, a captcha, a passkey, a login that
+isn't in Passwords, a captcha, a security key to touch, a login that
 isn't in Passwords (or that the site rejects: say so, rather than retrying
 and locking the account), a choice only they can make on the page (a seat
 map), or one last look before something that can't be undone. Say exactly

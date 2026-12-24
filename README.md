@@ -745,7 +745,9 @@ Passkeys work too: Din is the authenticator, since Chromium has none on
 Linux. `electron/passkeys-preload.cjs` gives pages a `navigator.credentials`
 whose public-key requests go to main (`electron/passkeys.mts`), and the
 desktop asks the user below the toolbar (`PasskeyPrompt`): save a passkey,
-or pick an account to sign in with. Main builds the signed client data from
+or pick an account to sign in with. The Assistant can answer too (`din browser
+save-passkey` and `use-passkey`), signing in only once the user allows that
+request on screen. Main builds the signed client data from
 the frame's own origin and checks the relying party ID against it, and keeps
 each passkey in the vault the way KeePassXC does (`KPEX_PASSKEY_*` fields),
 with the account's password when the vault has one, so KeePassXC, Strongbox

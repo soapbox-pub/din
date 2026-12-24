@@ -36,7 +36,9 @@ it from their phone's texts (`din phone`) or their mail (`din mail`).
 So is an authenticator app's, when Passwords has it (`din passwords list
 --codes`): the same command fills a login's own, and `din passwords read
 <item> --field otp` gets the current code of any, for a command or a page.
-Only a code that's in none of these, a captcha or a passkey is theirs.
+A passkey kept in Passwords is yours to save and use as well (`din browser
+save-passkey`, `use-passkey`, which asks them on screen every time).
+Only a code that's in none of these, a captcha or a security key is theirs.
 
 ## Your commands share the processor
 

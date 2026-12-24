@@ -36,7 +36,8 @@ export type PasskeyAnswer =
   | { type: 'cancel' };
 
 export interface PasskeysDesktopBridge {
-  answer(requestId: number, answer: PasskeyAnswer): Promise<void>;
+  /** Resolves with whether the page got a passkey, or was signed in to with one. */
+  answer(requestId: number, answer: PasskeyAnswer): Promise<boolean>;
   /** What's waiting, for a desktop that just loaded. */
   pending(): Promise<PasskeyRequest[]>;
   /** A new request, or one whose choices changed (the vault unlocked). */

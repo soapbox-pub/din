@@ -21,9 +21,13 @@
 // needed, which Electron can't ask for: Chromium then signs in without one
 // where the site allows it).
 //
-// The user's click in the prompt is the user's presence; Din reports the
-// user as verified as well, the vault being one they unlocked with their
-// password (or their login, which did the same). Passkeys are "backed up"
+// The Assistant can answer for the user (din browser save-passkey and
+// use-passkey): saving one it was asked to, but signing in only once the user
+// has allowed that very request on screen.
+//
+// The user's click, there or in the prompt, is the user's presence; Din
+// reports the user as verified as well, the vault being one they unlocked with
+// their password (or their login, which did the same). Passkeys are "backed up"
 // (BE and BS), as the vault is a file that can be synced or copied anywhere.
 //
 // Attestation is always "none". Passkeys are ES256 unless the site takes
@@ -485,33 +489,41 @@ async function signIn(p: Pending, r: GetOptions, id: string): Promise<PageResult
   };
 }
 
-async function answer(requestId: unknown, raw: unknown): Promise<void> {
+/** Resolves with whether the page got a passkey, or a signature from one. */
+async function answer(requestId: unknown, raw: unknown): Promise<boolean> {
   const wait = typeof requestId === 'number' ? keyWaits.get(requestId) : undefined;
   if (wait) {
     // Its only answer is Cancel: the page's request is aborted, and it hears no.
     if (record(raw).type === 'cancel' && !wait.frame.detached) wait.frame.send('passkeys:key-cancel', wait.token);
-    return endKeyWait(requestId as number);
+    endKeyWait(requestId as number);
+    return false;
   }
   const p = typeof requestId === 'number' ? pending.get(requestId) : undefined;
-  if (!p || p.busy) return;
+  if (!p || p.busy) return false;
+  const end = (result: PageResult): boolean => {
+    const waiting = pending.has(p.id);
+    finish(p, result);
+    return waiting && 'credential' in result;
+  };
   const choice = record(raw) as PasskeyAnswer;
   // The page may have gone elsewhere since it asked.
-  if (p.frame.detached || p.contents.isDestroyed() || p.frame.origin !== p.origin) return finish(p, notAllowed());
-  if (choice.type === 'security-key') return finish(p, { native: true });
+  if (p.frame.detached || p.contents.isDestroyed() || p.frame.origin !== p.origin) return end(notAllowed());
+  if (choice.type === 'security-key') return end({ native: true });
   if (choice.type === 'cancel') {
     // Told it has one already, the user went along: the site hears it's registered.
     if (p.request.kind === 'create' && p.view?.excluded) {
-      return finish(p, { error: { name: 'InvalidStateError', message: 'The authenticator was previously registered.' } });
+      return end({ error: { name: 'InvalidStateError', message: 'The authenticator was previously registered.' } });
     }
-    return finish(p, notAllowed());
+    return end(notAllowed());
   }
   p.busy = true;
   try {
-    if (choice.type === 'create' && p.request.kind === 'create') finish(p, await create(p, p.request));
-    else if (choice.type === 'get' && p.request.kind === 'get' && typeof choice.id === 'string') finish(p, await signIn(p, p.request, choice.id));
+    if (choice.type === 'create' && p.request.kind === 'create') return end(await create(p, p.request));
+    if (choice.type === 'get' && p.request.kind === 'get' && typeof choice.id === 'string') return end(await signIn(p, p.request, choice.id));
+    return false;
   } catch (error) {
     console.warn('[passkeys]', error);
-    finish(p, notAllowed());
+    return end(notAllowed());
   } finally {
     p.busy = false;
   }

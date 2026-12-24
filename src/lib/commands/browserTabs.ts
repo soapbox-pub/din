@@ -1,6 +1,7 @@
 import { getAgentBrowserBridge, isHandedOff, type AgentBrowserBridge, type AgentTab, type HandedOff } from '@/lib/agentBrowser';
 import { browserWindow, browserWindows, findBrowserTab, keepingFocus, whenBrowser, type BrowserTabRow, type BrowserWindowHandle } from '@/lib/browserTabs';
 import type { WindowState } from '@/hooks/useWindows';
+import { getPasskeysBridge, type PasskeyRequest } from '@/lib/passkeys';
 import { getPasswordsDesktopBridge, type PasswordsDesktopBridge, type PasswordSummary } from '@/lib/passwords';
 import { allowed, assistantSession, itemName, vault } from './passwords';
 import { resolvePath } from './parse';
@@ -235,6 +236,56 @@ async function fillTextedCode(passwords: PasswordsDesktopBridge, row: Row & { id
     data: { tab: tabData(row), filled: ['code'], source: fill.sent.source, from: fill.sent.from, sent: fill.sent.time, frames: fill.frames },
     text: `Filled the code in ${where} (${when}) into ${site}: submit the form now. If the site sent a newer one since, run this again once it arrives.\n${tabLine(row)}`,
   };
+}
+
+/** How long the passkey commands wait for the page to ask, after the click that makes it. */
+const PASSKEY_WAIT_MS = 15_000;
+
+/**
+ * The passkey a tab's page is asking to make or to sign in with, as
+ * PasskeyPrompt has it over the page. A page takes a few seconds to ask
+ * after its button is pressed, so this waits.
+ */
+async function passkeyRequest(row: Row & { id: number }, kind: 'create' | 'get', site: string): Promise<PasskeyRequest> {
+  const passkeys = need(getPasskeysBridge(), 'Passkeys');
+  const until = Date.now() + PASSKEY_WAIT_MS;
+  let other: PasskeyRequest | undefined;
+  do {
+    const asked = (await call(passkeys.pending())).find((r) => r.wcId === row.id);
+    if (asked?.kind === kind && asked.vault === 'open') return asked;
+    other = asked?.kind === kind ? undefined : asked;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  } while (Date.now() < until);
+  if (other?.kind === 'security-key') {
+    throw new CommandError(`${site} is waiting for a security key, which only the user can touch: din browser hand-off --reason "Touch your security key" --wait`);
+  }
+  if (other) {
+    throw new CommandError(
+      other.kind === 'get'
+        ? `${site} is asking to sign in with a passkey, not to save one: din browser use-passkey`
+        : `${site} is asking to save a new passkey, not to sign in with one: din browser save-passkey, if the user asked for that`,
+    );
+  }
+  throw new CommandError(`${site} isn’t asking for a passkey: press its passkey button first (din browser click), then run this`);
+}
+
+/** Which of the passkeys a site may use: the account named, else the only one. */
+function choosePasskey(request: PasskeyRequest, query: string | undefined): PasskeyRequest['accounts'][number] {
+  const { accounts, site } = request;
+  if (accounts.length === 0) {
+    throw new CommandError(`Passwords has no passkey ${site} will take here. The user’s security key may: din browser hand-off --reason "Press Use a Security Key, then touch it" --wait`);
+  }
+  const lines = (list: typeof accounts) => list.map((a) => `  ${a.id}  ${a.username || 'No username'}${a.title ? ` · ${a.title}` : ''}`).join('\n');
+  let found = accounts;
+  if (query) {
+    const q = query.trim().toLowerCase();
+    const byId = accounts.filter((a) => a.id === query.trim());
+    const exact = accounts.filter((a) => a.username.toLowerCase() === q);
+    found = byId.length ? byId : exact.length ? exact : accounts.filter((a) => [a.username, a.title].some((k) => k.toLowerCase().includes(q)));
+    if (found.length === 0) throw new CommandError(`None of the passkeys for ${site} is “${query}”; they are:\n${lines(accounts)}`);
+  }
+  if (found.length > 1) throw new CommandError(`More than one passkey is saved for ${site}; say which by its id:\n${lines(found)}`);
+  return found[0];
 }
 
 function host(url: string): string {
@@ -642,6 +693,65 @@ export const browserTabCommands: Command[] = [
     throw new CommandError(
       `Found no login field on ${site} that kept what was filled. If the password field is there, click it (din browser click, --at x,y for one the snapshot can’t see) and run this again; if it still won’t take it, read it with din passwords read ${item.id} --as PASSWORD and type it in with din browser type --focused "$PASSWORD".`,
     );
+  }),
+  command('browser', 'save-passkey', 'Save the new passkey a tab’s page is asking to make in Passwords, as Save Passkey in Din’s prompt does; press the page’s own button for it first (asks the user on screen only when it would replace one they have)', [
+    TAB,
+  ], async (args, ctx) => {
+    await vault(ctx);
+    const passkeys = need(getPasskeysBridge(), 'Passkeys');
+    const row = await target(ctx, args.optString('tab'));
+    const request = await passkeyRequest(row, 'create', host(row.state?.url || row.url));
+    const { site } = request;
+    const account = request.username || 'this account';
+    if (request.excluded) {
+      // As the prompt's OK does: the site hears it's registered already.
+      await call(passkeys.answer(request.requestId, { type: 'cancel' }));
+      throw new CommandError(`Passwords already has a passkey for ${account} on ${site}, so ${site} was told so and none was made`);
+    }
+    if (request.replaces) {
+      const ok = await ctx.confirm({
+        title: `Replace your passkey for ${site}?`,
+        description: `The one Passwords has for ${account} stops working.`,
+        action: 'Replace',
+        destructive: true,
+      });
+      if (!ok) throw new CommandError(`The user didn’t allow replacing their passkey for ${site}`);
+    }
+    if (!(await call(passkeys.answer(request.requestId, { type: 'create' })))) {
+      throw new CommandError(`${site} got no passkey: it stopped waiting for one, or Passwords couldn’t save it. Press the page’s button and run this again`);
+    }
+    return {
+      data: { tab: tabData(row), site, username: request.username, replaced: request.replaces },
+      text: `Saved a passkey for ${account} on ${site} in Passwords. Check that the page took it (din browser snapshot).\n${tabLine(row)}`,
+    };
+  }),
+  command('browser', 'use-passkey', 'Answer a tab’s page asking for a passkey with one from Passwords, to sign in or to approve what it’s asking about; press the page’s own button for it first (asks the user on screen every time)', [
+    { name: 'account', type: 'string', positional: true, optional: true, help: 'Whose passkey, by its username; the only one the site takes, if left out' },
+    TAB,
+  ], async (args, ctx) => {
+    await vault(ctx);
+    const passkeys = need(getPasskeysBridge(), 'Passkeys');
+    const row = await target(ctx, args.optString('tab'));
+    const request = await passkeyRequest(row, 'get', host(row.state?.url || row.url));
+    const { site } = request;
+    const account = choosePasskey(request, args.optString('account'));
+    const who = account.username || account.title || 'your account';
+    // Every time, whatever this conversation was allowed before: a site asks
+    // the same way for a sign-in and for approving a payment, and Din can't
+    // tell which this is. What's allowed is this request alone.
+    const ok = await ctx.confirm({
+      title: `Use your passkey for ${site}?`,
+      description: `It’s the one for ${who}. Sites use passkeys to sign you in, and some also to approve payments, withdrawals or changes to your account; Din can’t tell which this is. This allows it once.`,
+      action: 'Use Passkey',
+    });
+    if (!ok) throw new CommandError(`The user didn’t allow using their passkey for ${site}: don’t ask again unless they say to`);
+    if (!(await call(passkeys.answer(request.requestId, { type: 'get', id: account.id })))) {
+      throw new CommandError(`The passkey wasn’t used: ${site} stopped waiting for it. Press the page’s button and run this again`);
+    }
+    return {
+      data: { tab: tabData(row), site, username: account.username },
+      text: `Gave ${site} the passkey for ${who}. Check what the page did with it (din browser snapshot).\n${tabLine(row)}`,
+    };
   }),
   command('browser', 'select', 'Choose from a list of options (a <select>) in a tab’s page, by their labels or values', [
     REF,
