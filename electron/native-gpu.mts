@@ -91,6 +91,20 @@ type BufferMessage =
   | { type: 'drop'; buffer: number }
   | { type: 'present'; windows: { id: number; buffer: number }[] };
 
+/** The buffers imported here now, by id. */
+const imported = new Map<number, Electron.SharedTextureImported>();
+let dropWaits: (id: number) => Promise<void>[] = () => [];
+
+/** A buffer the compositor has sent, while it stands (window-mirror.mts shows them too). */
+export function gpuBuffer(id: number): Electron.SharedTextureImported | undefined {
+  return imported.get(id);
+}
+
+/** Called as a buffer is dropped; it's released here once what this returns has settled. */
+export function onGpuBufferDrop(waits: (id: number) => Promise<void>[]): void {
+  dropWaits = waits;
+}
+
 /**
  * Connect to the compositor's buffer socket and relay its buffers and frames
  * to the shell. `shell` returns the shell's WebContents (null while there
@@ -100,7 +114,6 @@ export function connectGpuBuffers(socketPath: string, shell: () => Electron.WebC
   const fd = dinFd();
   if (!fd) return false;
 
-  const imported = new Map<number, Electron.SharedTextureImported>();
   /**
    * Each buffer's transfer to the shell, settled once the page holds its
    * own reference. Until then the import here is all that keeps the
@@ -137,7 +150,9 @@ export function connectGpuBuffers(socketPath: string, shell: () => Electron.WebC
       const contents = shell();
       if (contents && !contents.isDestroyed()) contents.send('native-display:drop', id);
     };
-    if (transfer) void transfer.then(release);
+    const waits = dropWaits(id);
+    if (transfer) waits.push(transfer);
+    if (waits.length > 0) void Promise.all(waits).then(release);
     else release();
   };
 
@@ -196,8 +211,10 @@ export function connectGpuBuffers(socketPath: string, shell: () => Electron.WebC
 
   const onClose = () => {
     for (const [id, texture] of imported) {
+      const waits = dropWaits(id);
       const transfer = transfers.get(id);
-      if (transfer) void transfer.then(() => texture.release());
+      if (transfer) waits.push(transfer);
+      if (waits.length > 0) void Promise.all(waits).then(() => texture.release());
       else texture.release();
     }
     imported.clear();

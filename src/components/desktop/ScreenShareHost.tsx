@@ -14,8 +14,10 @@ import { Popover, PopoverTrigger } from '@/components/ui/popover';
 import { BarPopoverContent } from '@/components/desktop/BarPopoverContent';
 import { Switch } from '@/components/ui/switch';
 import {
+  canShareSound,
   displayHost,
   getScreenShareBridge,
+  nativeSources,
   type ActiveScreenShare,
   type ScreenShareRequest,
   type ScreenShareSource,
@@ -36,7 +38,8 @@ export function ScreenSharePicker() {
   useEffect(() => {
     const bridge = getScreenShareBridge();
     if (!bridge) return;
-    const offPick = bridge.onPick((request) => setQueue((q) => [...q, request]));
+    const offPick = bridge.onPick((request) =>
+      setQueue((q) => [...q, { ...request, sources: [...request.sources, ...nativeSources()] }]));
     const offCancel = bridge.onCancel((requestId) =>
       setQueue((q) => q.filter((r) => r.requestId !== requestId)),
     );
@@ -50,7 +53,8 @@ export function ScreenSharePicker() {
 
   const answer = (sourceId: string | null, audio: boolean) => {
     if (!current) return;
-    getScreenShareBridge()?.choose({ requestId: current.requestId, sourceId, audio });
+    const source = current.sources.find((s) => s.id === sourceId);
+    getScreenShareBridge()?.choose({ requestId: current.requestId, sourceId, audio, title: source?.title, pid: source?.pid });
     setQueue((q) => q.filter((r) => r.requestId !== current.requestId));
   };
 
@@ -74,16 +78,22 @@ function PickerContent({
   onAnswer: (sourceId: string | null, audio: boolean) => void;
 }) {
   const [selectedId, setSelectedId] = useState(request.sources[0]?.id ?? null);
-  const [audio, setAudio] = useState(true);
+  // A window's sound goes with it; the screen's, every app's (a call in one
+  // too), only once it's asked for.
+  const [windowAudio, setWindowAudio] = useState(true);
+  const [screenAudio, setScreenAudio] = useState(false);
+  const wantsSound = (source: ScreenShareSource | null) =>
+    canShareSound(source) && (source?.kind === 'screen' ? screenAudio : windowAudio);
   const host = displayHost(request.origin);
   const selected = request.sources.find((s) => s.id === selectedId) ?? null;
   const screens = request.sources.filter((s) => s.kind === 'screen');
   const windows = request.sources.filter((s) => s.kind === 'window');
-  const withAudio = request.audioRequested && selected?.kind === 'window' && audio;
+  const hasSound = canShareSound(selected);
+  const withAudio = request.audioRequested && wantsSound(selected);
 
   const share = (source: ScreenShareSource | null) => {
     if (!source) return;
-    onAnswer(source.id, request.audioRequested && source.kind === 'window' && audio);
+    onAnswer(source.id, request.audioRequested && wantsSound(source));
   };
 
   return (
@@ -102,20 +112,24 @@ function PickerContent({
         {windows.length > 0 ? (
           <SourceSection title="Windows" sources={windows} selectedId={selectedId} onSelect={setSelectedId} onShare={share} />
         ) : (
-          <p className="text-sm text-muted-foreground">Web pages you open show up here to share on their own.</p>
+          <p className="text-sm text-muted-foreground">Web pages and apps you open show up here to share on their own.</p>
         )}
       </div>
 
       {request.audioRequested && (
         <div className="flex items-center justify-between gap-4 rounded-lg bg-secondary/60 px-3 py-2">
-          <Label htmlFor="screen-share-audio" className={cn('text-sm', selected?.kind !== 'window' && 'text-muted-foreground')}>
-            {selected?.kind === 'window' ? 'Also share this window’s sound' : 'Sound can only be shared with a window'}
+          <Label htmlFor="screen-share-audio" className={cn('text-sm', !hasSound && 'text-muted-foreground')}>
+            {!hasSound
+              ? 'This window’s sound can’t be shared'
+              : selected?.kind === 'screen'
+                ? 'Also share your apps’ sound (not web pages’)'
+                : 'Also share this window’s sound'}
           </Label>
           <Switch
             id="screen-share-audio"
             checked={withAudio}
-            disabled={selected?.kind !== 'window'}
-            onCheckedChange={setAudio}
+            disabled={!hasSound}
+            onCheckedChange={selected?.kind === 'screen' ? setScreenAudio : setWindowAudio}
           />
         </div>
       )}

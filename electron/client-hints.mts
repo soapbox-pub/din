@@ -20,6 +20,7 @@
 // would switch every extension's chrome.webRequest off; the in-memory
 // sessions' (private windows', Tor's) from here.
 
+import { sayElectronToGoogle } from './user-agent.mts';
 import { addYouTubeEmbedReferrer } from './youtube-embed.mts';
 
 /** The GREASE brand Chromium lists for a major version, and its version. */
@@ -81,14 +82,17 @@ export function addNavigationClientHints(
 }
 
 /**
- * Sends the client hints with a session's navigations, and a Referer with
- * its Din pages' YouTube embeds (youtube-embed.mts). The session's one
+ * Sends the client hints with a session's navigations (but Google's sign-in,
+ * which hears Electron's user agent: user-agent.mts), and a Referer with its
+ * Din pages' YouTube embeds (youtube-embed.mts). The session's one
  * onBeforeSendHeaders listener; a session that needs another (Tor's) calls
  * addNavigationClientHints and addYouTubeEmbedReferrer from its own instead.
  */
 export function sendNavigationClientHints(s: Electron.Session): void {
   s.webRequest.onBeforeSendHeaders({ urls: ['https://*/*'] }, (details, callback) => {
-    addNavigationClientHints(details, details.requestHeaders);
+    if (!sayElectronToGoogle(details.url, details.requestHeaders)) {
+      addNavigationClientHints(details, details.requestHeaders);
+    }
     addYouTubeEmbedReferrer(details, details.requestHeaders);
     callback({ requestHeaders: details.requestHeaders });
   });
