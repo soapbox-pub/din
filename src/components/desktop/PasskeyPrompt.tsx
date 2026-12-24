@@ -7,6 +7,7 @@ import { getPasskeysBridge, type PasskeyAnswer, type PasskeyRequest } from '@/li
 import { portalContainer } from '@/lib/portalContainer';
 import { findGuest } from '@/platform/guest';
 import { useGuestBox } from './guestBox';
+import { ScreenLayer } from './MonitorsProvider';
 
 const WIDTH = 380;
 const MARGIN = 8;
@@ -38,9 +39,11 @@ export function PasskeyPrompt() {
     return () => offs.forEach((off) => off());
   }, [bridge]);
 
-  if (!bridge) return null;
+  if (!bridge || requests.length === 0) return null;
+  // Placed by where pages are in the viewport, which is where ScreenLayer
+  // starts: a fixed element of its own starts at the primary monitor.
   return createPortal(
-    <>
+    <ScreenLayer className="pointer-events-none z-[10000]">
       {requests.map((request) => (
         <Prompt
           key={request.requestId}
@@ -55,7 +58,7 @@ export function PasskeyPrompt() {
           }}
         />
       ))}
-    </>,
+    </ScreenLayer>,
     portalContainer(),
   );
 }
@@ -198,7 +201,7 @@ function Prompt({ request, onAnswer }: { request: PasskeyRequest; onAnswer: (ans
         }
       }}
       style={{ left, top, width }}
-      className="fixed z-[10000] glass-surface space-y-3 rounded-xl p-4 text-popover-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-2"
+      className="pointer-events-auto absolute glass-surface space-y-3 rounded-xl p-4 text-popover-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-2"
     >
       <div className="flex items-start gap-3">
         {request.kind === 'security-key' ? (
