@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { app, ipcMain } from 'electron';
+import { which } from './system.mts';
 
 const SERVER = process.env.DIN_WHISPER_SERVER;
 const MODEL = process.env.DIN_WHISPER_MODEL;
@@ -91,11 +92,12 @@ async function waitForHealth(server: Server): Promise<void> {
 async function startServer(): Promise<Server> {
   if (!SERVER || !MODEL) throw new Error('Dictation isn’t available here');
   const port = await freePort();
-  const child = spawn(
-    SERVER,
-    ['--model', MODEL, '--host', '127.0.0.1', '--port', String(port), '--language', language(), '--no-timestamps'],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
-  );
+  const args = ['--model', MODEL, '--host', '127.0.0.1', '--port', String(port), '--language', language(), '--no-timestamps'];
+  // It goes when Din does, however Din goes: left behind, it keeps nearly a
+  // gigabyte of the GPU's memory.
+  const setpriv = which('setpriv');
+  const stdio: ['ignore', 'ignore', 'pipe'] = ['ignore', 'ignore', 'pipe'];
+  const child = setpriv ? spawn(setpriv, ['--pdeathsig', 'SIGTERM', '--', SERVER, ...args], { stdio }) : spawn(SERVER, args, { stdio });
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-4000);
@@ -165,17 +167,27 @@ function wav(samples: Int16Array): Uint8Array<ArrayBuffer> {
 const MAX_PROMPT = 400;
 
 /**
+ * Whisper hears 30 seconds at a time, padding what's shorter with silence,
+ * and takes as long over the silence. With `quick`, something this short is
+ * given half of that, for about half the work on the GPU. Not less: at a
+ * third of it, whisper goes on to repeat short phrases, over and over.
+ */
+const QUICK_SAMPLES = SAMPLE_RATE * 8;
+const QUICK_CONTEXT = 768;
+
+/**
  * The text in `samples`. Dictation sends a sentence or so at a time, with
  * what was said before it as `prompt`, which carries the casing,
  * punctuation and names on across the cut.
  */
-async function transcribe(samples: Int16Array, prompt: string): Promise<string> {
+async function transcribe(samples: Int16Array, prompt: string, quick: boolean): Promise<string> {
   const { port } = await ensureServer();
   const form = new FormData();
   form.append('file', new Blob([wav(samples)], { type: 'audio/wav' }), 'speech.wav');
   form.append('response_format', 'json');
   form.append('temperature', '0');
   if (prompt) form.append('prompt', prompt);
+  if (quick && samples.length <= QUICK_SAMPLES) form.append('audio_ctx', String(QUICK_CONTEXT));
   const response = await fetch(`http://127.0.0.1:${port}/inference`, { method: 'POST', body: form });
   if (!response.ok) throw new Error(`The speech recognizer failed (${response.status})`);
   const body = (await response.json()) as { text?: unknown; error?: unknown };
@@ -194,10 +206,10 @@ export async function prepareTranscriber(): Promise<void> {
 }
 
 /** The text in 16 kHz mono samples, in turn with other requests; `prompt` is what was said before. */
-export function transcribePcm(samples: Int16Array, prompt = ''): Promise<string> {
+export function transcribePcm(samples: Int16Array, prompt = '', { quick = false } = {}): Promise<string> {
   if (!available()) return Promise.reject(new Error('Dictation isn’t available here'));
   touch();
-  const run = queue.then(() => transcribe(samples, prompt.slice(-MAX_PROMPT)));
+  const run = queue.then(() => transcribe(samples, prompt.slice(-MAX_PROMPT), quick));
   queue = run.catch(() => {});
   return run.then((text) => text.replace(/\s+/g, ' ').trim());
 }

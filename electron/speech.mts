@@ -83,8 +83,8 @@ function available(): boolean {
   );
 }
 
-/** A third of the cores, two to eight: it makes speech about five times faster than it's said. */
-const THREADS = Math.max(2, Math.min(8, Math.floor(os.availableParallelism() / 3)));
+/** A third of the cores, two to four: more are no faster, and eight took twice the processor time (Ryzen AI 9). */
+const THREADS = Math.max(2, Math.min(4, Math.floor(os.availableParallelism() / 3)));
 
 class Cancelled extends Error {
   constructor() {

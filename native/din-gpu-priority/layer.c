@@ -7,8 +7,14 @@
 // queue runs one job at a time, and on many GPUs (AMD's among them) a running
 // job can't be interrupted, so a page's 150 ms compute job held every frame of
 // the desktop for 150 ms. Dawn names itself to Vulkan as the engine "Dawn"; on
-// its devices (the engines in DIN_VK_LOW_PRIORITY_ENGINES, "Dawn" by default)
-// this layer does two things:
+// its devices (the engines or applications in DIN_VK_LOW_PRIORITY_ENGINES,
+// "Dawn,ggml-vulkan" by default) this layer does two things:
+//
+// ggml is what whisper.cpp (dictation, calls, captions) and Ollama compute
+// with, also on the graphics queue: transcribing a phrase held frames for up
+// to 195 ms on a Radeon 890M, and 16 ms at low priority. It has a second
+// queue of its own for copies, so its work stays on the queue it chose, and
+// the priority alone is what helps.
 //
 // - Moves compute to a compute queue. A batch Dawn submits that only
 //   computes and copies buffers (no drawing, no images, nothing shared with
@@ -244,19 +250,25 @@ static struct dev *find_dev(DispatchKey key) {
   return d == (void *)1 ? NULL : d;
 }
 
-static bool engine_is_low(const VkApplicationInfo *app) {
-  if (!app || !app->pEngineName) return false;
-  const char *list = getenv("DIN_VK_LOW_PRIORITY_ENGINES");
-  if (!list || !*list) list = "Dawn";
-  size_t want = strlen(app->pEngineName);
+static bool name_listed(const char *list, const char *name) {
+  if (!name || !*name) return false;
+  size_t want = strlen(name);
   for (const char *p = list; *p;) {
     const char *end = strchr(p, ',');
     size_t len = end ? (size_t)(end - p) : strlen(p);
-    if (len == want && strncmp(p, app->pEngineName, len) == 0) return true;
+    if (len == want && strncmp(p, name, len) == 0) return true;
     if (!end) break;
     p = end + 1;
   }
   return false;
+}
+
+// Dawn names itself as the engine; ggml, only as the application.
+static bool engine_is_low(const VkApplicationInfo *app) {
+  if (!app) return false;
+  const char *list = getenv("DIN_VK_LOW_PRIORITY_ENGINES");
+  if (!list || !*list) list = "Dawn,ggml-vulkan";
+  return name_listed(list, app->pEngineName) || name_listed(list, app->pApplicationName);
 }
 
 // ---- Command buffer state --------------------------------------------------
@@ -1122,7 +1134,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(VkPhysicalDevice pd, co
   }
   if (result != VK_SUCCESS) return result;
   if (inst.low)
-    DEBUG("Dawn device: %s priority, %s\n", tried.priority ? "low" : "normal",
+    DEBUG("device: %s priority, %s\n", tried.priority ? "low" : "normal",
           tried.compute ? "compute on its own queue" : "compute on the graphics queue");
 
   struct dev *d = calloc(1, sizeof *d);
