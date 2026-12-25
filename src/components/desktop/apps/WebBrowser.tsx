@@ -536,10 +536,12 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     const restored = wasRestored(windowId);
     const passed =
       restoredWindowParam(params) ?? (restored ? restoredBrowserWindow(windowStateOf(windowId)) : null);
-    const claim = isPrivate
-      ? null
-      : passed
-        ? { window: passed, others: [] }
+    // A private window takes the tabs it was opened with ("Open link in new
+    // window" from a private one), but never the saved session.
+    const claim = passed
+      ? { window: passed, others: [] }
+      : isPrivate
+        ? null
         : claimBrowserSession(windowId);
     // A window saved with only blank tabs kept none of them (saveTabs).
     if (claim && claim.window.tabs.length > 0) {
@@ -1579,6 +1581,16 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           // What a Tor tab opens stays in Tor, clearnet or not: a page that
           // could open a tab outside it could learn its visitor's address.
           const tor = opener?.tor || isOnionUrl(command.url);
+          // "Open link in new window" from one of this window's tabs: a
+          // browser window of its own, private if this one is. A Tor tab's
+          // link stays a Tor tab here, since a new window's tabs aren't Tor's.
+          if (command.newWindow && opener && !tor) {
+            openWindow('web-browser', {
+              ...(isPrivate ? { private: true } : {}),
+              restoreSession: { tabs: [{ url: command.url, title: null, favicon: null, pinned: false, parent: null }], active: 0 },
+            });
+            break;
+          }
           // Middle-click / Ctrl+Cmd-click and "Open link in new tab" open in
           // the background: spawn the tab but leave the current one focused and
           // don't raise the window. Plain target=_blank / window.open stay in
@@ -1622,7 +1634,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
       // Out of the user's sight: one of the Assistant's windows, or one behind
       // a fullscreen page. Links the user opens pass it over.
     }, (wcId) => tabsRef.current.some((t) => t.wcId === wcId), false, () => assistantRef.current || onFullscreenMonitor(windowId));
-  }, [openTab, closeTab, focusWindow, windowId]);
+  }, [openTab, closeTab, focusWindow, openWindow, isPrivate, windowId]);
 
   /**
    * Move a tab's inspector to a dock position, or close it ('closed').

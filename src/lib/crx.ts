@@ -109,6 +109,11 @@ export type CrxTabCommand =
        */
       background?: boolean;
       /**
+       * "Open link in new window": a browser window of its own, private if
+       * its opener's is, rather than a tab beside the opener.
+       */
+      newWindow?: boolean;
+      /**
        * The page asked for a pop-up window (window.open with a size), not a
        * tab: it opens in a small window of its own, as in Chrome.
        */

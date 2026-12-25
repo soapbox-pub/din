@@ -9029,11 +9029,13 @@ app.on('web-contents-created', (_event, contents) => {
       // user picked it (a dev server's images, say), and nsite: pages'.
       if (/^(https?|nsite|chrome-extension):\/\//i.test(url) || /^blossom:/i.test(url)) {
         // "Open link/image in new tab" (disposition 'default') opens in the
-        // background like Chrome; "Open in new window" stays foreground.
+        // background like Chrome; "Open link in new window" opens a browser
+        // window of its own.
         sendToShell('crx:openTab', {
           url,
           openerWcId: contents.id,
           background: disposition === 'default' || disposition === 'background-tab',
+          newWindow: disposition === 'new-window' || undefined,
         });
       }
     };

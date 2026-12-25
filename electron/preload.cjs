@@ -4183,7 +4183,7 @@ expose('browser', {
  * An extension-initiated tab command surfaced to the browser app.
  * @typedef {(
  *   { type: 'create', requestId: number, url?: string, active: boolean } |
- *   { type: 'open', url: string, openerWcId?: number, background?: boolean, popup?: CrxPopupFeatures } |
+ *   { type: 'open', url: string, openerWcId?: number, background?: boolean, newWindow?: boolean, popup?: CrxPopupFeatures } |
  *   { type: 'select', wcId: number } |
  *   { type: 'close', wcId: number }
  * )} CrxTabCommand
@@ -4231,7 +4231,7 @@ expose('crx', {
       callback({ type: 'create', requestId: d.requestId, url: d.url, active: d.active });
     /**
      * @param {Electron.IpcRendererEvent} _event
-     * @param {{ url: string, openerWcId?: number, background?: boolean, popup?: CrxPopupFeatures }} d
+     * @param {{ url: string, openerWcId?: number, background?: boolean, newWindow?: boolean, popup?: CrxPopupFeatures }} d
      */
     const open = (_event, d) =>
       callback({
@@ -4239,6 +4239,7 @@ expose('crx', {
         url: d.url,
         openerWcId: d.openerWcId,
         background: d.background,
+        newWindow: d.newWindow,
         popup: d.popup,
       });
     /**
