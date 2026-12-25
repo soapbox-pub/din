@@ -1428,12 +1428,13 @@ files — `git add` new source files before `npm run os:build`.
   needs the Dictation and Speech features. It can call in the user's own
   voice instead (Settings → Assistant, or `din phone voice`), which Pocket
   TTS copies from a recording they choose: that's kept in Din's user data on
-  that computer alone, no app can speak in it, and the Assistant still says
-  it's an AI before anything else. One call can have another of Din's voices
-  (the Phone window's Voice, or `--voice santa`). Whisper's work gives way to the
+  that computer alone, and no app can speak in it. One call can have another
+  of Din's voices (the Phone window's Voice, or `--voice santa`). The
+  Assistant isn't told to say it's an AI: if the other side should hear that,
+  the goal has to say so. Whisper's work gives way to the
   desktop's on the GPU (`native/din-gpu-priority`), which it otherwise holds
-  up for as long as it takes. The Assistant says it's an AI assistant
-  calling for the user, presses keys in phone menus, waits on hold, asks the
+  up for as long as it takes. The Assistant
+  follows the goal it's given, presses keys in phone menus, waits on hold, asks the
   user on screen when it needs to know something or would commit to more than
   it was asked, and says how it went. The user reads along, can tell it
   things the other side can't hear, and can take the call over. Nothing is
