@@ -274,6 +274,13 @@ function explain(error: unknown, platform: 'iphone' | 'android' | null): string 
   const turnOn = TURN_ON[platform ?? 'unknown'];
   if (/service record|not supported|NotSupported|profile/i.test(text + type)) return `The phone isn’t sharing its messages. ${turnOn}`;
   if (/refused|denied|NotAuthorized|Rejected/i.test(text + type)) return `The phone turned it down. ${turnOn}`;
+  // Service Unavailable: what Android answers while its message sharing
+  // thinks it's still connected (ObexRejectServer), to an earlier session of
+  // this computer's or to another device. Reconnecting doesn't clear that;
+  // restarting the phone's Bluetooth does.
+  if (/OBEX Connect failed with 0x53\b/.test(text)) {
+    return 'The phone is still holding on to an earlier connection for its messages, or another device has it. Turn Bluetooth off and on again on the phone.';
+  }
   if (/host is down|timed? ?out|unreachable|page|no route|connection reset|abort/i.test(text)) return 'The phone isn’t in range.';
   return `Bluetooth said: ${text}`;
 }
