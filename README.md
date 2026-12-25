@@ -1429,7 +1429,8 @@ files — `git add` new source files before `npm run os:build`.
   voice instead (Settings → Assistant, or `din phone voice`), which Pocket
   TTS copies from a recording they choose: that's kept in Din's user data on
   that computer alone, no app can speak in it, and the Assistant still says
-  it's an AI before anything else. Whisper's work gives way to the
+  it's an AI before anything else. One call can have another of Din's voices
+  (the Phone window's Voice, or `--voice santa`). Whisper's work gives way to the
   desktop's on the GPU (`native/din-gpu-priority`), which it otherwise holds
   up for as long as it takes. The Assistant says it's an AI assistant
   calling for the user, presses keys in phone menus, waits on hold, asks the

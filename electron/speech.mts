@@ -78,6 +78,7 @@ export const VOICES = [
   { id: 'am_liam', sid: 15, name: 'Liam', lang: 'en-US' },
   { id: 'am_onyx', sid: 17, name: 'Onyx', lang: 'en-US' },
   { id: 'am_puck', sid: 18, name: 'Puck', lang: 'en-US' },
+  { id: 'am_santa', sid: 19, name: 'Santa', lang: 'en-US' },
   { id: 'bf_emma', sid: 21, name: 'Emma', lang: 'en-GB' },
   { id: 'bf_isabella', sid: 22, name: 'Isabella', lang: 'en-GB' },
   { id: 'bf_alice', sid: 20, name: 'Alice', lang: 'en-GB' },

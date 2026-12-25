@@ -5,7 +5,7 @@ import { CALL_VOICE_SAMPLE, MY_VOICE } from '@/shared/myVoice';
 import { formatAddress, phoneDigits } from '@/shared/phone';
 import { resolvePath } from './parse';
 import { CommandError, type Command, type CommandContext, type Param } from './types';
-import { call, command, need } from './util';
+import { call, command, need, pick } from './util';
 
 /**
  * `din phone`'s calls (electron/phone-calls.mts): making one, by the user or
@@ -94,22 +94,27 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       { name: 'to', type: 'string', positional: true, help: 'A contact’s name or a number' },
       { name: 'goal', type: 'string', optional: true, help: 'Have the Assistant call, for this: what to get done, everything it may need to say (names, dates, what’s flexible), and what it mustn’t agree to. It asks the user on screen for what’s missing' },
       { name: 'model', type: 'string', optional: true, help: 'With --goal, the model it talks with, as provider/model (default: a fast one)' },
-      { name: 'voice', type: 'string', optional: true, choices: ['din', 'mine'], help: 'With --goal, talk in Din’s voice or the user’s own (default: as din phone voice says)' },
+      { name: 'voice', type: 'string', optional: true, help: 'With --goal, the voice for this call: din, mine (the user’s own), or one of Din’s by name, such as santa (din speak voices lists them; default: as din phone voice says)' },
       { name: 'wait', type: 'boolean', optional: true, help: 'Wait for the call to be over (default: with --goal; --no-wait not to)' },
       PHONE,
     ], async (args, ctx) => {
       const p = await device(args.optString('phone'));
       const { name, number } = await whoTo(args.string('to'), p);
       const goal = args.optString('goal')?.trim();
-      const chosen = args.optString('voice') as 'din' | 'mine' | undefined;
+      const chosen = args.optString('voice')?.trim().toLowerCase();
       await refreshSpeech();
       if (goal && chosen === 'mine') needMyVoice();
-      const voice = callVoice(chosen ? { ...ctx.config, phoneAssistantVoice: chosen } : ctx.config);
+      const { voices } = getSpeechState();
+      const voice =
+        !chosen ? callVoice(ctx.config)
+        : chosen === 'din' || chosen === 'mine' ? callVoice({ ...ctx.config, phoneAssistantVoice: chosen })
+        : pick(voices, chosen, (v) => [v.id, v.name], 'voice').id;
+      const named = chosen && chosen !== 'din' ? voices.find((v) => v.id === voice)?.name : undefined;
       const shown = name === formatAddress(number) ? name : `${name} (${formatAddress(number)})`;
       const ok = await ctx.confirm({
         title: goal ? `Have the Assistant call ${shown}?` : `Call ${shown}?`,
         description: goal
-          ? `The Assistant calls${voice === MY_VOICE ? ' in your voice' : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
+          ? `The Assistant calls${voice === MY_VOICE ? ' in your voice' : named ? ` in the voice “${named}”` : ''}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
           : `From ${p.name}, with the sound on this computer.`,
         action: 'Call',
       });

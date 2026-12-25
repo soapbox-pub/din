@@ -13,7 +13,7 @@ import { useSpeech } from '@/hooks/useSpeech';
 import type { AppComponentProps } from '@/lib/apps';
 import { getPhoneDesktopBridge, type PhoneBridge, type PhoneCall, type PhoneCallAgent, type PhoneCallLine } from '@/lib/phone';
 import { callName, describeCall, isAssistants, isNumber, isOngoing, matchPeople, recentPeople, speaker, usePhoneCalls, useSeconds, type CallablePerson } from '@/lib/phoneCalls';
-import { callVoice } from '@/lib/speech';
+import { callVoice, hasMyVoice } from '@/lib/speech';
 import { cn } from '@/lib/utils';
 import { SearchField, ToolButton } from '@/shared/appChrome';
 import { focusRing, toolIcon } from '@/shared/appChromeStyles';
@@ -233,12 +233,12 @@ function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; ca
   const person = chosen ?? given;
 
   const dial = useCallback(
-    async (number: string, goal?: string) => {
+    async (number: string, goal?: string, voice?: string) => {
       if (!from) return;
       setBusy(true);
       setError(null);
       try {
-        await phone.dial(from.id, number, goal ? { goal, voice: callVoice(config) } : undefined);
+        await phone.dial(from.id, number, goal ? { goal, voice: voice ?? callVoice(config) } : undefined);
       } catch (e) {
         setError(cleanPhoneError(e));
         setBusy(false);
@@ -287,7 +287,7 @@ function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; ca
             setError(null);
             if (chosen === null) setTyped('');
           }}
-          onCall={(goal) => void dial(person.number, goal)}
+          onCall={(goal, voice) => void dial(person.number, goal, voice)}
         />
       </Frame>
     );
@@ -398,12 +398,14 @@ function Person({
   error: string | null;
   onAssistant: (on: boolean) => void;
   onBack: () => void;
-  onCall: (goal?: string) => void;
+  onCall: (goal?: string, voice?: string) => void;
 }) {
   const id = useId();
   const { config } = useAppContext();
-  useSpeech();
-  const mine = callVoice(config) === MY_VOICE;
+  const { voices } = useSpeech();
+  // Settings' voice, unless another is chosen for this call.
+  const [voice, setVoice] = useState<string | null>(null);
+  const usual = callVoice(config);
   const [goal, setGoal] = useState('');
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -423,7 +425,7 @@ function Person({
             className="flex w-full flex-col gap-3 px-4"
             onSubmit={(e) => {
               e.preventDefault();
-              if (goal.trim() && !busy) onCall(goal.trim());
+              if (goal.trim() && !busy) onCall(goal.trim(), voice ?? undefined);
             }}
           >
             <label htmlFor={id} className="px-1 text-sm font-medium">What should the Assistant do?</label>
@@ -436,7 +438,18 @@ function Person({
               placeholder="Book a table for four on Saturday at 7. Anything from 6:30 to 8 is fine."
               className={cn('w-full resize-none rounded-2xl bg-foreground/[0.06] px-4 py-3 text-[15px] leading-snug placeholder:text-muted-foreground', focusRing)}
             />
-            <p className="px-1 text-xs text-muted-foreground">It calls for you{mine && ', in your voice'}. You can follow along, tell it things, and take over.</p>
+            <p className="px-1 text-xs text-muted-foreground">It calls for you. You can follow along, tell it things, and take over.</p>
+            {voices.length > 0 && (
+              <label className="flex items-center gap-3 px-1 text-sm">
+                <span className="flex-1 text-muted-foreground">Voice</span>
+                <NativeSelect value={voice ?? usual} onChange={(e) => setVoice(e.target.value)}>
+                  {hasMyVoice() && <option value={MY_VOICE}>My voice</option>}
+                  {voices.map((v) => (
+                    <option key={v.id} value={v.id}>{v.name}</option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
             <div className="flex pt-1">
               <WideButton type="submit" tone="call" disabled={!goal.trim() || busy}>
                 <Handset className="size-4.5" />
