@@ -11,6 +11,8 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 
 import { extensionOf } from '@/lib/fileTypes';
 
+import { InPlaceDracoLoader } from './dracoDecoder';
+
 /**
  * three.js scene setup for the 3D model viewer (ported from Ditto's).
  * Imported only on demand: three is several hundred KB and nothing else
@@ -64,7 +66,7 @@ export async function parseModel(data: ArrayBuffer, format: ModelFormat): Promis
   switch (format) {
     case 'glb':
     case 'gltf': {
-      const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
+      const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new InPlaceDracoLoader());
       const gltf = await loader.parseAsync(data, '');
       return gltf.scene;
     }
