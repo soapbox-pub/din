@@ -214,11 +214,13 @@ let
     # (Kyutai's, CC-BY-4.0, 100M parameters), which speaks in the voice of a
     # recording, for the Assistant's calls in the user's own: the model
     # alone, as any recording is the user's to choose and stays in their
-    # home. din-tts says why it's this export.
+    # home. din-tts says why it's this export. Silero VAD (MIT, 2 MB), as
+    # sherpa-onnx publishes it, tells speech from other sound on calls
+    # (din-vad, below).
     speech = {
       title = "Speech";
       description = "Kokoro, which reads text aloud on this computer, for the Assistant’s spoken replies and calls, and Pocket TTS, for calls in your own voice.";
-      size = 670;
+      size = 672;
       parts = {
         sherpa = pkgs.sherpa-onnx;
         kokoro = {
@@ -226,6 +228,11 @@ let
           url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
           unpack = true;
           hash = "sha256-HKrjB25Dqlu7p000Js6S6+y32h/dDEjn7vQqWnCU74E=";
+        };
+        vad = {
+          name = "silero_vad.onnx";
+          url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
+          hash = "sha256-niRJ4Qh0ltjUyrqQfyPgvT942R+lUkebucI6wJy7H9Y=";
         };
       } // lib.mapAttrs' (id: file: lib.nameValuePair "clone-${id}" {
         name = "pocket-tts-${baseNameOf file.path}";
@@ -331,6 +338,16 @@ let
     dontUnpack = true;
     buildPhase = "$CC -O2 -Wall -I${pkgs.sherpa-onnx}/include -o din-tts $src -ldl";
     installPhase = "install -Dm755 din-tts $out/bin/din-tts";
+    disallowedReferences = [ pkgs.sherpa-onnx ];
+  };
+  # Speech told from other sound on calls (os/din-vad.c, electron/
+  # phone-listen.mts), opening the same library the same way.
+  din-vad = pkgs.stdenv.mkDerivation {
+    name = "din-vad";
+    src = ./din-vad.c;
+    dontUnpack = true;
+    buildPhase = "$CC -O2 -Wall -I${pkgs.sherpa-onnx}/include -o din-vad $src -ldl";
+    installPhase = "install -Dm755 din-vad $out/bin/din-vad";
     disallowedReferences = [ pkgs.sherpa-onnx ];
   };
 
@@ -787,6 +804,9 @@ let
     export DIN_TTS_MODEL=${featurePart "speech" "kokoro"}
     # Pocket TTS, for the user's own voice: the folder its clone-* parts are in.
     export DIN_TTS_CLONE_MODEL=${featuresDir}/speech
+    # Silero VAD, for the Assistant on calls (electron/phone-listen.mts).
+    export DIN_VAD_HELPER=${din-vad}/bin/din-vad
+    export DIN_VAD_MODEL=${featurePart "speech" "vad"}
     # .NET for Windows programs (electron/windows-apps.mts): each
     # architecture's parts, merged into C:\Program Files\dotnet and
     # C:\Program Files (x86)\dotnet, the Desktop one (its unpacked

@@ -2,13 +2,15 @@
 // thinks and talks in real time until what it's calling about is done.
 //
 // The caller's voice comes from a virtual device (phone-audio.mts) as
-// 16 kHz samples, 20 ms at a time. A level that follows the line's own noise
-// tells speech from quiet. At a short pause what was said is transcribed
-// (whisper, dictation.mts) and a reply is already asked for; if they go on
-// talking that reply is dropped, and if the pause lasts it's spoken
-// (Kokoro, or the user's own voice, speech.mts), a sentence at a time, the
-// next made while one plays. Someone talking over it stops it, as a person
-// would stop.
+// 16 kHz samples, 20 ms at a time. Silero VAD and the level of whoever holds
+// the phone tell their speech from quiet, noise and other people talking
+// behind them (phone-listen.mts), so a busy room neither keeps their turn
+// from ending nor talks over the Assistant. At a short pause what was said
+// is transcribed (whisper, dictation.mts) and a reply is already asked for;
+// if they go on talking that reply is dropped, and if the pause lasts it's
+// spoken (Kokoro, or the user's own voice, speech.mts), a sentence at a
+// time, the next made while one plays. Someone talking over it stops it, as
+// a person would stop.
 //
 // The thinking is OpenCode's one-shot text generation: no session, and no
 // tools. That matters: whoever is on the line can say anything, and the most
@@ -26,6 +28,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { askOpenCode } from './assistant.mts';
 import { canTranscribe, prepareTranscriber, transcribePcm } from './dictation.mts';
 import { AGENT_LISTEN, AGENT_SPEAK } from './phone-audio.mts';
+import { Listener, SpeechDetector } from './phone-listen.mts';
 import { canSpeak, prepareVoice, speakPcm } from './speech.mts';
 import type { PhoneCallAgent, PhoneCallLine } from '../src/lib/phone.ts';
 
@@ -47,8 +50,6 @@ const LONG_MS = 20_000;
 const MAX_PIECE_MS = 27_000;
 /** Less voice than this is a click on the line. */
 const MIN_VOICE_MS = 160;
-/** The least that counts as voice, however quiet the line (of 1). */
-const MIN_LEVEL = 0.008;
 /** Someone who picks up and says nothing is spoken to after this. */
 const HELLO_AFTER_MS = 2500;
 /** With nothing said by anyone for this long, it's asked what to do; twice as long each time after. */
@@ -203,7 +204,8 @@ export class PhoneAgent {
 
   private rest: Buffer = Buffer.alloc(0);
   private clock = 0;
-  private noise = 0.002;
+  private listener = new Listener();
+  private detector: SpeechDetector | null = null;
   private run = 0;
   private lastVoice = 0;
   private lead: Int16Array[] = [];
@@ -228,6 +230,7 @@ export class PhoneAgent {
   start(): void {
     if (this.stopped || this.recorder) return;
     this.setStatus('listening');
+    this.detector = new SpeechDetector();
     const child = spawn('pw-cat', ['-r', '--raw', '--rate', String(RATE), '--channels', '1', '--format', 's16', '--latency', '20ms', '--target', AGENT_LISTEN, '-'], {
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -256,6 +259,7 @@ export class PhoneAgent {
     this.performance++;
     this.player?.kill('SIGKILL');
     this.recorder?.kill('SIGTERM');
+    this.detector?.stop();
     this.turn = null;
     this.state.question = null;
     this.state.takenOver = takenOver;
@@ -279,6 +283,7 @@ export class PhoneAgent {
   // -------------------------------------------------------------------------
 
   private hear(chunk: Buffer): void {
+    this.detector?.write(chunk);
     this.rest = this.rest.length ? Buffer.concat([this.rest, chunk]) : chunk;
     let at = 0;
     for (; this.rest.length - at >= FRAME * 2; at += FRAME * 2) {
@@ -295,9 +300,7 @@ export class PhoneAgent {
     let sum = 0;
     for (const s of samples) sum += s * s;
     const level = Math.sqrt(sum / samples.length) / 32768;
-    // Quickly down to the line's noise, slowly up.
-    this.noise += (level - this.noise) * (level < this.noise ? 0.2 : 0.001);
-    const voiced = level > Math.max(MIN_LEVEL, this.noise * 3.5);
+    const voiced = this.listener.hear(level, this.detector?.speech ?? null);
     this.run = voiced ? this.run + 1 : 0;
 
     if (!this.turn) {
@@ -544,7 +547,7 @@ Your output is spoken aloud word for word, except for these actions in square br
 - [go on] gives you another turn immediately, without waiting for the other side.
 - [hang up] ends the call.
 
-In the transcript, THEM is automatic speech-to-text and may contain errors, YOU is what you said, USER is private guidance, and NOTE is a call event.
+In the transcript, THEM is automatic speech-to-text and may contain errors, or words from someone in the background who isn't talking to you, YOU is what you said, USER is private guidance, and NOTE is a call event.
 ${this.state.question ? `\nYou asked the user privately: "${this.state.question}". They have not answered yet.\n` : ''}${why ? `\nNew event: ${why}\n` : ''}
 <call>
 ${this.transcript()}

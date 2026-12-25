@@ -1425,7 +1425,10 @@ files — `git add` new source files before `npm run os:build`.
   the Phone window's Assistant button, or `din phone call <who> --goal "…"`): it hears
   through whisper, thinks with OpenCode's one-shot text generation, which
   has no tools, and talks with Kokoro, on two virtual sound devices, so it
-  needs the Dictation and Speech features. It can call in the user's own
+  needs the Dictation and Speech features. Silero VAD (`os/din-vad.c`) and
+  the level of whoever holds the phone (`electron/phone-listen.mts`) tell
+  their speech from noise and from people talking behind them, so a busy
+  room neither keeps it from answering nor cuts it off. It can call in the user's own
   voice instead (Settings → Assistant, or `din phone voice`), which Pocket
   TTS copies from a recording they choose: that's kept in Din's user data on
   that computer alone, and no app can speak in it. One call can have another
