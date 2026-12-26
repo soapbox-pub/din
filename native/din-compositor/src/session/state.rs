@@ -7,7 +7,7 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         input::Keycode,
-        renderer::{ImportDma, ImportMemWl},
+        renderer::{ImportDma, ImportMemWl, Renderer},
     },
     delegate_data_control, delegate_dmabuf, delegate_fractional_scale, delegate_output,
     delegate_pointer_constraints, delegate_pointer_gestures, delegate_presentation, delegate_primary_selection,
@@ -386,6 +386,13 @@ impl DmabufHandler for State {
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        // The renderer lets go of buffers that are gone only when it draws,
+        // which it doesn't behind the lock screen, and Mesa keeps a file open
+        // for each on Intel's xe driver: one for every page the Assistant
+        // opened there.
+        if let Err(err) = self.backend.renderer.cleanup_texture_cache() {
+            warn!("letting go of old buffers: {err}");
+        }
         if self.backend.renderer.import_dmabuf(&dmabuf, None).is_ok() {
             dmabuf.set_node(self.backend.render_node);
             let _ = notifier.successful::<State>();
