@@ -56,7 +56,11 @@ mod state;
 mod virtual_output;
 mod virtual_pointer;
 
-use std::{process::Command, sync::Arc};
+use std::{
+    os::unix::process::CommandExt,
+    process::Command,
+    sync::{Arc, OnceLock},
+};
 
 use smithay::{
     reexports::{
@@ -80,18 +84,37 @@ const CLIENT_BUFFER: usize = 16 << 20;
 /// Raises how many files may be open at once to the most allowed, as Chromium
 /// does for itself. Every buffer and connection of Din's is an open file
 /// here, and the usual 1024 ended the session, and everything in it, when a
-/// night of the Assistant's web pages used them up.
+/// night of the Assistant's web pages used them up. Programs started from
+/// here get the usual one back (usual_open_files_limit).
 fn raise_open_files_limit() {
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: both calls only use the struct they're given.
     let raised = unsafe {
         libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && {
+            let _ = USUAL_OPEN_FILES.set(limit);
             limit.rlim_cur = limit.rlim_max;
             libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0
         }
     };
     if !raised {
         warn!("raising the open files limit: {}", std::io::Error::last_os_error());
+    }
+}
+
+/// The open files limit from before it was raised.
+static USUAL_OPEN_FILES: OnceLock<libc::rlimit> = OnceLock::new();
+
+/// Has COMMAND start with the open files limit the compositor was given. Din
+/// and everything opened from it would otherwise inherit the raised one, and
+/// select() breaks in a program with files numbered past 1024.
+fn usual_open_files_limit(command: &mut Command) -> &mut Command {
+    let Some(limit) = USUAL_OPEN_FILES.get().copied() else { return command };
+    // SAFETY: setrlimit is a bare system call, fine between fork and exec.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        })
     }
 }
 
@@ -219,7 +242,7 @@ pub fn run(args: &[String]) -> i32 {
         Some(size) => command.env("DIN_ASSISTANT_AREA", format!("{}x{}", size.w, size.h)),
         None => command.env("DIN_ASSISTANT_AREA", "0"),
     };
-    let mut child = match command.spawn() {
+    let mut child = match usual_open_files_limit(&mut command).spawn() {
         Ok(child) => child,
         Err(err) => {
             error!("starting {}: {err}", program[0]);

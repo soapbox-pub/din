@@ -4,7 +4,9 @@
 # Assistant's web pages open and close without using up its files, a program
 # that restarts there runs, and unlocking lights the screen again with a
 # working keyboard. `nix build ./os#checks.x86_64-linux.locked-restart`; the
-# result has a screenshot from after unlocking.
+# result has a screenshot from after unlocking. The pages here are drawn
+# without a GPU, so they show the compositor's files in general, not the ones
+# Mesa keeps for GPU buffers on Intel's xe driver: that needs the hardware.
 let
   # Stands in for Din: a full-screen window, and pages rendered offscreen as
   # electron/agent-web.mts opens them, while /tmp/open-pages exists.
@@ -19,7 +21,12 @@ let
       win.webContents.on('before-input-event', (_event, input) => {
         if (input.type === 'keyDown') fs.appendFileSync('/tmp/keys', input.key + '\n');
       });
-      await win.loadURL(page('<body style="background:#0a0"><script>let n=0;setInterval(()=>{document.title=n++;document.body.textContent=n},200)</script>'));
+      await win.loadURL(page('<body style="background:#0a0"><script>let n=0;setInterval(()=>{document.title=n++;document.body.textContent=n},200);var frames_=0;const f=()=>{frames_++;requestAnimationFrame(f)};f()</script>'));
+      setInterval(async () => {
+        const frames = await win.webContents.executeJavaScript('frames_');
+        fs.writeFileSync('/tmp/frames.new', String(frames));
+        fs.renameSync('/tmp/frames.new', '/tmp/frames');
+      }, 200);
       fs.writeFileSync('/tmp/up', String(process.pid));
       for (;;) {
         await new Promise((done) => setTimeout(done, 100));
@@ -30,6 +37,11 @@ let
         fs.writeFileSync('/tmp/opened', String(++opened));
       }
     });
+  '';
+  # Notes the open files limit it's given, which Chromium raises for itself.
+  launch = pkgs.writeShellScript "launch" ''
+    ulimit -Sn > /tmp/child-limit
+    exec "$@"
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -67,7 +79,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             f"systemd-run --unit={unit} --uid=din -p PAMName=din-shell -p TTYPath=/dev/tty1"
             " -p StandardInput=tty-fail -p StandardOutput=journal -p StandardError=journal"
-            f" {compositor} session -- {electron} --ozone-platform=wayland --disable-gpu"
+            f" {compositor} session -- ${launch} {electron} --ozone-platform=wayland --disable-gpu"
             " --enable-unsafe-swiftshader ${app}/main.js"
         )
 
@@ -82,6 +94,12 @@ pkgs.testers.runNixOSTest {
 
     def opened():
         return int(machine.succeed("cat /tmp/opened 2>/dev/null || echo 0"))
+
+    def frames():
+        """How many frames Din's window draws in five seconds."""
+        before = int(machine.succeed("cat /tmp/frames"))
+        machine.sleep(5)
+        return int(machine.succeed("cat /tmp/frames")) - before
 
     def open_pages(count):
         until = opened() + count
@@ -104,6 +122,10 @@ pkgs.testers.runNixOSTest {
         print(f"unlocked: {before} files, then {files()} after 40 pages")
         print(machine.succeed(f"grep 'open files' /proc/{pid()}/limits"))
 
+    with subtest("what it starts has the usual limit"):
+        given = machine.succeed("cat /tmp/child-limit").strip()
+        assert given == "1024", given
+
     with subtest("pages opened behind the lock screen don't use up its files"):
         machine.succeed("systemctl start din-lock")
         machine.sleep(3)
@@ -123,6 +145,9 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("test -e /tmp/up", timeout=120)
         print(said())
         open_pages(5)
+        locked = frames()
+        print(f"locked: {locked} frames in 5 s")
+        assert 0 < locked <= 15, locked
 
     with subtest("and lights the screen once unlocked"):
         unlock()
@@ -130,6 +155,9 @@ pkgs.testers.runNixOSTest {
         machine.sleep(3)
         print(said())
         machine.screenshot("unlocked")
+        unlocked = frames()
+        print(f"unlocked: {unlocked} frames in 5 s")
+        assert unlocked > 2 * locked, f"{locked} locked, {unlocked} unlocked"
         machine.send_chars("k")
         machine.wait_until_succeeds("grep -x k /tmp/keys", timeout=20)
   '';

@@ -95,7 +95,8 @@ impl State {
         let (server, socket) = UnixStream::pair()?;
         // No privileged global on the listening socket. fd 0 is the engine's
         // Wayland connection, passed only to this child.
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        let mut child = super::usual_open_files_limit(&mut command)
             .env("WAYLAND_SOCKET", "0")
             .env("XDG_SESSION_TYPE", "wayland")
             .env_remove("DISPLAY")
