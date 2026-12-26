@@ -23,7 +23,7 @@ import { dropTargetClass, flushPane, titleSearch, toolIcon } from '@/shared/appC
 import { droppedHandles, fileTypes, pickFiles, pickFolder, windowLaunchFile } from '@/shared/fileHandles';
 import { FeatureInstallButton } from '@/shared/FeatureInstall';
 import { bundledIconProps } from '@/shared/iconSizes';
-import { useOnLaunch, windowLaunch, type Launch } from '@/shared/launch';
+import { useOnLaunch, wasReopened, windowLaunch, type Launch } from '@/shared/launch';
 import { launchChildWindow } from '@/shared/childWindows';
 import { toast } from '@/shared/toast';
 import { AddWindow } from './torrents/AddWindow';
@@ -84,7 +84,7 @@ export function Torrents() {
   if (!bridge) {
     body = <p className="m-auto max-w-sm p-8 text-center text-sm text-muted-foreground">Torrents works in Din’s desktop app.</p>;
   } else if (!status) {
-    body = <Skeleton className="m-auto h-24 w-72 rounded-xl" />;
+    body = <Starting />;
   } else if (!status.available) {
     body = (
       <div className="m-auto max-w-md space-y-3 p-8 text-center">
@@ -105,6 +105,23 @@ export function Torrents() {
     <div className="flex h-full w-full flex-col text-foreground">
       <TitleBar />
       <div className="flex min-h-0 flex-1 border-t border-border/60 bg-background">{body}</div>
+    </div>
+  );
+}
+
+/** Until Transmission answers: at once as a rule, but just after Din restarts, only when the last one has stopped. */
+function Starting() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 800);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="m-auto flex flex-col items-center gap-3 p-8">
+      <Skeleton className="h-24 w-72 rounded-xl" />
+      <p role="status" className="h-5 text-sm text-muted-foreground">
+        {slow && 'Starting…'}
+      </p>
     </div>
   );
 }
@@ -241,19 +258,27 @@ function Transfers() {
 
   // How Torrents was opened: with a magnet link, .torrent files, or a
   // transfer to show (a click on its "Download finished" notification).
+  // A relaunch comes with the window's earlier params merged in, and a window
+  // Din reopens with its last ones: only what's new since is carried out.
+  const lastLaunch = useRef<{ magnet?: unknown; show?: unknown; files: string }>({ files: '' });
   const handleLaunch = useCallback(
-    (launch: Launch) => {
-      if (typeof launch.params.magnet === 'string' && isMagnetUrl(launch.params.magnet)) addMagnet(launch.params.magnet);
-      if (launch.files.length) addFiles(launch.files);
-      if (typeof launch.params.show === 'string') setShowHash(launch.params.show);
+    (launch: Launch, done = false) => {
+      const last = lastLaunch.current;
+      const { magnet, show } = launch.params;
+      const files = launch.files.map((f) => din.files.path(f)).join('\0');
+      lastLaunch.current = { magnet, show, files };
+      if (done) return;
+      if (typeof magnet === 'string' && magnet !== last.magnet && isMagnetUrl(magnet)) addMagnet(magnet);
+      if (launch.files.length && files !== last.files) addFiles(launch.files);
+      if (typeof show === 'string' && show !== last.show) setShowHash(show);
     },
-    [addMagnet, addFiles],
+    [din, addMagnet, addFiles],
   );
   const launchedOnce = useRef(false);
   useEffect(() => {
     if (launchedOnce.current) return;
     launchedOnce.current = true;
-    handleLaunch(windowLaunch());
+    handleLaunch(windowLaunch(), wasReopened());
   }, [handleLaunch]);
   useOnLaunch(handleLaunch);
 

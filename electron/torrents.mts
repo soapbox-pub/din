@@ -15,7 +15,8 @@
 // It starts the first time it's wanted, or with Din when there are
 // transfers to go on with, and stops when Din does (setpriv's pdeathsig
 // takes it down even if Din crashes). A daemon already answering on the
-// socket, left from a Din that went without stopping it, is used as it is.
+// socket, left from a Din that went without stopping it, is used as it is;
+// one still stopping, after Restart Din, is waited for (ensureDaemon).
 // While it runs it's polled, every second while anything's moving and
 // every five while nothing is, and the list is pushed as `torrents:changed`
 // when it changes; a transfer that finishes downloading says so in a
@@ -48,6 +49,10 @@ const SOCKET = path.join(RUNTIME_DIR, 'din-torrents.sock');
 const PEER_PORT = 51413;
 const ACTIVE_POLL_MS = 1_000;
 const IDLE_POLL_MS = 5_000;
+/** How long the daemon has to answer once it's started. */
+const START_MS = 10_000;
+/** How long an earlier daemon has to let go of its folder: stopping, it tells every tracker first. */
+const RELEASE_MS = 60_000;
 const MAX_TORRENT_FILE = 32 * 1024 * 1024;
 const MAX_MAGNET = 8192;
 
@@ -244,46 +249,69 @@ function ensureDaemon(): Promise<void> {
     if (quitting) throw new Error('Din is quitting.');
     const bin = await binary();
     if (!bin.path) throw new Error(bin.reason ?? 'Transmission isn’t installed.');
-    writeSettings();
-    fs.rmSync(SOCKET, { force: true });
-    const args = ['--foreground', '--config-dir', CONFIG_DIR, '--log-level=error'];
-    // It goes when Din does, however Din goes.
-    const setpriv = which('setpriv');
-    const proc = setpriv
-      ? spawn(setpriv, ['--pdeathsig', 'SIGTERM', '--', bin.path, ...args], { stdio: ['ignore', 'ignore', 'pipe'] })
-      : spawn(bin.path, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    child = proc;
-    stderrTail = '';
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      stderrTail = (stderrTail + chunk.toString()).slice(-4000);
-    });
-    proc.on('error', () => {
-      if (child === proc) child = null;
-    });
-    proc.on('exit', () => {
-      if (child !== proc) return;
-      child = null;
-      sessionId = '';
-      if (!quitting) console.warn('[torrents] Transmission stopped:', lastError() ?? 'no reason given');
-      void poll();
-    });
-    for (let i = 0; i < 100; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      if (child !== proc) throw new Error(`Transmission didn’t start${lastError() ? `: ${lastError()}` : ''}.`);
-      try {
-        await rawRpc('session-get', { fields: ['version'] });
-        startPolling();
-        return;
-      } catch {
-        // Not answering yet.
-      }
+    // The last Din's daemon can still be stopping, with its folder locked.
+    // One started meanwhile waits for it, but with settings read before the
+    // old one saved its own, so it's dropped and another started, until the
+    // folder's free.
+    const giveUp = Date.now() + RELEASE_MS;
+    while (!(await startDaemon(bin.path))) {
+      if (Date.now() > giveUp) throw new Error('Another Transmission is still using Torrents’ folder.');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (quitting) throw new Error('Din is quitting.');
     }
-    proc.kill('SIGTERM');
-    throw new Error('Transmission didn’t answer.');
+    startPolling();
   })().finally(() => {
     starting = null;
   });
   return starting;
+}
+
+/** Start the daemon and wait for it to answer: false, with it gone again, if another still has its folder. */
+async function startDaemon(bin: string): Promise<boolean> {
+  writeSettings();
+  fs.rmSync(SOCKET, { force: true });
+  const args = ['--foreground', '--config-dir', CONFIG_DIR, '--log-level=error'];
+  // It goes when Din does, however Din goes.
+  const setpriv = which('setpriv');
+  const proc = setpriv
+    ? spawn(setpriv, ['--pdeathsig', 'SIGTERM', '--', bin, ...args], { stdio: ['ignore', 'ignore', 'pipe'] })
+    : spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  child = proc;
+  stderrTail = '';
+  proc.stderr?.on('data', (chunk: Buffer) => {
+    if (child === proc) stderrTail = (stderrTail + chunk.toString()).slice(-4000);
+  });
+  proc.on('error', () => {
+    if (child === proc) child = null;
+  });
+  proc.on('exit', () => {
+    if (child !== proc) return;
+    child = null;
+    sessionId = '';
+    if (!quitting) console.warn('[torrents] Transmission stopped:', lastError() ?? 'no reason given');
+    void poll();
+  });
+  const giveUp = Date.now() + START_MS;
+  while (Date.now() < giveUp) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (child !== proc) throw new Error(`Transmission didn’t start${lastError() ? `: ${lastError()}` : ''}.`);
+    if (stderrTail.includes('Waiting for another process to release')) {
+      const gone = new Promise((resolve) => proc.once('exit', resolve));
+      child = null;
+      // It has loaded nothing yet, and may not hear SIGTERM while it waits.
+      proc.kill('SIGKILL');
+      await gone;
+      return false;
+    }
+    try {
+      await rawRpc('session-get', { fields: ['version'] });
+      return true;
+    } catch {
+      // Not answering yet.
+    }
+  }
+  proc.kill('SIGTERM');
+  throw new Error('Transmission didn’t answer.');
 }
 
 /** The last thing the daemon complained of. */
