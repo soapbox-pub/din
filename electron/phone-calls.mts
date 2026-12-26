@@ -14,8 +14,10 @@
 // here: the phone is refused (RejectSCO) when it would send it, except
 // while there's such a call. phone-audio.mts takes it from there.
 //
-// A call can be the Assistant's to make (phone-agent.mts): the user watches,
-// tells it things, and can take it over.
+// A call can be the Assistant's to make: the user watches, tells it things,
+// and can take it over. It talks through OpenAI's GPT-Live, which hears and
+// speaks at once (phone-live.mts), when the user has connected OpenAI and
+// wants real-time calls, or else on this computer (phone-agent.mts).
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -23,7 +25,8 @@
 import { randomUUID } from 'node:crypto';
 import { connectService } from './bluetooth.mts';
 import { DBusConnection, Variant, unwrap, type Message } from './dbus.mts';
-import { agentMissing, PhoneAgent } from './phone-agent.mts';
+import { agentMissing, PhoneAgent, type AgentHooks, type CallAgent } from './phone-agent.mts';
+import { LiveAgent, liveKey } from './phone-live.mts';
 import { CallAudio, releaseCallAudio, type CallAudioMode } from './phone-audio.mts';
 import type { PhoneCall, PhoneCallState, PhoneDialOptions } from '../src/lib/phone.ts';
 
@@ -82,7 +85,7 @@ interface Live {
   /** The call's object, once the phone has it. */
   path: string | null;
   audio: CallAudio | null;
-  agent: PhoneAgent | null;
+  agent: CallAgent | null;
   soundTimer: NodeJS.Timeout | null;
   ringTimer: NodeJS.Timeout | null;
 }
@@ -499,10 +502,12 @@ export function dialable(number: string): string {
 export async function dial(phone: CallPhone, given: string, options: PhoneDialOptions = {}): Promise<string> {
   const number = dialable(given);
   const goal = options.goal?.trim();
+  let key: string | null = null;
   if (goal) {
     if (EMERGENCY.has(number.replace(/^\+/, ''))) throw new Error('The Assistant doesn’t call emergency numbers. Call from here yourself, or from the phone.');
     if (/[*#]/.test(number)) throw new Error('The Assistant only calls phone numbers.');
-    const missing = agentMissing();
+    if (options.realtime) key = await liveKey().catch(() => null);
+    const missing = key ? null : agentMissing();
     if (missing) throw new Error(missing);
   }
   if (ongoing().length) throw new Error('There’s a call going on already.');
@@ -511,16 +516,17 @@ export async function dial(phone: CallPhone, given: string, options: PhoneDialOp
   const live = add({ phoneId: phone.id, phoneName: phone.name, number, name: nameOf(phone.id, number), state: 'dialing', outgoing: true, here: true, audio: 'moving' }, g.path, null);
   const { call } = live;
   if (goal) {
-    live.agent = new PhoneAgent(
-      { goal, callee: call.name === number ? number : `${call.name} (${number})`, voice: options.voice, model: options.model },
-      {
-        changed: emit,
-        press: async (keys) => {
-          await tones(live, keys).catch((error: unknown) => console.error('phone: pressing keys failed', error));
-        },
-        hangUp: () => void hangUp(call.id).catch(() => {}),
+    const callee = call.name === number ? number : `${call.name} (${number})`;
+    const hooks: AgentHooks = {
+      changed: emit,
+      press: async (keys) => {
+        await tones(live, keys).catch((error: unknown) => console.error('phone: pressing keys failed', error));
       },
-    );
+      hangUp: () => void hangUp(call.id).catch(() => {}),
+    };
+    live.agent = key
+      ? new LiveAgent({ goal, callee, voice: options.liveVoice }, hooks, key)
+      : new PhoneAgent({ goal, callee, voice: options.voice, model: options.model }, hooks);
     call.agent = live.agent.state;
     live.ringTimer = setTimeout(() => {
       if (call.state !== 'active') void hangUp(call.id).then(() => (call.error = 'Nobody answered.')).catch(() => {});

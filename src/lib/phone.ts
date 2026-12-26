@@ -193,7 +193,22 @@ export interface PhoneDialOptions {
   voice?: string;
   /** The model it thinks with, as provider/model. */
   model?: string;
+  /**
+   * It talks through OpenAI's GPT-Live (electron/phone-live.mts) if OpenAI
+   * is connected with an API key; otherwise, or without this, on this
+   * computer, in `voice`.
+   */
+  realtime?: boolean;
+  /** GPT-Live's voice, by its name (LIVE_VOICES), when it's real time. */
+  liveVoice?: string;
 }
+
+/**
+ * GPT-Live's voices for English, by their API names, the first its default
+ * (OpenAI's older ones, alloy, echo and so on, are left out: Din's own
+ * voices have some of their names).
+ */
+export const LIVE_VOICES = ['marin', 'cedar', 'gleam', 'meridian', 'halo', 'vesper', 'pearl', 'ripple', 'willow', 'stone', 'delta', 'cinder'] as const;
 
 export interface PhoneBridge {
   /** Calls going on, and the last few that ended, newest first. */

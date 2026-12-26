@@ -190,7 +190,70 @@ async function quickModel(): Promise<ModelRef | null> {
   return model;
 }
 
-export class PhoneAgent {
+/**
+ * One-shot text from OpenCode (no session, no tools), with `model`
+ * (provider/model) or a quick one: asked again if it's slow, whichever
+ * answers first taken.
+ */
+export async function generateText(prompt: string, modelName?: string): Promise<string> {
+  const [providerID, ...rest] = (modelName ?? '').split('/');
+  const model = rest.length ? { providerID, id: rest.join('/') } : await quickModel();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The model took too long')), THINK_TIMEOUT_MS);
+  });
+  const once = async () => {
+    const reply = await askOpenCode('POST', '/api/experimental/generate/text', { prompt, ...(model ? { model } : {}) });
+    if (!reply.ok) throw new Error(reply.message);
+    const text = (reply.data as { data?: { text?: unknown } } | null)?.data?.text;
+    if (typeof text !== 'string') throw new Error('The model said nothing');
+    return text;
+  };
+  let answered = false;
+  let second: NodeJS.Timeout | undefined;
+  const again = new Promise<string>((resolve, reject) => {
+    second = setTimeout(() => (answered ? reject(new Error('Not needed')) : resolve(once())), SECOND_TRY_MS);
+  });
+  try {
+    return await Promise.race([Promise.any([once(), again]), late]);
+  } finally {
+    answered = true;
+    clearTimeout(timer);
+    clearTimeout(second);
+  }
+}
+
+/** A call's lines as a model reads them. */
+export function transcriptOf(lines: PhoneCallLine[]): string {
+  const who = { them: 'THEM', assistant: 'YOU', user: 'USER (private guidance; the other side cannot hear it)', note: 'NOTE' };
+  return lines.map((l) => `${who[l.who]}: ${l.text}`).join('\n') || '(nothing yet)';
+}
+
+/** How a call went, in a sentence or two for the user, into its state's outcome. */
+export async function sumUpCall(state: PhoneCallAgent, options: Pick<AgentOptions, 'callee' | 'goal' | 'model'>, hooks: Pick<AgentHooks, 'changed'>): Promise<void> {
+  if (!state.lines.some((l) => l.who === 'them')) return;
+  const prompt = `Summarize this phone call with ${options.callee} for the user. Its goal was:\n\n${options.goal}\n\nThe call (THEM is speech-to-text and may have errors):\n\n${transcriptOf(state.lines)}\n\nSay how it went in one to three plain sentences: whether the goal was accomplished, and any time, price, name or confirmation number worth keeping, exactly as said. If it wasn't accomplished or isn't clear, say so. Report only what the transcript says was said: don't guess at what anyone did, felt or meant beyond it. Write only those sentences.`;
+  try {
+    state.outcome = (await generateText(prompt, options.model)).trim() || null;
+  } catch (error) {
+    console.error('phone: summing up the call failed', error);
+  }
+  hooks.changed();
+}
+
+/** What phone-calls.mts drives: the Assistant on a call, whichever way it hears and talks. */
+export interface CallAgent {
+  readonly state: PhoneCallAgent;
+  /** The call was answered and its sound is here. */
+  start(): void;
+  /** The user says something to it, unheard by the other side. */
+  guide(text: string): void;
+  /** The call is over, or the user has it now. */
+  stop(takenOver?: boolean): void;
+  sumUp(): Promise<void>;
+}
+
+export class PhoneAgent implements CallAgent {
   readonly state: PhoneCallAgent;
   private options: AgentOptions;
   private hooks: AgentHooks;
@@ -268,14 +331,7 @@ export class PhoneAgent {
 
   /** How it went, in a sentence or two for the user. */
   async sumUp(): Promise<void> {
-    if (!this.state.lines.some((l) => l.who === 'them')) return;
-    const prompt = `Summarize this phone call with ${this.options.callee} for the user. Its goal was:\n\n${this.options.goal}\n\nThe call:\n\n${this.transcript()}\n\nSay how it went in one to three plain sentences: whether the goal was accomplished, and any time, price, name or confirmation number worth keeping, exactly as said. If it wasn't accomplished or isn't clear, say so. Don't add anything that isn't in the call. Write only those sentences.`;
-    try {
-      this.state.outcome = (await this.generate(prompt)).trim() || null;
-    } catch (error) {
-      console.error('phone: summing up the call failed', error);
-    }
-    this.hooks.changed();
+    await sumUpCall(this.state, this.options, this.hooks);
   }
 
   // -------------------------------------------------------------------------
@@ -526,8 +582,7 @@ export class PhoneAgent {
   // -------------------------------------------------------------------------
 
   private transcript(): string {
-    const who = { them: 'THEM', assistant: 'YOU', user: 'USER (private guidance; the other side cannot hear it)', note: 'NOTE' };
-    return this.state.lines.map((l) => `${who[l.who]}: ${l.text}`).join('\n') || '(nothing yet)';
+    return transcriptOf(this.state.lines);
   }
 
   private think(why?: string): Promise<string> {
@@ -556,32 +611,8 @@ ${this.transcript()}
 Decide what to say or do next.`);
   }
 
-  private async generate(prompt: string): Promise<string> {
-    const [providerID, ...rest] = (this.options.model ?? '').split('/');
-    const model = rest.length ? { providerID, id: rest.join('/') } : await quickModel();
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('The model took too long')), THINK_TIMEOUT_MS);
-    });
-    const once = async () => {
-      const reply = await askOpenCode('POST', '/api/experimental/generate/text', { prompt, ...(model ? { model } : {}) });
-      if (!reply.ok) throw new Error(reply.message);
-      const text = (reply.data as { data?: { text?: unknown } } | null)?.data?.text;
-      if (typeof text !== 'string') throw new Error('The model said nothing');
-      return text;
-    };
-    let answered = false;
-    let second: NodeJS.Timeout | undefined;
-    const again = new Promise<string>((resolve, reject) => {
-      second = setTimeout(() => (answered ? reject(new Error('Not needed')) : resolve(once())), SECOND_TRY_MS);
-    });
-    try {
-      return await Promise.race([Promise.any([once(), again]), late]);
-    } finally {
-      answered = true;
-      clearTimeout(timer);
-      clearTimeout(second);
-    }
+  private generate(prompt: string): Promise<string> {
+    return generateText(prompt, this.options.model);
   }
 
   /** Thinking or speaking failed: show the error, never put words in its mouth. */

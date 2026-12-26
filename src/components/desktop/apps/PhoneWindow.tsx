@@ -12,7 +12,8 @@ import { usePhoneState } from '@/hooks/usePhone';
 import { useSpeech } from '@/hooks/useSpeech';
 import type { AppComponentProps } from '@/lib/apps';
 import { getPhoneDesktopBridge, type PhoneBridge, type PhoneCall, type PhoneCallAgent, type PhoneCallLine } from '@/lib/phone';
-import { callName, describeCall, isAssistants, isNumber, isOngoing, matchPeople, recentPeople, speaker, usePhoneCalls, useSeconds, type CallablePerson } from '@/lib/phoneCalls';
+import { useAssistantIntegrations } from '@/hooks/useAssistant';
+import { callName, describeCall, hasOpenAIKey, isAssistants, isNumber, isOngoing, matchPeople, recentPeople, REALTIME_VOICE, speaker, usePhoneCalls, useSeconds, type CallablePerson } from '@/lib/phoneCalls';
 import { callVoice, hasMyVoice } from '@/lib/speech';
 import { cn } from '@/lib/utils';
 import { SearchField, ToolButton } from '@/shared/appChrome';
@@ -238,7 +239,8 @@ function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; ca
       setBusy(true);
       setError(null);
       try {
-        await phone.dial(from.id, number, goal ? { goal, voice: voice ?? callVoice(config) } : undefined);
+        const realtime = voice === REALTIME_VOICE;
+        await phone.dial(from.id, number, goal ? { goal, voice: realtime || !voice ? callVoice(config) : voice, realtime } : undefined);
       } catch (e) {
         setError(cleanPhoneError(e));
         setBusy(false);
@@ -403,9 +405,11 @@ function Person({
   const id = useId();
   const { config } = useAppContext();
   const { voices } = useSpeech();
+  const { data: integrations } = useAssistantIntegrations();
+  const realtime = config.phoneAssistantRealtime && hasOpenAIKey(integrations ?? []);
   // Settings' voice, unless another is chosen for this call.
   const [voice, setVoice] = useState<string | null>(null);
-  const usual = callVoice(config);
+  const usual = realtime ? REALTIME_VOICE : callVoice(config);
   const [goal, setGoal] = useState('');
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -425,7 +429,7 @@ function Person({
             className="flex w-full flex-col gap-3 px-4"
             onSubmit={(e) => {
               e.preventDefault();
-              if (goal.trim() && !busy) onCall(goal.trim(), voice ?? undefined);
+              if (goal.trim() && !busy) onCall(goal.trim(), voice ?? usual);
             }}
           >
             <label htmlFor={id} className="px-1 text-sm font-medium">What should the Assistant do?</label>
@@ -439,10 +443,11 @@ function Person({
               className={cn('w-full resize-none rounded-2xl bg-foreground/[0.06] px-4 py-3 text-[15px] leading-snug placeholder:text-muted-foreground', focusRing)}
             />
             <p className="px-1 text-xs text-muted-foreground">It calls for you. You can follow along, tell it things, and take over.</p>
-            {voices.length > 0 && (
+            {(voices.length > 0 || realtime) && (
               <label className="flex items-center gap-3 px-1 text-sm">
                 <span className="flex-1 text-muted-foreground">Voice</span>
                 <NativeSelect value={voice ?? usual} onChange={(e) => setVoice(e.target.value)}>
+                  {realtime && <option value={REALTIME_VOICE}>Real time (OpenAI)</option>}
                   {hasMyVoice() && <option value={MY_VOICE}>My voice</option>}
                   {voices.map((v) => (
                     <option key={v.id} value={v.id}>{v.name}</option>

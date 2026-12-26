@@ -113,6 +113,7 @@ export function TestApp({ children }: TestAppProps) {
     assistantSpeakReplies: 'never',
     speechVoice: '',
     phoneAssistantVoice: 'din',
+    phoneAssistantRealtime: true,
   };
 
   return (

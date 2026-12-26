@@ -343,6 +343,12 @@ export interface AppConfig {
    * user's own, copied from a recording they chose, once there is one.
    */
   phoneAssistantVoice: 'din' | 'mine';
+  /**
+   * The Assistant's calls go through OpenAI's GPT-Live, which hears and
+   * speaks at once, when OpenAI is connected with an API key; off, or
+   * without one, they're made on this computer in phoneAssistantVoice.
+   */
+  phoneAssistantRealtime: boolean;
 }
 
 export type AssistantSpeakReplies = 'never' | 'dictated' | 'always';

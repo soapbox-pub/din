@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Phone, Play, RotateCw, Square, Trash2 } from 'lucide-react';
+import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Phone, Play, RotateCw, Square, Trash2, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -11,7 +11,8 @@ import { SkillsSettings } from '@/components/desktop/apps/AssistantSkillsSetting
 import { AgentCpuSetting } from '@/components/desktop/apps/AgentCpuSetting';
 import { useFilePicker } from '@/contexts/FilePickerContext';
 import { useAppContext } from '@/hooks/useAppContext';
-import { useAssistantStatus, useHomeDirectory, useSetAssistantEnabled } from '@/hooks/useAssistant';
+import { useAssistantIntegrations, useAssistantStatus, useHomeDirectory, useSetAssistantEnabled } from '@/hooks/useAssistant';
+import { hasOpenAIKey } from '@/lib/phoneCalls';
 import { useToast } from '@/hooks/useToast';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useSpeech } from '@/hooks/useSpeech';
@@ -391,7 +392,42 @@ function VoiceSettings() {
           </div>
         )
       )}
+      <RealtimeCallsSetting />
       {speech.available && <MyVoiceSetting />}
+    </div>
+  );
+}
+
+/**
+ * The Assistant's calls through OpenAI's GPT-Live (electron/phone-live.mts),
+ * which hears and speaks at once, once OpenAI is connected with an API key;
+ * `din settings phone.assistant-realtime` is the same switch.
+ */
+function RealtimeCallsSetting() {
+  const { config, updateConfig } = useAppContext();
+  const { data: integrations } = useAssistantIntegrations();
+  const connected = hasOpenAIKey(integrations ?? []);
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <SettingsToken icon={Zap} />
+        <div className="min-w-0">
+          <Label htmlFor="assistant-realtime-calls" className="text-sm font-normal">
+            Talk in real time on phone calls
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            {connected
+              ? 'OpenAI’s GPT-Live hears and speaks at once, so it answers right away and stops when it’s talked over. The call’s sound goes to OpenAI.'
+              : 'Needs OpenAI connected with an API key, in AI providers. Until then, calls are made on this computer.'}
+          </p>
+        </div>
+      </div>
+      <Switch
+        id="assistant-realtime-calls"
+        className="shrink-0"
+        checked={config.phoneAssistantRealtime}
+        onCheckedChange={(on) => updateConfig((c) => ({ ...c, phoneAssistantRealtime: on }))}
+      />
     </div>
   );
 }
@@ -461,7 +497,7 @@ function MyVoiceSetting() {
           </Label>
           <p className="text-xs text-muted-foreground">
             {recorded
-              ? 'Your recording stays on this computer.'
+              ? 'Your recording stays on this computer. Calls in real time speak in OpenAI’s voices instead.'
               : 'Copied from a recording of you alone, talking for 20 seconds. It stays on this computer.'}
           </p>
         </div>

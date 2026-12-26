@@ -131,6 +131,7 @@ const defaultConfig: AppConfig = {
   assistantSpeakReplies: 'never',
   speechVoice: '',
   phoneAssistantVoice: 'din',
+  phoneAssistantRealtime: true,
 };
 
 export function App() {

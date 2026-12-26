@@ -1421,8 +1421,21 @@ files — `git add` new source files before `npm run os:build`.
   only the first two dial at once. A call answered on the phone stays on it,
   and one can be moved either way. On Android, "Phone calls" must be on for
   this computer in its Bluetooth settings.
-- The Assistant can make a call for the user (`electron/phone-agent.mts`;
-  the Phone window's Assistant button, or `din phone call <who> --goal "…"`): it hears
+- The Assistant can make a call for the user (the Phone window's Assistant
+  button, or `din phone call <who> --goal "…"`). With OpenAI connected by an
+  API key (Settings → Assistant → AI providers), it talks through OpenAI's
+  GPT-Live (`electron/phone-live.mts`), as ChatGPT's voice mode does: one
+  model hears and speaks at once over a WebSocket carrying the call's sound
+  both ways, answers a few hundred milliseconds after the other side stops,
+  and stops when talked over. Din stops its sound itself after 300 ms of the
+  other side's speech over it (Silero VAD and the level of whoever holds the
+  phone, `electron/phone-listen.mts`), sooner than GPT-Live would. Keys,
+  questions for the user and hanging up are three functions its backend
+  model (Responses) calls, run here. The call's sound goes to OpenAI;
+  nothing is stored there. "Talk in real time on phone calls" in Settings
+  (`din settings phone.assistant-realtime`, or `--no-realtime` for one call)
+  turns it off, and a call in the user's own voice or one of Din's is made
+  the other way (`electron/phone-agent.mts`): it hears
   through whisper, thinks with OpenCode's one-shot text generation, which
   has no tools, and talks with Kokoro, on two virtual sound devices, so it
   needs the Dictation and Speech features. Silero VAD (`os/din-vad.c`) and

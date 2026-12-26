@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { getPhoneDesktopBridge, type PhoneCall, type PhoneCallLine, type PhoneConversation, type PhoneContact } from '@/lib/phone';
+import { assistantApi, type IntegrationInfo } from '@/lib/assistant';
 import { formatAddress, phoneDigits } from '@/shared/phone';
 
 /**
@@ -36,6 +37,26 @@ export function subscribeCalls(listener: () => void): () => void {
     listeners.delete(listener);
   };
 }
+
+/**
+ * OpenAI is connected with an API key, so the Assistant's calls can go
+ * through GPT-Live (electron/phone-live.mts finds the key the same way).
+ */
+export async function canCallRealtime(): Promise<boolean> {
+  try {
+    return hasOpenAIKey(await assistantApi.integrations());
+  } catch {
+    return false;
+  }
+}
+
+/** Among OpenCode's providers, OpenAI connected with an API key, as real-time calls need. */
+export function hasOpenAIKey(integrations: readonly IntegrationInfo[]): boolean {
+  return integrations.some((i) => i.id === 'openai' && i.connections.some((c) => c.type === 'credential' && c.method === 'key'));
+}
+
+/** What the Phone window's Voice menu says for a call in real time. */
+export const REALTIME_VOICE = 'realtime';
 
 export function getCalls(): PhoneCall[] {
   return calls;
