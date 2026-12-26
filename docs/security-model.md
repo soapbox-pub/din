@@ -241,6 +241,12 @@ isn't Din's own:
   `src/lib/fs.ts`) and `?icon`, and Mail's picture attachments
   `mail.attachmentPreview`. The desktop, Files, the file picker, the share
   sheet and the Assistant show those PNGs, never the file.
+- **Sound Chromium can't decode** (a film's AC-3 or E-AC-3) is converted
+  by FFmpeg for a player that asks (`?media`, `?transcode=<seconds>` on
+  `din-file:` URLs, `electron/media-transcode.mts`), run in the archive
+  tools' bubblewrap sandbox: no network, nothing of home but that one
+  file, read-only, its memory capped. It writes the stream to a pipe, and
+  is killed when the player stops reading it.
 - **Full previews** (Files' Quick Look, Preview, the Assistant's file pane)
   are drawn in `src/frames/file-viewer`, a page of Din's build that the app
   frames from its own origin with `sandbox="allow-scripts"`

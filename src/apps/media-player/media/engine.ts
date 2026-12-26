@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { EQ_BANDS, EQ_MAX_DB } from './eq';
-import { baseTitle, coverFor, isUrl, isVideoLocation, mediaUrl, trackInfo } from './metadata';
+import { baseTitle, convertedSound, coverFor, isUrl, isVideoLocation, mediaUrl, trackInfo, type ConvertedSound } from './metadata';
 
 /**
  * The Media Player's engine: the Now Playing list and the sound itself.
@@ -142,6 +142,16 @@ interface Deck {
   gain: GainNode | null;
   /** Which queue entry it holds. */
   key: string | null;
+  /**
+   * Set while it plays a file whose sound main converts as it streams
+   * (metadata.ts): a stream can't seek, so seeking loads it again from
+   * there. Its timestamps are the file's own.
+   */
+  converted: ConvertedSound | null;
+  /** Where the converted stream it's loading starts, until it has a frame. */
+  startAt: number;
+  /** A seek waiting to load the stream again (rewinding seeks ten times a second). */
+  restream: number | null;
 }
 
 interface Saved {
@@ -367,7 +377,7 @@ class MusicEngine {
         source.connect(gain);
         gain.connect(this.preampNode!);
       }
-      const deck: Deck = { el, gain, key: null };
+      const deck: Deck = { el, gain, key: null, converted: null, startAt: 0, restream: null };
       this.wireDeck(deck);
       this.decks.push(deck);
     }
@@ -501,7 +511,9 @@ class MusicEngine {
     if (!el) return;
     const track = this.currentTrack;
     const duration = Number.isFinite(el.duration) ? el.duration : (track?.duration ?? 0);
-    this.setTime(el.currentTime, duration);
+    const deck = this.state.direct ? null : this.decks[this.active];
+    const loading = deck?.converted && (deck.restream !== null || el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA);
+    this.setTime(loading ? deck.startAt : el.currentTime, duration);
   }
 
   private tick(): void {
@@ -571,11 +583,7 @@ class MusicEngine {
       if (deck.gain && this.ctx) deck.gain.gain.setValueAtTime(1, this.ctx.currentTime);
       for (const other of this.decks) if (other !== deck && other.gain && this.ctx) other.gain.gain.setValueAtTime(0, this.ctx.currentTime);
       deck.key = track.key;
-      this.setSource(deck, track.location, () => {
-        if (startAt > 0) {
-          const at = startAt;
-          deck.el.addEventListener('loadedmetadata', () => (deck.el.currentTime = at), { once: true });
-        }
+      this.setSource(deck, track.location, startAt, () => {
         if (autoplay) {
           void this.ctx?.resume();
           void deck.el.play().catch(() => {});
@@ -588,13 +596,23 @@ class MusicEngine {
     void this.fillInfo(track.key);
   }
 
-  /** Point a deck at a location, then go on, unless it's been given another meanwhile. */
-  private setSource(deck: Deck, location: string, then: () => void): void {
+  /** Point a deck at a location from a time, then go on, unless it's been given another meanwhile. */
+  private setSource(deck: Deck, location: string, startAt: number, then: () => void): void {
     const key = deck.key;
-    void mediaUrl(location).then(
-      (url) => {
+    this.cancelRestream(deck);
+    deck.converted = null;
+    void mediaUrl(location).then(async (url) => [url, await convertedSound(location, url)] as const).then(
+      ([url, converted]) => {
         if (deck.key !== key) return;
-        deck.el.src = url;
+        deck.converted = converted;
+        deck.startAt = startAt;
+        if (converted) {
+          deck.el.src = converted.streamAt(startAt);
+          if (converted.duration) this.noteDuration(key, converted.duration);
+        } else {
+          deck.el.src = url;
+          if (startAt > 0) deck.el.addEventListener('loadedmetadata', () => (deck.el.currentTime = startAt), { once: true });
+        }
         then();
       },
       () => {
@@ -684,7 +702,12 @@ class MusicEngine {
     this.cancelFade();
     this.stopAll();
     const el = this.media;
-    if (el) {
+    const deck = this.state.direct ? null : this.decks[this.active];
+    if (deck?.converted) {
+      // Played from the start again by the next Play.
+      this.cancelRestream(deck);
+      deck.el.pause();
+    } else if (el) {
       el.pause();
       try {
         el.currentTime = 0;
@@ -777,12 +800,39 @@ class MusicEngine {
       return;
     }
     const duration = Number.isFinite(el.duration) ? el.duration : this.time.duration;
+    const at = clamp(seconds, 0, duration > 0 ? duration - 0.05 : seconds);
+    const deck = this.state.direct ? null : this.decks[this.active];
+    if (deck?.converted) {
+      this.restreamAt(deck, at);
+      return;
+    }
     try {
-      el.currentTime = clamp(seconds, 0, duration > 0 ? duration - 0.05 : seconds);
+      el.currentTime = at;
     } catch {
       // Not seekable.
     }
     this.syncTime();
+  }
+
+  /** Seek a converted stream: load it again from there, once the seeking settles. */
+  private restreamAt(deck: Deck, seconds: number): void {
+    const converted = deck.converted;
+    if (!converted) return;
+    this.cancelRestream(deck);
+    deck.startAt = seconds;
+    deck.restream = window.setTimeout(() => {
+      deck.restream = null;
+      if (deck.converted !== converted) return;
+      const playing = !deck.el.paused;
+      deck.el.src = converted.streamAt(seconds);
+      if (playing) void deck.el.play().catch(() => {});
+    }, 150);
+    this.syncTime();
+  }
+
+  private cancelRestream(deck: Deck): void {
+    if (deck.restream !== null) window.clearTimeout(deck.restream);
+    deck.restream = null;
   }
 
   seekBy(delta: number): void {
@@ -837,7 +887,7 @@ class MusicEngine {
     const length = Math.max(0.5, duration - position);
     this.fading = true;
     to.key = track.key;
-    this.setSource(to, track.location, () => void to.el.play().catch(() => {}));
+    this.setSource(to, track.location, 0, () => void to.el.play().catch(() => {}));
     to.gain!.gain.cancelScheduledValues(now);
     to.gain!.gain.setValueAtTime(0, now);
     to.gain!.gain.linearRampToValueAtTime(1, now + length);

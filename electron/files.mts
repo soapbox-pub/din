@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { ipcMain, protocol } from 'electron';
 import { decodeImage, MAX_DECODE_BYTES, videoFrame } from './image-decoder.mts';
+import { mediaInfo, transcodedResponse, type MediaInfo } from './media-transcode.mts';
 import { programInfo } from './pe-icon.mts';
 import { canInstall } from './system-packages.mts';
 import { CommandError, runCommand, which } from './system.mts';
@@ -466,8 +467,18 @@ function canSandbox(): Promise<boolean> {
   return sandboxWorks;
 }
 
+/**
+ * What to put before a command to run it in the archive tools' sandbox,
+ * seeing only the system and `read` (read-only), with no network: empty
+ * where bubblewrap can't run.
+ */
+export async function sandboxPrefix(read: string[]): Promise<string[]> {
+  if (!(await canSandbox())) return [];
+  return ['bwrap', ...sandboxBase(), ...read.flatMap((p) => ['--ro-bind', p, p]), '--'];
+}
+
 /** Address space an archive tool may use: half the memory, 2 to 8 GB. */
-function memoryLimitKiB(): number {
+export function memoryLimitKiB(): number {
   return Math.floor(Math.min(8 * 1024 ** 3, Math.max(2 * 1024 ** 3, os.totalmem() / 2)) / 1024);
 }
 
@@ -1666,6 +1677,31 @@ export async function serveLocalFile(request: Request, file: string, cors: Recor
       }
       const headers = { ...cors, ...safety, 'content-type': 'image/png', 'cache-control': 'no-cache', 'content-length': String(png.length) };
       return new Response(request.method === 'HEAD' ? null : new Uint8Array(png), { status: 200, headers });
+    }
+
+    // <url>?media: what a video or song holds, and whether its sound has to
+    // be converted to be heard; <url>?transcode=<seconds>: it from there,
+    // converted (media-transcode.mts).
+    const params = new URL(request.url).searchParams;
+    if (!page && (params.has('media') || params.has('transcode'))) {
+      const type = MIME[ext] ?? '';
+      if (!type.startsWith('video/') && !type.startsWith('audio/')) return new Response(null, { status: 415, headers: cors });
+      let info: MediaInfo;
+      try {
+        info = await mediaInfo(file, stats);
+      } catch {
+        return new Response(null, { status: 422, headers: cors });
+      }
+      if (params.has('media')) {
+        const json = JSON.stringify(info);
+        return new Response(request.method === 'HEAD' ? null : json, {
+          status: 200,
+          headers: { ...cors, ...safety, 'content-type': 'application/json', 'cache-control': 'no-cache' },
+        });
+      }
+      if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...cors, ...safety } });
+      const converted = await transcodedResponse(file, info, Number(params.get('transcode')), { ...cors, ...safety });
+      return converted ?? new Response(null, { status: 501, headers: cors });
     }
 
     const headers: Record<string, string> = {

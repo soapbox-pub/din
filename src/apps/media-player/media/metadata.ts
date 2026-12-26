@@ -37,6 +37,49 @@ export function mediaUrl(location: string): Promise<string> {
   return isUrl(location) ? Promise.resolve(location) : localUrl(location);
 }
 
+/** Containers whose sound may be in a codec Chromium can't decode (AC-3, E-AC-3, DTS, ALAC…). */
+const MIXED_CONTAINERS = new Set(['mkv', 'mp4', 'm4v', 'mov', 'm4a', 'm4b']);
+
+/**
+ * A local file whose sound has to be converted to be heard: the URL it
+ * streams from, converted, from a time (`?transcode=<seconds>`, served by
+ * electron/media-transcode.mts), and its length, which a stream doesn't
+ * say. Null for one that plays as it is.
+ */
+export interface ConvertedSound {
+  streamAt: (seconds: number) => string;
+  duration: number | null;
+}
+
+const convertedCache = new Map<string, Promise<ConvertedSound | null>>();
+
+/** Whether a local file's sound needs converting (asked of main once a session). */
+export function convertedSound(location: string, url: string): Promise<ConvertedSound | null> {
+  if (isUrl(location) || !MIXED_CONTAINERS.has(extensionOf(location))) return Promise.resolve(null);
+  let found = convertedCache.get(url);
+  if (!found) {
+    found = (async () => {
+      const ask = new URL(url);
+      if (ask.protocol !== 'din-file:') return null;
+      ask.searchParams.set('media', '');
+      const response = await fetch(ask);
+      if (!response.ok) return null;
+      const info = (await response.json()) as { transcode?: unknown; duration?: unknown };
+      if (info.transcode !== true) return null;
+      return {
+        duration: typeof info.duration === 'number' && info.duration > 0 ? info.duration : null,
+        streamAt: (seconds: number) => {
+          const stream = new URL(url);
+          stream.searchParams.set('transcode', Math.max(0, seconds).toFixed(3));
+          return stream.href;
+        },
+      };
+    })().catch(() => null);
+    convertedCache.set(url, found);
+  }
+  return found;
+}
+
 export function isVideoLocation(location: string): boolean {
   return !isUrl(location) && isPlayableVideo(location);
 }

@@ -242,6 +242,20 @@ way. A full preview goes in `IsolatedFileView` (`src/shared`), which
 frames `src/frames/file-viewer` from the app's origin, sandboxed; the
 app's CSP needs `'self'` in `frame-src`.
 
+### Sound Chromium can't decode
+
+Chromium decodes AAC, MP3, Opus, Vorbis, FLAC and PCM, but not AC-3,
+E-AC-3 (Dolby Digital Plus), DTS, TrueHD, ALAC or WMA: given a video with
+one of those, a `<video>` shows the picture in silence and raises no
+error. A video or song's `din-file:` URL takes `?media`, which answers
+`{ transcode, duration, video }` from FFmpeg's ffprobe, and
+`?transcode=<seconds>`, the file from there with its picture copied and
+its first soundtrack as stereo Opus, streamed as Matroska (WebM for a
+song) with the file's own timestamps (`electron/media-transcode.mts`).
+The stream can't seek and has no length, so a player seeks by loading the
+URL again at the new time and takes the length from `?media`, as the
+Media Player does (`convertedSound()` in its `metadata.ts`).
+
 ## Uploading to Blossom
 
 `din.files.upload(handle)`, for apps with `nostr`, puts a file the app
