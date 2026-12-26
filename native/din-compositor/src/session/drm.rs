@@ -18,6 +18,12 @@
 //! as soon as something on it changes, at most twice a refresh, so a copy
 //! has what Din just drew rather than waiting on a clock of its own; its
 //! refreshes are a steady clock for whatever has it as its main display.
+//!
+//! While another terminal has the screen (the lock screen's, os/din-lock.py),
+//! no display can be lit. One that has to be then, because Din restarted or a
+//! monitor was plugged in behind the lock screen, gets a stand-in: it's drawn
+//! as a virtual head is, so Din runs and goes on with its work, and it's lit
+//! for real once the session has the screen again.
 
 use std::{os::fd::AsFd, time::Duration};
 
@@ -231,6 +237,12 @@ impl Head {
         self.screen.is_some()
     }
 
+    /// Whether it's a display that couldn't be lit yet, drawn like a virtual one.
+    fn stand_in(&self) -> bool {
+        matches!(self.kind, Kind::Drm { .. })
+            && matches!(self.screen, Some(Screen { target: Target::Virtual { .. }, .. }))
+    }
+
     pub fn crtc(&self) -> Option<crtc::Handle> {
         match self.kind {
             Kind::Drm { crtc, .. } => Some(crtc),
@@ -298,6 +310,11 @@ impl Backend {
         let mut libinput =
             Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
         libinput.udev_assign_seat(&seat).map_err(|()| "libinput couldn't take the seat".to_string())?;
+        // Behind the lock screen the keyboards it opened are dead: resuming,
+        // when the session has the screen, opens them again.
+        if !session.is_active() {
+            libinput.suspend();
+        }
         handle
             .insert_source(LibinputInputBackend::new(libinput.clone()), |mut event, _, state| {
                 match &mut event {
@@ -354,8 +371,9 @@ impl Backend {
                             surface.reset_buffers();
                         }
                     }
-                    state.restore_gamma();
                     state.scan_connectors();
+                    state.light_stand_ins();
+                    state.restore_gamma();
                     state.queue_redraw_all();
                 }
             })
@@ -410,7 +428,13 @@ impl Backend {
     /// Through its GAMMA_LUT property where it has one: the legacy gamma
     /// ioctl also resets the colour matrix (CTM), which took the colour
     /// filters (accessibility.rs) straight off again.
+    ///
+    /// While another terminal has the screen it can't be set; restore_gamma
+    /// does once it's back.
     pub fn set_gamma(&mut self, id: u64, ramp: Option<&[u16]>) -> Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
         let Some(index) = self.heads.iter().position(|h| h.id == id) else { return Err("no such display".into()) };
         let size = self.heads[index].gamma_size as usize;
         let Some(crtc) = self.heads[index].crtc().filter(|_| size > 0) else {
@@ -442,7 +466,12 @@ impl Backend {
                     .map_err(|err| format!("making the gamma table: {err}"))?
                     .blob_id as u64
             };
-            device.set_property(crtc, prop, blob).map_err(|err| format!("setting gamma: {err}"))?;
+            if let Err(err) = device.set_property(crtc, prop, blob) {
+                if blob != 0 {
+                    let _ = device.destroy_property_blob(blob);
+                }
+                return Err(format!("setting gamma: {err}"));
+            }
             let old = std::mem::replace(&mut self.heads[index].gamma_blob, (blob != 0).then_some(blob));
             if let Some(old) = old {
                 let _ = device.destroy_property_blob(old);
@@ -567,6 +596,22 @@ impl State {
         }
         if let Err(err) = self.enable_head(id) {
             warn!("{err}");
+        }
+    }
+
+    /// Lights the displays that have only had a stand-in, and one if none is
+    /// on, now that the session has the screen.
+    fn light_stand_ins(&mut self) {
+        let ids: Vec<u64> = self.backend.heads.iter().filter(|h| h.stand_in()).map(|h| h.id).collect();
+        let dark = !self.backend.heads.iter().any(Head::enabled);
+        for id in &ids {
+            if let Err(err) = self.enable_head(*id) {
+                warn!("{err}");
+            }
+        }
+        self.light_a_display();
+        if dark || !ids.is_empty() {
+            self.layout_changed();
         }
     }
 
@@ -730,7 +775,7 @@ impl State {
             return Err("no such display".into());
         };
         let now: Duration = self.clock.now().into();
-        let Backend { heads, drm, renderer, .. } = &mut self.backend;
+        let Backend { heads, drm, renderer, session, active, .. } = &mut self.backend;
         let head = &mut heads[index];
         let output = head.output.clone();
         output.change_current_state(
@@ -740,7 +785,10 @@ impl State {
             Some(head.position),
         );
         let elements = DrmOutputRenderElements::<GlesRenderer, OutputElement>::default();
-        if let Some(screen) = &mut head.screen {
+        // A stand-in is lit afresh once the session has the screen, and stays
+        // as it is, with its output, if that fails.
+        let relight = *active && head.stand_in();
+        if let Some(screen) = head.screen.as_mut().filter(|_| !relight) {
             let changed = match &mut screen.target {
                 Target::Drm(surface) if surface.with_compositor(|c| c.pending_mode()) != head.mode => {
                     surface
@@ -756,12 +804,22 @@ impl State {
                 screen.last_vblank = None;
             }
         } else {
+            let virtual_target =
+                || Target::Virtual { damage: Box::new(OutputDamageTracker::from_output(&output)), last_render: None };
+            let mut stand_in = false;
             let target = match head.kind {
-                Kind::Drm { connector, crtc } => Target::Drm(
-                    drm.initialize_output::<_, OutputElement>(crtc, head.mode, &[connector], &output, None, renderer, &elements)
-                        .map_err(|err| format!("{}: lighting it: {err}", head.name))?,
-                ),
-                Kind::Virtual => Target::Virtual { damage: Box::new(OutputDamageTracker::from_output(&output)), last_render: None },
+                Kind::Drm { connector, crtc } => {
+                    match drm.initialize_output::<_, OutputElement>(crtc, head.mode, &[connector], &output, None, renderer, &elements) {
+                        Ok(surface) => Target::Drm(surface),
+                        Err(_) if !session.is_active() => {
+                            *active = false;
+                            stand_in = true;
+                            virtual_target()
+                        }
+                        Err(err) => return Err(format!("{}: lighting it: {err}", head.name)),
+                    }
+                }
+                Kind::Virtual => virtual_target(),
             };
             // A virtual display's refreshes count from when it's on.
             let last_vblank = matches!(target, Target::Virtual { .. }).then_some(now);
@@ -771,7 +829,12 @@ impl State {
                 }
                 _ => false,
             };
-            head.global = Some(output.create_global::<State>(&self.dh));
+            if let Some(mut before) = head.screen.take() {
+                before.cancel_timers(&self.handle);
+            }
+            if head.global.is_none() {
+                head.global = Some(output.create_global::<State>(&self.dh));
+            }
             head.screen = Some(Screen {
                 target,
                 feedback: None,
@@ -782,7 +845,11 @@ impl State {
                 vrr,
                 vrr_active: false,
             });
-            info!("{} is on{}", head.name, if vrr { ", with variable refresh for games" } else { "" });
+            if stand_in {
+                info!("{} waits for the session to have the screen", head.name);
+            } else {
+                info!("{} is on{}", head.name, if vrr { ", with variable refresh for games" } else { "" });
+            }
         }
         let position = head.position;
         // Which formats it can scan out may have changed with the mode.
@@ -826,7 +893,7 @@ impl State {
 
     /// Queues a frame for head ID.
     pub fn queue_redraw(&mut self, id: u64) {
-        if !self.backend.active {
+        if !self.backend.active && !self.backend.head(id).is_some_and(Head::stand_in) {
             return;
         }
         let now: Duration = self.clock.now().into();
@@ -904,7 +971,7 @@ impl State {
     }
 
     fn render(&mut self, id: u64) {
-        if !self.backend.active {
+        if !self.backend.active && !self.backend.head(id).is_some_and(Head::stand_in) {
             return;
         }
         let pointer =
@@ -1130,12 +1197,13 @@ impl State {
         }
     }
 
-    /// Puts the gamma tables clients set back, after another VT had the GPU.
+    /// Puts the gamma tables back as they should be, after another VT had the
+    /// GPU: clients' own, and none where night light ended meanwhile.
     fn restore_gamma(&mut self) {
-        let tables: Vec<(u64, Vec<u16>)> =
-            self.backend.heads.iter().filter_map(|h| h.gamma.clone().map(|g| (h.id, g))).collect();
+        let tables: Vec<(u64, Option<Vec<u16>>)> =
+            self.backend.heads.iter().filter(|h| h.enabled()).map(|h| (h.id, h.gamma.clone())).collect();
         for (id, gamma) in tables {
-            let _ = self.backend.set_gamma(id, Some(&gamma));
+            let _ = self.backend.set_gamma(id, gamma.as_deref());
         }
         // The colour filter, which another VT may have changed too.
         if self.accessibility.settings.filter != Default::default() {

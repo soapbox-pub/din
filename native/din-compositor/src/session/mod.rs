@@ -77,6 +77,24 @@ pub const SOCKET: &str = "din-shell";
 /// few seconds of a fast mouse. The buffer only grows to it as needed.
 const CLIENT_BUFFER: usize = 16 << 20;
 
+/// Raises how many files may be open at once to the most allowed, as Chromium
+/// does for itself. Every buffer and connection of Din's is an open file
+/// here, and the usual 1024 ended the session, and everything in it, when a
+/// night of the Assistant's web pages used them up.
+fn raise_open_files_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: both calls only use the struct they're given.
+    let raised = unsafe {
+        libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0
+        }
+    };
+    if !raised {
+        warn!("raising the open files limit: {}", std::io::Error::last_os_error());
+    }
+}
+
 /// Runs the screen until the program in ARGS (after an optional `--`) exits,
 /// and returns its exit status.
 pub fn run(args: &[String]) -> i32 {
@@ -89,6 +107,8 @@ pub fn run(args: &[String]) -> i32 {
         .without_time()
         .with_writer(std::io::stderr)
         .init();
+
+    raise_open_files_limit();
 
     let program: Vec<String> = match args.first().map(String::as_str) {
         Some("--") => args[1..].to_vec(),
