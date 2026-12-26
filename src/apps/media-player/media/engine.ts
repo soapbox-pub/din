@@ -608,6 +608,7 @@ class MusicEngine {
         deck.startAt = startAt;
         if (converted) {
           deck.el.src = converted.streamAt(startAt);
+          this.catchUp(deck, startAt);
           if (converted.duration) this.noteDuration(key, converted.duration);
         } else {
           deck.el.src = url;
@@ -825,9 +826,20 @@ class MusicEngine {
       if (deck.converted !== converted) return;
       const playing = !deck.el.paused;
       deck.el.src = converted.streamAt(seconds);
+      this.catchUp(deck, seconds);
       if (playing) void deck.el.play().catch(() => {});
     }, 150);
     this.syncTime();
+  }
+
+  /** A converted stream's picture, copied, starts at the keyframe before: on to the time asked for. */
+  private catchUp(deck: Deck, seconds: number): void {
+    if (seconds <= 0) return;
+    const el = deck.el;
+    const src = el.src;
+    el.addEventListener('loadeddata', () => {
+      if (el.src === src && el.currentTime < seconds - 0.25) el.currentTime = seconds;
+    }, { once: true });
   }
 
   private cancelRestream(deck: Deck): void {

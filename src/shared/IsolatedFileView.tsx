@@ -14,7 +14,11 @@ import { cn } from '@/lib/utils';
  * The frame can't fetch the app's din-file: URLs (they answer only the
  * app's origin), so a picture, video or song streams from its URL as an
  * element's source, and a PDF's or a model's bytes are read here and handed
- * over. The theme goes with them. Keys the frame doesn't use come back here,
+ * over. A video's tracks come the same way: what main says it holds
+ * (`?media`: its soundtracks, its subtitles, whether its sound must be
+ * converted), read here before it's shown, and a subtitle track's WebVTT
+ * (`?subtitle=<id>`) when the frame asks for it. The theme goes with them.
+ * Keys the frame doesn't use come back here,
  * dispatched on the frame's element, so the app's own keys (Preview's
  * arrows, Quick Look's Space) still work while it has the focus; a
  * picture's zoom keys go the other way.
@@ -33,6 +37,40 @@ export interface ViewerShow {
   url?: string;
   /** A PDF's or a model's bytes. */
   bytes?: ArrayBuffer;
+  /** What a video holds, when main could say (electron/media-transcode.mts). */
+  media?: ViewerMedia | null;
+}
+
+export interface ViewerAudioTrack {
+  index: number;
+  codec: string;
+  language: string | null;
+  title: string | null;
+  channels: number | null;
+}
+
+export interface ViewerSubtitleTrack {
+  id: string;
+  language: string | null;
+  title: string | null;
+  forced: boolean;
+  default: boolean;
+}
+
+/** What main's `?media` says of a video. */
+export interface ViewerMedia {
+  /** Whether its first soundtrack has to be converted (`?transcode`) to be heard. */
+  transcode: boolean;
+  duration: number | null;
+  audio: ViewerAudioTrack[];
+  subtitles: ViewerSubtitleTrack[];
+}
+
+/** A subtitle track's WebVTT, as the frame asked (null: it couldn't be read). */
+export interface ViewerSubtitle {
+  type: 'din-viewer-subtitle';
+  id: string;
+  vtt: string | null;
 }
 
 export interface ViewerTheme {
@@ -46,7 +84,7 @@ export interface ViewerZoomKey {
   key: string;
 }
 
-export type ToViewer = ViewerShow | ViewerTheme | ViewerZoomKey;
+export type ToViewer = ViewerShow | ViewerTheme | ViewerZoomKey | ViewerSubtitle;
 
 /** A key the frame left alone, for the app. */
 export interface ViewerKey {
@@ -60,7 +98,13 @@ export interface ViewerKey {
   repeat: boolean;
 }
 
-export type FromViewer = { type: 'din-viewer-ready' } | ViewerKey;
+/** The frame asking for a subtitle track's WebVTT. */
+export interface ViewerSubtitleRequest {
+  type: 'din-viewer-subtitle-request';
+  id: string;
+}
+
+export type FromViewer = { type: 'din-viewer-ready' } | ViewerKey | ViewerSubtitleRequest;
 
 /** The frame's page, from the app's own origin. */
 function frameUrl(): string {
@@ -69,6 +113,42 @@ function frameUrl(): string {
 
 /** PDFs and models bigger than this aren't shown. */
 const MAX_BYTES = 512 * 1024 * 1024;
+/** Subtitle tracks bigger than this aren't shown. */
+const MAX_SUBTITLE_CHARS = 16 * 1024 * 1024;
+/** How long a video waits on what main says it holds before it's shown without. */
+const MEDIA_WAIT_MS = 4000;
+
+/** A din-file: URL with a query of main's (`media`, `subtitle=<id>`) added to it. */
+function withQuery(url: string, name: string, value = ''): string | null {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'din-file:') return null;
+    u.searchParams.set(name, value);
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+/** What main says a video holds, or null (not a din-file: URL, no FFmpeg, too slow). */
+async function videoMedia(url: string, signal: AbortSignal): Promise<ViewerMedia | null> {
+  const ask = withQuery(url, 'media');
+  if (!ask) return null;
+  const timeout = AbortSignal.timeout(MEDIA_WAIT_MS);
+  try {
+    const response = await fetch(ask, { signal: AbortSignal.any([signal, timeout]) });
+    if (!response.ok) return null;
+    const info = (await response.json()) as Partial<ViewerMedia>;
+    return {
+      transcode: info.transcode === true,
+      duration: typeof info.duration === 'number' ? info.duration : null,
+      audio: Array.isArray(info.audio) ? info.audio : [],
+      subtitles: Array.isArray(info.subtitles) ? info.subtitles : [],
+    };
+  } catch {
+    return null;
+  }
+}
 
 const ZOOM_KEYS = new Set(['+', '=', '-', '_', '0']);
 
@@ -76,6 +156,11 @@ export function IsolatedFileView({ kind, url, name, viewKey, className }: { kind
   const frame = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // The file's URL, for the frame's requests for its subtitles.
+  const urlRef = useRef(url);
+  useEffect(() => {
+    urlRef.current = url;
+  }, [url]);
 
   // The frame's own messages: that it's ready, and keys for the app.
   useEffect(() => {
@@ -84,7 +169,21 @@ export function IsolatedFileView({ kind, url, name, viewKey, className }: { kind
       if (!el || e.source !== el.contentWindow) return;
       const data = (e.data ?? {}) as Partial<FromViewer>;
       if (data.type === 'din-viewer-ready') setReady(true);
-      else if (data.type === 'din-viewer-key' && typeof data.key === 'string') {
+      else if (data.type === 'din-viewer-subtitle-request' && typeof data.id === 'string') {
+        const id = data.id.slice(0, 1024);
+        const ask = withQuery(urlRef.current, 'subtitle', id);
+        void (async () => {
+          let vtt: string | null = null;
+          try {
+            const response = ask ? await fetch(ask) : null;
+            if (response?.ok) vtt = await response.text();
+            if (vtt && vtt.length > MAX_SUBTITLE_CHARS) vtt = null;
+          } catch {
+            vtt = null;
+          }
+          el.contentWindow?.postMessage({ type: 'din-viewer-subtitle', id, vtt } satisfies ViewerSubtitle, '*');
+        })();
+      } else if (data.type === 'din-viewer-key' && typeof data.key === 'string') {
         const k = data as ViewerKey;
         el.dispatchEvent(new KeyboardEvent('keydown', {
           key: k.key.slice(0, 32),
@@ -117,11 +216,17 @@ export function IsolatedFileView({ kind, url, name, viewKey, className }: { kind
   useEffect(() => {
     const target = frame.current?.contentWindow;
     if (!ready || !target) return;
-    if (kind === 'image' || kind === 'video' || kind === 'audio') {
+    if (kind === 'image' || kind === 'audio') {
       target.postMessage({ type: 'din-viewer-show', kind, name, key: viewKey, url } satisfies ViewerShow, '*');
       return;
     }
     const aborted = new AbortController();
+    if (kind === 'video') {
+      void videoMedia(url, aborted.signal).then((media) => {
+        if (!aborted.signal.aborted) target.postMessage({ type: 'din-viewer-show', kind, name, key: viewKey, url, media } satisfies ViewerShow, '*');
+      });
+      return () => aborted.abort();
+    }
     void (async () => {
       const response = await fetch(url, { signal: aborted.signal });
       if (!response.ok) throw new Error('This file can’t be read.');

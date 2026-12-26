@@ -241,12 +241,17 @@ isn't Din's own:
   `src/lib/fs.ts`) and `?icon`, and Mail's picture attachments
   `mail.attachmentPreview`. The desktop, Files, the file picker, the share
   sheet and the Assistant show those PNGs, never the file.
-- **Sound Chromium can't decode** (a film's AC-3 or E-AC-3) is converted
-  by FFmpeg for a player that asks (`?media`, `?transcode=<seconds>` on
-  `din-file:` URLs, `electron/media-transcode.mts`), run in the archive
-  tools' bubblewrap sandbox: no network, nothing of home but that one
-  file, read-only, its memory capped. It writes the stream to a pipe, and
-  is killed when the player stops reading it.
+- **Sound Chromium can't decode** (a film's AC-3 or E-AC-3), another
+  soundtrack, and subtitles are converted by FFmpeg for a player that asks
+  (`?media`, `?transcode=<seconds>`, `?subtitle=<id>` on `din-file:`
+  URLs, `electron/media-transcode.mts`), run in the archive tools'
+  bubblewrap sandbox: no network, nothing of home but the one file it
+  reads, read-only, its memory capped. It writes to a pipe, and a stream's
+  is killed when the player stops reading it. A video's URL also reaches
+  the subtitle files beside it that carry its name (`Film.en.srt`), as
+  WebVTT and nothing else: an app handed only the video can read those.
+  The frame draws their cues from the WebVTT parser's own DOM
+  (`getCueAsHTML`), never markup from the file.
 - **Full previews** (Files' Quick Look, Preview, the Assistant's file pane)
   are drawn in `src/frames/file-viewer`, a page of Din's build that the app
   frames from its own origin with `sandbox="allow-scripts"`

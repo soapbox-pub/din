@@ -242,19 +242,40 @@ way. A full preview goes in `IsolatedFileView` (`src/shared`), which
 frames `src/frames/file-viewer` from the app's origin, sandboxed; the
 app's CSP needs `'self'` in `frame-src`.
 
-### Sound Chromium can't decode
+### Soundtracks, subtitles, and sound Chromium can't decode
 
 Chromium decodes AAC, MP3, Opus, Vorbis, FLAC and PCM, but not AC-3,
 E-AC-3 (Dolby Digital Plus), DTS, TrueHD, ALAC or WMA: given a video with
 one of those, a `<video>` shows the picture in silence and raises no
-error. A video or song's `din-file:` URL takes `?media`, which answers
-`{ transcode, duration, video }` from FFmpeg's ffprobe, and
-`?transcode=<seconds>`, the file from there with its picture copied and
-its first soundtrack as stereo Opus, streamed as Matroska (WebM for a
-song) with the file's own timestamps (`electron/media-transcode.mts`).
-The stream can't seek and has no length, so a player seeks by loading the
-URL again at the new time and takes the length from `?media`, as the
-Media Player does (`convertedSound()` in its `metadata.ts`).
+error. Nor does it show a Matroska file's subtitles, or play any
+soundtrack but the first. So a video or song's `din-file:` URL takes
+(`electron/media-transcode.mts`, with FFmpeg):
+
+- `?media`: `{ transcode, duration, video, audio, subtitles }` from
+  ffprobe: whether the first soundtrack has to be converted, the length of
+  the picture and sound, each soundtrack (`index`, `codec`, `language`,
+  `title`, `channels`), and each subtitle track that's text (`id`,
+  `language`, `title`, `forced`, `default`): the file's own (`s:<n>`)
+  and, for a video, files of them beside it that carry its name
+  (`f:<name>`: `Film.srt`, `Film.en.srt`, `Film.English.forced.ass`).
+  Subtitles drawn as pictures (Blu-rays' PGS, DVDs') aren't listed.
+- `?transcode=<seconds>[&audio=<n>]`: the file from there with its picture
+  copied and its nth soundtrack (the first by default) as stereo Opus,
+  streamed as Matroska (WebM for a song) with the file's own timestamps.
+  The stream can't seek and has no length, so a player seeks by loading
+  the URL again at the new time, then on from the keyframe the copied
+  picture starts at to that time, and takes the length from `?media`.
+- `?subtitle=<id>`: one of those subtitle tracks as WebVTT, a file of
+  them that isn't UTF-8 read as Windows' Western encoding.
+
+The Media Player plays converted sound (`convertedSound()` in its
+`metadata.ts`). The file viewer's video player (`src/shared/VideoPlayer.tsx`)
+does all of it: the app that frames it reads `?media` and the subtitles
+for it (`IsolatedFileView`), as the sandboxed frame can't fetch the
+file's URL, and the frame plays the file or its converted stream, with its
+own controls, a right-click menu, a choice of soundtrack and subtitles,
+speed, loop, picture in picture, full screen, and keys (Space or K, ← →
+5 seconds, J L 10, ↑ ↓ volume, M, F, C for subtitles, 0-9, < >).
 
 ## Uploading to Blossom
 

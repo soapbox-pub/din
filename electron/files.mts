@@ -18,7 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { ipcMain, protocol } from 'electron';
 import { decodeImage, MAX_DECODE_BYTES, videoFrame } from './image-decoder.mts';
-import { mediaInfo, transcodedResponse, type MediaInfo } from './media-transcode.mts';
+import { hasSoundtrack, mediaInfo, subtitleVtt, transcodedResponse, type MediaInfo } from './media-transcode.mts';
 import { programInfo } from './pe-icon.mts';
 import { canInstall } from './system-packages.mts';
 import { CommandError, runCommand, which } from './system.mts';
@@ -1679,11 +1679,13 @@ export async function serveLocalFile(request: Request, file: string, cors: Recor
       return new Response(request.method === 'HEAD' ? null : new Uint8Array(png), { status: 200, headers });
     }
 
-    // <url>?media: what a video or song holds, and whether its sound has to
-    // be converted to be heard; <url>?transcode=<seconds>: it from there,
-    // converted (media-transcode.mts).
+    // <url>?media: what a video or song holds (its soundtracks and
+    // subtitles), and whether its sound has to be converted to be heard;
+    // <url>?transcode=<seconds>[&audio=<n>]: it from there, converted, with
+    // its nth soundtrack; <url>?subtitle=<id>: one of its subtitle tracks as
+    // WebVTT (media-transcode.mts).
     const params = new URL(request.url).searchParams;
-    if (!page && (params.has('media') || params.has('transcode'))) {
+    if (!page && (params.has('media') || params.has('transcode') || params.has('subtitle'))) {
       const type = MIME[ext] ?? '';
       if (!type.startsWith('video/') && !type.startsWith('audio/')) return new Response(null, { status: 415, headers: cors });
       let info: MediaInfo;
@@ -1699,8 +1701,23 @@ export async function serveLocalFile(request: Request, file: string, cors: Recor
           headers: { ...cors, ...safety, 'content-type': 'application/json', 'cache-control': 'no-cache' },
         });
       }
+      if (params.has('subtitle')) {
+        let vtt: string | null;
+        try {
+          vtt = await subtitleVtt(file, stats, String(params.get('subtitle')));
+        } catch {
+          return new Response(null, { status: 422, headers: cors });
+        }
+        if (vtt === null) return new Response(null, { status: 404, headers: cors });
+        return new Response(request.method === 'HEAD' ? null : vtt, {
+          status: 200,
+          headers: { ...cors, ...safety, 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'no-cache' },
+        });
+      }
+      const audio = Number(params.get('audio') ?? 0);
+      if (!hasSoundtrack(info, audio)) return new Response(null, { status: 404, headers: cors });
       if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...cors, ...safety } });
-      const converted = await transcodedResponse(file, info, Number(params.get('transcode')), { ...cors, ...safety });
+      const converted = await transcodedResponse(file, info, Number(params.get('transcode')), audio, { ...cors, ...safety });
       return converted ?? new Response(null, { status: 501, headers: cors });
     }
 
