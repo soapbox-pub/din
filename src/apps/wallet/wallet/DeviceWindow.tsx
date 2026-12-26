@@ -36,6 +36,7 @@ function Settings({ device }: { device: TrezorDevice }) {
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [erasing, setErasing] = useState(false);
+  const [words, setWords] = useState<12 | 18 | 24>(24);
 
   const act = async (label: string, work: () => Promise<void>, done?: string) => {
     setWorking(label);
@@ -170,7 +171,19 @@ function Settings({ device }: { device: TrezorDevice }) {
           </PanelRow>
         ) : (
           <PanelRow icon={ShieldCheck} label="Check the backup" detail="Enter it on the Trezor, which says whether it’s this wallet’s. Nothing changes.">
-            <PanelButton size="sm" disabled={busy || !device.initialized} onClick={() => void act('Enter your backup on the Trezor…', () => bridge.recover(device.id, { check: true, wordCount: 24 }), 'The backup is right')}>
+            {/* Every other Trezor asks how long it is on its own screen. */}
+            {device.model === 'T1B1' && (
+              <NativeSelect aria-label="Words in the backup" value={String(words)} disabled={busy} onChange={(e) => setWords(Number(e.target.value) as 12 | 18 | 24)}>
+                <option value="12">12 words</option>
+                <option value="18">18 words</option>
+                <option value="24">24 words</option>
+              </NativeSelect>
+            )}
+            <PanelButton
+              size="sm"
+              disabled={busy || !device.initialized}
+              onClick={() => void act('Enter your backup on the Trezor…', () => bridge.recover(device.id, { check: true, ...(device.model === 'T1B1' ? { wordCount: words } : {}) }), 'The backup is right')}
+            >
               Check
             </PanelButton>
           </PanelRow>

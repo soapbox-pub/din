@@ -5,7 +5,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useWindowTitle } from '@/sdk/react';
 import { PanelButton, PanelError, PanelField, PanelGroup, PanelNote, PanelWindow } from '@/shared/panelWindow';
 import { toast } from '@/shared/toast';
-import { accountKind, accountName, deriveAddress, deviceFor, sessionFor, trezorFailure } from '@/shared/trezorWallet';
+import { accountKind, accountName, canSignMessages, deriveAddress, deviceFor, sessionFor, trezorFailure } from '@/shared/trezorWallet';
 import { findAccount, useTrezorBridge, useTrezorState } from './trezor';
 import { TrezorConfirmBar, TrezorPrompts } from './TrezorPrompts';
 
@@ -16,12 +16,12 @@ const ICON = '/icons/apps/wallet.png';
  * someone the address is yours; the Trezor shows the message and signs once
  * confirmed on it.
  */
-export function SignMessageWindow({ walletKey, accountPath }: { walletKey: string; accountPath: string }) {
+export function SignMessageWindow({ walletKey, accountPath, initialMessage = '' }: { walletKey: string; accountPath: string; initialMessage?: string }) {
   const bridge = useTrezorBridge();
   const { data: state } = useTrezorState();
   const found = findAccount(state, walletKey, accountPath);
   const [index, setIndex] = useState('0');
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(initialMessage);
   const [signed, setSigned] = useState<{ address: string; signature: string; message: string } | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +57,7 @@ export function SignMessageWindow({ walletKey, accountPath }: { walletKey: strin
       footer={
         <>
           <PanelButton onClick={() => window.close()}>{signed ? 'Done' : 'Cancel'}</PanelButton>
-          <PanelButton variant="primary" disabled={!device || !address || !message || working} onClick={() => void sign()}>
+          <PanelButton variant="primary" disabled={!device || !address || !message || working || (!!found && !canSignMessages(found.account))} onClick={() => void sign()}>
             {working ? 'Confirm on the Trezor…' : 'Sign'}
           </PanelButton>
         </>
@@ -65,6 +65,8 @@ export function SignMessageWindow({ walletKey, accountPath }: { walletKey: strin
     >
       {!found ? (
         <PanelNote>That account isn’t in Wallet anymore.</PanelNote>
+      ) : !canSignMessages(found.account) ? (
+        <PanelNote>A Trezor doesn’t sign messages with a Taproot address. Use an account of another kind.</PanelNote>
       ) : (
         <>
           {error && <PanelError onDismiss={() => setError(null)}>{error}</PanelError>}

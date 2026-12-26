@@ -2,7 +2,7 @@
  * Trezor hardware wallets (din.system.trezor, for the Wallet app in
  * src/apps/wallet/, and window.dinos.trezor for `din wallet`), run in main
  * by electron/trezor.mts: the Trezors plugged in, what each asks of the
- * host mid-call (a PIN, a passphrase, a word, or to look at it), deriving
+ * host mid-call (a PIN, a passphrase, a place on a grid, or to look at it), deriving
  * keys and addresses, signing transactions and messages, the device's
  * settings, setting one up, and the wallets opened on them, kept watch-only
  * (their accounts' xpubs, names and labels; never a key).
@@ -21,17 +21,21 @@ export type OutputScriptType = 'PAYTOADDRESS' | 'PAYTOP2SHWITNESS' | 'PAYTOWITNE
 /** What the device is waiting on in the middle of a call. */
 export type TrezorPrompt =
   /** Something to look at and confirm on the device (`code` is Trezor's ButtonRequest code). */
-  | { kind: 'button'; code: string }
+  | { kind: 'button'; code: string; /** A passphrase typed on it now is the standard wallet's, which is empty. */ standard?: boolean }
   /** A Model One's PIN, typed on the host by position on the grid its screen scrambles. `type` is which PIN (current, new, again). */
   | { kind: 'pin'; type: string }
   /** A hidden wallet's passphrase, typed here or (`onDevice`) on the device. */
   | { kind: 'passphrase'; onDevice: boolean }
-  /** A Model One's recovery: the next word of the backup, as its screen asks. */
-  | { kind: 'word' }
+  /**
+   * A Model One's recovery: the next choice, picked by position on the grid
+   * its screen scrambles, `pick` 1 to 4 of the backup's `word`th word. The
+   * last pick's grid has two columns.
+   */
+  | { kind: 'matrix'; word: number; pick: number; columns: 2 | 3 }
   /** Pairing with a Trezor Safe 7 (THP): the six-digit code its screen shows, typed here. */
   | { kind: 'pairing' };
 
-export type TrezorAnswer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { word: string } | { code: string } | { cancel: true };
+export type TrezorAnswer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | /** 1 to 9 as on a number pad, or `back` to undo a pick. */ { position: string } | { code: string } | { cancel: true };
 
 /** How a Trezor is connected. */
 export type TrezorConnection = 'usb' | 'bluetooth' | 'emulator';
@@ -107,6 +111,8 @@ export interface TrezorWallet {
   /** The user's labels, by txid or address. */
   labels: Record<string, string>;
   addedAt: number;
+  /** Kept only in memory, while its Trezor is connected (a hidden wallet, unless the user has it remembered). */
+  temporary?: boolean;
 }
 
 export interface TrezorState {
@@ -196,6 +202,7 @@ export interface TrezorBridge {
   answer(id: string, answer: TrezorAnswer): Promise<void>;
   /** Stop what the device is doing, or decline what it's asking. */
   cancel(id: string): Promise<void>;
+  /** Keep a wallet, on disk or (`temporary`) in memory. Its labels stay as they were: `setLabel` changes those. */
   saveWallet(wallet: TrezorWallet): Promise<void>;
   removeWallet(key: string): Promise<void>;
   /** Label a txid or an address (an empty label takes it off). */

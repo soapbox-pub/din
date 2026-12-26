@@ -98,7 +98,7 @@ async function deviceOf(state: TrezorState, wallet: TrezorWallet): Promise<Trezo
 /**
  * Run a call that may wait on a Trezor: say on the command line when it
  * waits on the device's own screen, and open Wallet when it asks the
- * computer for something (a PIN on its grid, a passphrase, a word, the
+ * computer for something (a PIN or a backup's words on its grid, a passphrase, the
  * code a Trezor Safe 7 shows to pair), which
  * Wallet's window asks the user. The command never answers for them.
  */
@@ -117,7 +117,7 @@ async function onDevice<T>(ctx: CommandContext, bridge: TrezorBridge, deviceId: 
             ? 'Enter the passphrase in Wallet'
             : prompt.kind === 'pairing'
               ? 'Type the code the Trezor shows into Wallet'
-              : 'Type the word in Wallet';
+              : 'Pick the words in Wallet, by the grid on the Trezor';
     if (text !== last) ctx.progress?.({ text });
     last = text;
     if (prompt.kind !== 'button' && !opened) {
@@ -303,8 +303,9 @@ export const walletArea: Area = {
         const state = await bridge.state();
         const { wallet, account } = await findAccount(state, ref);
         if (args.optBool('compose')) {
-          ctx.actions.open('wallet', { wallet: wallet.key, account: account.path, view: 'send' });
-          return { text: `Wallet is open at ${wallet.name}’s Send; fill it in and send it from there.` };
+          const amount = text ? parseAmountArg(text, true) : undefined;
+          ctx.actions.open('wallet', { wallet: wallet.key, account: account.path, view: 'send', to, ...(amount ? { amount } : {}) });
+          return { text: `Wallet is open at ${wallet.name}’s Send with it filled in; send it from there.` };
         }
         const amount = text ? parseAmountArg(text, true) : recipient.amount;
         if (!amount) throw new CommandError('How much? Give an amount, or “all”', 'usage');
@@ -314,23 +315,44 @@ export const walletArea: Area = {
         const speed = (args.optString('speed') ?? 'normal') as 'fast' | 'normal' | 'slow';
         ctx.progress?.({ text: 'Preparing…' });
         const { txid, plan } = await onDevice(ctx, bridge, device.id, () =>
-          tw.sendFromTrezor({
-            bridge,
-            server: state.server,
-            device,
-            wallet,
-            account,
-            to: recipient.address,
-            amount,
-            feeRate: fees[speed],
-            onStage: (stage) => ctx.progress?.({ text: stage === 'confirm' ? 'Confirm on the Trezor’s screen' : stage === 'sending' ? 'Sending…' : 'Preparing…' }),
-          }),
+          tw
+            .sendFromTrezor({
+              bridge,
+              server: state.server,
+              device,
+              wallet,
+              account,
+              to: recipient.address,
+              amount,
+              feeRate: fees[speed],
+              onStage: (stage) => ctx.progress?.({ text: stage === 'confirm' ? 'Confirm on the Trezor’s screen' : stage === 'sending' ? 'Sending…' : 'Preparing…' }),
+            })
+            .catch((e: unknown) => {
+              if (!(e instanceof tw.PaymentUnsent)) throw e;
+              throw new CommandError(
+                `The Trezor signed it, but the network didn’t say it took it: ${e.message}\nIt may have been sent (${e.payment.txid}), so don’t pay again. Send the same payment again, which can’t pay twice:\ndin wallet send-signed ${e.payment.tx}`,
+              );
+            }),
         );
         const { explorerUrl } = await esplora();
         return {
           data: { txid, amount: plan.amount, fee: plan.fee, to: recipient.address, url: explorerUrl('tx', txid) },
           text: `Sent ${formatBtc(plan.amount)} BTC to ${recipient.address}, with a fee of ${formatSats(plan.fee)}.\n${explorerUrl('tx', txid)}`,
         };
+      },
+    ),
+    command(
+      'wallet',
+      'send-signed',
+      'Give the network a Trezor account’s payment that was signed but may not have been sent, as din wallet send says to when that happens; it’s the same payment, so it can’t pay twice',
+      [{ name: 'transaction', type: 'string', positional: true, help: 'The signed transaction, hex' }],
+      async (args) => {
+        const tx = args.string('transaction').trim().toLowerCase();
+        if (!/^([0-9a-f]{2})+$/.test(tx)) throw new CommandError('That isn’t a signed transaction', 'usage');
+        const { server } = await trezor().state();
+        const txid = await attempt(async () => (await trezorWallet()).sendSigned(server, tx));
+        const url = (await esplora()).explorerUrl('tx', txid);
+        return { data: { txid, url }, text: `The network has it.\n${url}` };
       },
     ),
     // Settings → Nostr & Storage's Other links, for bitcoin: (din links).
@@ -371,7 +393,7 @@ export const walletArea: Area = {
         busy: d.busy,
         prompt: d.prompt,
       }));
-      const wallets = state.wallets.map((w) => ({ name: w.name, model: w.model, hidden: w.hidden, accounts: w.accounts.length, pluggedIn: state.devices.some((d) => d.deviceId === w.deviceId) }));
+      const wallets = state.wallets.map((w) => ({ name: w.name, model: w.model, hidden: w.hidden, accounts: w.accounts.length, remembered: !w.temporary, pluggedIn: state.devices.some((d) => d.deviceId === w.deviceId) }));
       const lines = [
         ...(devices.length
           ? devices.map((d) => `${d.name}\t${d.model}${d.firmware ? ` ${d.firmware}` : ''}\t${d.connection === 'bluetooth' ? (d.connected ? 'Bluetooth' : 'Bluetooth, not connected') : d.connection === 'usb' ? 'USB' : 'emulator'}${d.pairing === 'unpaired' ? ', not paired' : ''}\t${!d.firmware && !d.setUp ? 'not read yet' : !d.setUp ? 'not set up' : [d.pin ? 'PIN' : 'no PIN', d.hiddenWallets ? 'hidden wallets on' : null, d.backedUp === false ? 'NOT BACKED UP' : null].filter(Boolean).join(', ')}`)
@@ -393,7 +415,11 @@ export const walletArea: Area = {
       'wallet',
       'trezor-open',
       'Open the wallet on a Trezor plugged in, finding its accounts, or look again for new ones; with --hidden, a hidden wallet, whose passphrase Wallet asks for',
-      [deviceParam, { name: 'hidden', type: 'boolean', optional: true, help: 'A hidden wallet (a passphrase’s)' }],
+      [
+        deviceParam,
+        { name: 'hidden', type: 'boolean', optional: true, help: 'A hidden wallet (a passphrase’s), kept in Wallet while its Trezor is connected' },
+        { name: 'remember', type: 'boolean', optional: true, help: 'Keep the hidden wallet in Wallet when its Trezor is unplugged too' },
+      ],
       async (args, ctx) => {
         const bridge = trezor();
         const state = await bridge.state();
@@ -403,6 +429,7 @@ export const walletArea: Area = {
         const wallet = await onDevice(ctx, bridge, device.id, () =>
           tw.openWallet(bridge, state.server, device, {
             hidden: !!args.optBool('hidden'),
+            remember: !!args.optBool('remember'),
             existing: state.wallets,
             onProgress: (p) => ctx.progress?.({ text: p.stage === 'keys' ? 'Reading the wallet’s keys…' : `Looking for accounts… ${p.found} found` }),
           }),
@@ -431,6 +458,27 @@ export const walletArea: Area = {
         const tw = await trezorWallet();
         const account = await onDevice(ctx, bridge, device.id, () => tw.addAccount(bridge, device, wallet, (args.optString('type') ?? 'segwit') as TrezorAccount['type']));
         return { data: { name: tw.accountName(account), path: account.path }, text: `Added ${tw.accountName(account)} (${account.path})` };
+      },
+    ),
+    command(
+      'wallet',
+      'trezor-remember',
+      'Keep a hidden wallet in Wallet when its Trezor is unplugged, or with --no-remember, only while it’s connected, with nothing on this computer’s disk saying it exists',
+      [
+        { name: 'wallet', type: 'string', positional: true, help: 'The wallet’s name, from din wallet trezors' },
+        { name: 'remember', type: 'boolean', optional: true, help: 'Whether to (--no-remember to stop)' },
+      ],
+      async (args) => {
+        const bridge = trezor();
+        const state = await bridge.state();
+        const name = args.string('wallet');
+        const wallet = state.wallets.find((w) => w.name.toLowerCase() === name.toLowerCase());
+        if (!wallet) throw new CommandError(`No Trezor wallet is called “${name}”`, 'usage');
+        if (!wallet.hidden) throw new CommandError(`${wallet.name} isn’t a hidden wallet: it’s always remembered`, 'usage');
+        const remember = args.optBool('remember') ?? true;
+        if (!remember) await deviceOf(state, wallet);
+        await attempt(() => bridge.saveWallet({ ...wallet, temporary: !remember }));
+        return { text: remember ? `${wallet.name} stays in Wallet` : `${wallet.name} leaves Wallet when its Trezor is unplugged` };
       },
     ),
     command('wallet', 'trezor-forget', 'Forget a Trezor wallet’s accounts and labels; the bitcoin stays on the Trezor', [
@@ -503,9 +551,10 @@ export const walletArea: Area = {
         const bridge = trezor();
         const state = await bridge.state();
         const { wallet, account } = await findAccount(state, args.string('account'));
+        if (!(await trezorWallet()).canSignMessages(account)) throw new CommandError('A Trezor doesn’t sign messages with a Taproot address: use an account of another kind', 'usage');
         if (args.optBool('compose')) {
-          ctx.actions.open('wallet', { window: 'sign', wallet: wallet.key, account: account.path });
-          return { text: 'Wallet’s Sign Message window is open; type the message and sign it there.' };
+          ctx.actions.open('wallet', { window: 'sign', wallet: wallet.key, account: account.path, message: args.string('message') });
+          return { text: 'Wallet’s Sign Message window is open with it filled in; sign it there.' };
         }
         const device = await deviceOf(state, wallet);
         const tw = await trezorWallet();
@@ -611,7 +660,7 @@ export const walletArea: Area = {
     command(
       'wallet',
       'trezor-recover',
-      'Bring back a wallet from its backup onto a Trezor that has none, entered on the Trezor (a Model One asks for the words in Wallet); with --check, check a backup against the wallet on it',
+      'Bring back a wallet from its backup onto a Trezor that has none, entered on the Trezor (a Model One’s words are picked in Wallet, by the grid it shows); with --check, check a backup against the wallet on it',
       [
         deviceParam,
         { name: 'words', type: 'string', optional: true, choices: ['12', '18', '24'], help: 'A Model One’s backup’s length (24)' },

@@ -5,7 +5,7 @@ import { childChannel, openChildWindow } from '@/shared/childWindows';
  * Trezor's settings, and signing a message with an account's address. Each
  * is a child window of the one that opened it.
  */
-export type WalletWindow = { window: 'device'; device: string } | { window: 'sign'; wallet: string; account: string };
+export type WalletWindow = { window: 'device'; device: string } | { window: 'sign'; wallet: string; account: string; message?: string };
 
 const SIZES: Record<WalletWindow['window'], { width: number; height: number }> = {
   device: { width: 560, height: 680 },
@@ -20,7 +20,7 @@ export function openWalletWindow(kind: WalletWindow): void {
 export function walletWindowOf(params: Record<string, unknown>): WalletWindow | null {
   if (params.window === 'device' && typeof params.device === 'string') return { window: 'device', device: params.device };
   if (params.window === 'sign' && typeof params.wallet === 'string' && typeof params.account === 'string') {
-    return { window: 'sign', wallet: params.wallet, account: params.account };
+    return { window: 'sign', wallet: params.wallet, account: params.account, ...(typeof params.message === 'string' ? { message: params.message } : {}) };
   }
   return null;
 }

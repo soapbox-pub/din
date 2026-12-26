@@ -652,7 +652,14 @@ export class ThpChannel {
     for (;;) {
       const message = await this.next();
       if ((message.ctrl & 0xe7) !== CTRL.encrypted) continue;
-      const plain = decrypt(this.keyResponse, this.nonceResponse++, Buffer.alloc(0), message.data);
+      let plain: Buffer;
+      try {
+        plain = decrypt(this.keyResponse, this.nonceResponse++, Buffer.alloc(0), message.data);
+      } catch (error) {
+        // The two sides' counts no longer agree, so nothing after it would decrypt either.
+        this.fail(error as Error);
+        throw error;
+      }
       if (plain.length < 3) throw new Error('The Trezor sent a malformed message');
       return { session: plain[0], type: plain.readUInt16BE(1), body: plain.subarray(3) };
     }

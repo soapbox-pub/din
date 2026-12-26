@@ -39,7 +39,7 @@
 // doesn't allow it.
 //
 // What the device asks of the host in the middle of a call (a PIN on a
-// Model One's scrambled grid, a passphrase, a recovery word, or just
+// Model One's scrambled grid, a passphrase, a recovery's grid, or just
 // "look at the device") is pushed in the device's `prompt`, and answered
 // with `trezor:answer` by whichever window shows it. A device's screen
 // and buttons are where the user confirms what it does: nothing here signs
@@ -47,7 +47,9 @@
 //
 // The wallets the user has opened are kept here too, watch-only
 // (userData/trezor.json: their accounts' xpubs, names and labels, never a
-// key), so `din wallet` can show balances with the device unplugged.
+// key), so `din wallet` can show balances with the device unplugged. A hidden
+// wallet's only while its Trezor is connected, in memory, unless the user has
+// it remembered.
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -78,14 +80,20 @@ type InputScriptType = 'SPENDADDRESS' | 'SPENDP2SHWITNESS' | 'SPENDWITNESS' | 'S
 type OutputScriptType = 'PAYTOADDRESS' | 'PAYTOP2SHWITNESS' | 'PAYTOWITNESS' | 'PAYTOTAPROOT';
 
 type Prompt =
-  | { kind: 'button'; code: string }
+  /** `standard`: a passphrase typed on it now is the standard wallet's, which is empty. */
+  | { kind: 'button'; code: string; standard?: boolean }
   | { kind: 'pin'; type: string }
   | { kind: 'passphrase'; onDevice: boolean }
-  | { kind: 'word' }
+  /**
+   * A Model One's recovery: the next choice on the grid its screen
+   * scrambles, `pick` 1 to 4 of the backup's `word`th word. The last pick's
+   * grid has two columns.
+   */
+  | { kind: 'matrix'; word: number; pick: number; columns: 2 | 3 }
   /** Pairing over THP: the six digits the Trezor shows, typed into Din. */
   | { kind: 'pairing' };
 
-type Answer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { word: string } | { code: string } | { cancel: true };
+type Answer = { pin: string } | { passphrase: string } | { passphraseOnDevice: true } | { position: string } | { code: string } | { cancel: true };
 
 type Connection = 'usb' | 'bluetooth' | 'emulator';
 
@@ -141,6 +149,8 @@ interface SavedWallet {
   accounts: SavedAccount[];
   labels: Record<string, string>;
   addedAt: number;
+  /** Kept only in memory, while its Trezor is connected (a hidden wallet, unless the user has it remembered). */
+  temporary?: boolean;
 }
 
 interface TrezorState {
@@ -531,6 +541,8 @@ interface Device {
   answer: ((answer: Answer) => void) | null;
   /** Mid-call and waiting on the device, which a Cancel message interrupts. */
   onDevice: boolean;
+  /** The one Cancel this call sent alongside what it was doing, being written; its reply is read off by `settle`. */
+  cancelling: Promise<void> | null;
   /** Each wallet's session on the device, by Din's handle for it ('standard', 'hidden:1'…). */
   sessions: Map<string, string>;
   /** The handle whose session the device is in. */
@@ -567,6 +579,7 @@ function newDevice(id: string, connection: Connection, usbId: string | null, blu
     prompt: null,
     answer: null,
     onDevice: false,
+    cancelling: null,
     sessions: new Map(),
     current: null,
     fingerprints: new Map(),
@@ -584,6 +597,9 @@ function modelName(features: Record<string, unknown> | null): string {
   if (model === 'T') return 'Trezor Model T';
   return model ? `Trezor ${model}` : 'Trezor';
 }
+
+/** The internal models of Trezors that don't say theirs, by the model they do (a Model One's firmware says only that). */
+const INTERNAL_MODELS: Record<string, string> = { '1': 'T1B1', T: 'T2T1' };
 
 function describe(device: Device): DeviceInfo {
   const f = device.features;
@@ -605,7 +621,7 @@ function describe(device: Device): DeviceInfo {
       : device.needsPairing
         ? 'unpaired'
         : null,
-    model: str(f?.internal_model) ?? str(f?.model) ?? 'unknown',
+    model: str(f?.internal_model) ?? INTERNAL_MODELS[str(f?.model) ?? ''] ?? str(f?.model) ?? 'unknown',
     name: device.emulator ? `${name} (emulator)` : name,
     label: str(f?.label) ?? (f ? null : device.bluetoothName),
     deviceId: str(f?.device_id),
@@ -649,7 +665,7 @@ function changed(): void {
 
 async function snapshot(): Promise<TrezorState> {
   const store = await readStore();
-  return { devices: [...devices.values()].map(describe), wallets: store.wallets, server: store.server };
+  return { devices: [...devices.values()].map(describe), wallets: [...store.wallets, ...temporaryWallets], server: store.server };
 }
 
 function setPrompt(device: Device, prompt: Prompt | null): void {
@@ -684,7 +700,9 @@ async function openLink(device: Device): Promise<Link> {
     // A Trezor over Bluetooth speaks only THP; over USB, a v1 Trezor answers
     // v1 and a THP one says it isn't its protocol.
     if (device.connection === 'bluetooth') device.protocol = 'thp';
-    else device.protocol ??= (await speaksV1(link)) ? 'v1' : 'thp';
+    else if (device.protocol === null) device.protocol = (await speaksV1(link)) ? 'v1' : 'thp';
+    // Opened again after something went wrong: what it said to that is read off first.
+    else if (device.protocol === 'v1') await withTimeout(drain(device), SETTLE_MS);
     changed();
     if (device.protocol === 'thp') await openChannel(device, link);
   } catch (error) {
@@ -712,18 +730,82 @@ async function speaksV1(link: Link): Promise<boolean> {
   return !(response.type === 'Failure' && response.message.code === 'Failure_InvalidProtocol');
 }
 
-async function exchange(device: Device, name: string, data: Record<string, unknown>): Promise<Message> {
-  const link = await openLink(device);
-  const { encode, decode } = await codec();
+/** Send a message over the open link, without waiting for its answer. */
+async function transmit(device: Device, name: string, data: Record<string, unknown>): Promise<void> {
+  const { encode } = await codec();
   const { messageType, message } = encode(name, data);
+  if (device.thp) await device.thp.send(device.active, messageType, message);
+  else if (device.link) await writeMessage(device.link, messageType, message);
+  else throw new Unplugged();
+}
+
+/** The Trezor's next message (over THP, in the session this call is in). */
+async function receive(device: Device): Promise<Message> {
+  const { decode } = await codec();
   if (device.thp) {
-    await device.thp.send(device.active, messageType, message);
-    const reply = await device.thp.receiveMessage();
-    return decode(reply.type, reply.body);
+    for (;;) {
+      const reply = await device.thp.receiveMessage();
+      if (reply.session === device.active) return decode(reply.type, reply.body);
+    }
   }
-  await writeMessage(link, messageType, message);
-  const { type, body } = await readMessage(link);
+  if (!device.link) throw new Unplugged();
+  const { type, body } = await readMessage(device.link);
   return decode(type, body);
+}
+
+async function exchange(device: Device, name: string, data: Record<string, unknown>): Promise<Message> {
+  await openLink(device);
+  await transmit(device, name, data);
+  return receive(device);
+}
+
+// ---- Keeping answers with their questions ----
+//
+// Neither protocol says which message an answer is to: they're matched by
+// their order alone. A Cancel sent alongside a call has an answer of its
+// own, and a call given up halfway leaves its answer unread; either would be
+// taken for the next call's, and every answer after it for the one before.
+// So after either, a Ping with a random text goes out, and everything up to
+// its echo is dropped. A Trezor that doesn't echo is connected to afresh.
+
+const SETTLE_MS = 5000;
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The Trezor didn’t answer')), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+/** Read off whatever answers are left over. */
+async function drain(device: Device): Promise<void> {
+  const text = randomBytes(8).toString('hex');
+  device.active = 0;
+  await transmit(device, 'Ping', { message: text });
+  for (;;) {
+    const reply = await receive(device);
+    if (reply.type === 'Success' && reply.message.message === text) return;
+  }
+}
+
+/** Send Cancel alongside what the device is doing: once a call, however often it's asked for. */
+function sendCancel(device: Device): Promise<void> {
+  device.cancelling ??= transmit(device, 'Cancel', {});
+  return device.cancelling;
+}
+
+/** After a call that sent a Cancel, leave no answer behind for the next one. */
+async function settle(device: Device): Promise<void> {
+  const sent = device.cancelling;
+  if (!sent) return;
+  try {
+    if (device.link) await withTimeout(sent.then(() => drain(device)), SETTLE_MS);
+    else await sent.catch(() => {});
+  } catch {
+    forget(device);
+  } finally {
+    device.cancelling = null;
+  }
 }
 
 // ---- THP: the channel, pairing, and sessions ----
@@ -845,7 +927,7 @@ async function pair(device: Device, channel: ThpChannel): Promise<void> {
 async function thpSession(device: Device, wallet: string | null): Promise<void> {
   device.active = 0;
   if (!device.features) {
-    device.features = (await call(device, 'GetFeatures', {})).message;
+    device.features = expectType(await call(device, 'GetFeatures', {}), 'Features').message;
     await notePairing(device);
   }
   if (wallet === null) return;
@@ -853,22 +935,31 @@ async function thpSession(device: Device, wallet: string | null): Promise<void> 
   if (!id) {
     const session = device.nextSession;
     device.nextSession = session >= 255 ? 1 : session + 1;
-    let data: Record<string, unknown> = { passphrase: '' };
-    if (wallet !== 'standard') {
+    // Set to have passphrases typed on it only, it refuses any from here,
+    // even the standard wallet's empty one: it asks for that too.
+    const always = bool(device.features.passphrase_always_on_device);
+    let data: Record<string, unknown> = always ? { on_device: true } : { passphrase: '' };
+    if (wallet !== 'standard' && !always) {
       const onDevice = describe(device).passphraseOnDevice;
       const answer = await waitForAnswer(device, { kind: 'passphrase', onDevice });
       if ('passphraseOnDevice' in answer && onDevice) data = { on_device: true };
-      else if ('passphrase' in answer && typeof answer.passphrase === 'string' && answer.passphrase.length <= 50) data = { passphrase: answer.passphrase.normalize('NFKD') };
+      else if ('passphrase' in answer && isPassphrase(answer.passphrase)) data = { passphrase: answer.passphrase.normalize('NFKD') };
       else {
         setPrompt(device, null);
         throw new Cancelled();
       }
-      setPrompt(device, data.on_device ? { kind: 'button', code: 'ButtonRequest_PassphraseEntry' } : null);
     }
+    setPrompt(device, data.on_device ? passphrasePrompt(wallet === 'standard') : null);
+    // Numbers come round again after 255: whoever had this one has it no more.
+    for (const [handle, number] of device.sessions) if (number === String(session)) device.sessions.delete(handle);
     device.active = session;
+    device.current = wallet;
     device.onDevice = true;
     try {
       expectType(await call(device, 'ThpCreateNewSession', data), 'Success');
+    } catch (error) {
+      device.current = null;
+      throw error;
     } finally {
       device.onDevice = false;
     }
@@ -878,6 +969,15 @@ async function thpSession(device: Device, wallet: string | null): Promise<void> 
   device.active = Number(id);
   device.current = wallet;
 }
+
+/** A passphrase a Trezor may take, in bytes as it counts them; one with a lower limit (50, on older firmware) says so itself. */
+const MAX_PASSPHRASE = 128;
+
+function isPassphrase(value: unknown): value is string {
+  return typeof value === 'string' && Buffer.byteLength(value.normalize('NFKD')) <= MAX_PASSPHRASE;
+}
+
+const passphrasePrompt = (standard: boolean): Prompt => ({ kind: 'button', code: 'ButtonRequest_PassphraseEntry', ...(standard ? { standard } : {}) });
 
 function waitForAnswer(device: Device, prompt: Prompt): Promise<Answer> {
   return new Promise((resolve) => {
@@ -891,16 +991,19 @@ function waitForAnswer(device: Device, prompt: Prompt): Promise<Answer> {
 
 /**
  * Send a message and go through what the device asks on the way to its
- * answer: buttons, the PIN, a passphrase, a recovery word, entropy. The
+ * answer: buttons, the PIN, a passphrase, a recovery's grid, entropy. The
  * standard wallet's passphrase is the empty one, answered here.
  */
 async function call(device: Device, name: string, data: Record<string, unknown> = {}): Promise<Message> {
   let response = await exchange(device, name, data);
+  /** How many picks of a recovery the Trezor has taken: four to a word. */
+  let picks = 0;
   for (;;) {
     const m = response.message;
     switch (response.type) {
       case 'ButtonRequest': {
-        setPrompt(device, { kind: 'button', code: str(m.code) ?? 'ButtonRequest_Other' });
+        const code = str(m.code) ?? 'ButtonRequest_Other';
+        setPrompt(device, code === 'ButtonRequest_PassphraseEntry' ? passphrasePrompt(device.current === 'standard') : { kind: 'button', code });
         device.onDevice = true;
         try {
           response = await exchange(device, 'ButtonAck', {});
@@ -923,22 +1026,32 @@ async function call(device: Device, name: string, data: Record<string, unknown> 
         const onDevice = describe(device).passphraseOnDevice;
         const answer = await waitForAnswer(device, { kind: 'passphrase', onDevice });
         if ('passphraseOnDevice' in answer && onDevice) {
-          setPrompt(device, { kind: 'button', code: 'ButtonRequest_PassphraseEntry' });
+          setPrompt(device, passphrasePrompt(false));
           device.onDevice = true;
           try {
             response = await exchange(device, 'PassphraseAck', { on_device: true });
           } finally {
             device.onDevice = false;
           }
-        } else if ('passphrase' in answer && typeof answer.passphrase === 'string' && answer.passphrase.length <= 50) {
+        } else if ('passphrase' in answer && isPassphrase(answer.passphrase)) {
           response = await exchange(device, 'PassphraseAck', { passphrase: answer.passphrase.normalize('NFKD') });
         } else response = await cancelExchange(device);
         continue;
       }
       case 'WordRequest': {
-        const answer = await waitForAnswer(device, { kind: 'word' });
-        if ('word' in answer && /^[a-z]{1,12}$/.test(answer.word.trim().toLowerCase())) {
-          response = await exchange(device, 'WordAck', { word: answer.word.trim().toLowerCase() });
+        // Words typed here (Plain) are never asked for, and never taken.
+        if (m.type !== 'WordRequestType_Matrix9' && m.type !== 'WordRequestType_Matrix6') {
+          response = await cancelExchange(device);
+          continue;
+        }
+        const answer = await waitForAnswer(device, { kind: 'matrix', word: Math.floor(picks / 4) + 1, pick: (picks % 4) + 1, columns: m.type === 'WordRequestType_Matrix6' ? 2 : 3 });
+        if ('position' in answer && /^[1-9]$/.test(answer.position)) {
+          picks++;
+          response = await exchange(device, 'WordAck', { word: answer.position });
+        } else if ('position' in answer && answer.position === 'back') {
+          // One pick back, or at a word's start, the whole word before it.
+          picks = picks % 4 ? picks - 1 : Math.max(0, picks - 4);
+          response = await exchange(device, 'WordAck', { word: '\b' });
         } else response = await cancelExchange(device);
         continue;
       }
@@ -965,6 +1078,7 @@ async function cancelExchange(device: Device): Promise<Message> {
 }
 
 function forget(device: Device): void {
+  dropTemporaryWallets(str(device.features?.device_id));
   closeLink(device);
   device.features = null;
   device.answer?.({ cancel: true });
@@ -994,7 +1108,7 @@ function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Pr
         const handle = wallet ?? device.current ?? 'standard';
         const sessionId = device.sessions.get(handle);
         const features = await call(device, 'Initialize', sessionId ? { session_id: sessionId } : {});
-        device.features = features.message;
+        device.features = expectType(features, 'Features').message;
         device.current = handle;
         const id = str(features.message.session_id);
         if (id) device.sessions.set(handle, id);
@@ -1005,9 +1119,19 @@ function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Pr
       // next call connects afresh.
       if (error instanceof Unplugged || error instanceof BluetoothGone || error instanceof ThpTransportError || (device.thp && !device.thp.open)) {
         forget(device);
+      } else if (error instanceof TrezorFailure) {
+        // It keeps only so many sessions: this one is made again next time.
+        if (error.code === 'Failure_ThpUnallocatedSession' && wallet !== null) {
+          device.sessions.delete(wallet);
+          device.fingerprints.delete(wallet);
+        }
+      } else if (device.link && !(error instanceof Cancelled)) {
+        // Given up halfway, with the Trezor still at it.
+        void sendCancel(device).catch(() => {});
       }
       throw error;
     } finally {
+      await settle(device);
       device.busy = false;
       device.prompt = null;
       changed();
@@ -1019,7 +1143,7 @@ function run<T>(id: unknown, wallet: string | null, work: (device: Device) => Pr
 
 /** Read the device's features again after something changed them. */
 async function refreshFeatures(device: Device): Promise<void> {
-  const features = await call(device, 'GetFeatures', {});
+  const features = expectType(await call(device, 'GetFeatures', {}), 'Features');
   device.features = features.message;
 }
 
@@ -1197,14 +1321,17 @@ async function publicKeys(device: Device, requests: unknown) {
   if (!Array.isArray(requests) || requests.length === 0 || requests.length > 40) throw new Error('Ask for 1 to 40 keys');
   const out = [];
   for (const request of requests as PublicKeyRequest[]) {
+    const path = parsePath(request?.path);
     const response = await call(device, 'GetPublicKey', {
-      address_n: parsePath(request?.path),
+      address_n: path,
       coin_name: 'Bitcoin',
       script_type: inputType(request?.scriptType),
       show_display: false,
       ignore_xpub_magic: true,
     });
-    const node = (response.message.node ?? {}) as Record<string, unknown>;
+    const node = (expectType(response, 'PublicKey').message.node ?? {}) as Record<string, unknown>;
+    // An account's addresses all come from this key: be sure it's the one asked for.
+    if (node.depth !== path.length || node.child_num !== (path.at(-1) ?? 0)) throw new Error('The Trezor gave a different key than the one asked for');
     const root = response.message.root_fingerprint;
     const rootFingerprint = typeof root === 'number' ? (root >>> 0).toString(16).padStart(8, '0') : null;
     if (rootFingerprint && device.current) device.fingerprints.set(device.current, rootFingerprint);
@@ -1382,28 +1509,58 @@ interface Store {
 
 const storeFile = () => path.join(app.getPath('userData'), 'trezor.json');
 let storeCache: Store | null = null;
+let storeLoad: Promise<Store> | null = null;
+let storeWrites: Promise<void> = Promise.resolve();
+
+/**
+ * Hidden wallets the user hasn't had remembered: nothing on disk says they
+ * exist, and they go when their Trezor does.
+ */
+let temporaryWallets: SavedWallet[] = [];
+
+function dropTemporaryWallets(deviceId: string | null): void {
+  if (deviceId) temporaryWallets = temporaryWallets.filter((w) => w.deviceId !== deviceId);
+}
 
 async function readStore(): Promise<Store> {
   if (storeCache) return storeCache;
-  try {
-    const data = JSON.parse(await fsp.readFile(storeFile(), 'utf8')) as Partial<Store>;
-    storeCache = {
-      version: 1,
-      server: typeof data.server === 'string' ? data.server : null,
-      wallets: Array.isArray(data.wallets) ? data.wallets.flatMap((w) => (isWallet(w) ? [w] : [])) : [],
-    };
-  } catch {
-    storeCache = { version: 1, server: null, wallets: [] };
-  }
+  storeLoad ??= loadStore();
+  const loaded = await storeLoad;
+  storeCache ??= loaded;
   return storeCache;
+}
+
+async function loadStore(): Promise<Store> {
+  let text: string;
+  try {
+    text = await fsp.readFile(storeFile(), 'utf8');
+  } catch {
+    return { version: 1, server: null, wallets: [] };
+  }
+  let data: Partial<Store> | null = null;
+  try {
+    data = JSON.parse(text) as Partial<Store> | null;
+  } catch {
+    // Set aside below.
+  }
+  const listed = Array.isArray(data?.wallets) ? data.wallets : null;
+  const wallets = (listed ?? []).filter(isWallet);
+  // What can't be read is set aside, not written over: it has the user's labels.
+  if (!listed || wallets.length < listed.length) await fsp.copyFile(storeFile(), `${storeFile()}.unreadable`).catch(() => {});
+  return { version: 1, server: typeof data?.server === 'string' ? localServer(data.server) : null, wallets };
 }
 
 async function writeStore(next: Store): Promise<void> {
   storeCache = next;
-  const file = storeFile();
-  const temp = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  await fsp.rename(temp, file);
+  // One at a time: they share a temporary file.
+  const turn = storeWrites.then(async () => {
+    const file = storeFile();
+    const temp = `${file}.${process.pid}.tmp`;
+    await fsp.writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    await fsp.rename(temp, file);
+  });
+  storeWrites = turn.catch(() => {});
+  await turn;
   changed();
 }
 
@@ -1539,34 +1696,61 @@ function isWallet(value: unknown): value is SavedWallet {
     typeof w.labels === 'object' &&
     Object.entries(w.labels).length <= 10_000 &&
     Object.entries(w.labels).every(([k, v]) => k.length <= 128 && typeof v === 'string' && v.length <= 200) &&
-    typeof w.addedAt === 'number'
+    typeof w.addedAt === 'number' &&
+    (w.temporary === undefined || typeof w.temporary === 'boolean')
   );
 }
 
 async function saveWallet(value: unknown): Promise<void> {
   if (!isWallet(value)) throw new Error('Not a wallet Din can keep');
   const store = await readStore();
-  const wallets = store.wallets.filter((w) => w.key !== value.key);
-  const at = store.wallets.findIndex((w) => w.key === value.key);
-  wallets.splice(at === -1 ? wallets.length : at, 0, { ...value, labels: { ...value.labels } });
-  await writeStore({ ...store, wallets });
+  const same = (w: SavedWallet) => w.key === value.key;
+  // Labels are setLabel's: whoever saves this may have read it before one was added.
+  const labels = { ...([...store.wallets, ...temporaryWallets].find(same) ?? value).labels };
+  const { temporary, ...wallet } = value;
+  const at = store.wallets.findIndex(same);
+  if (temporary) {
+    const next = { ...wallet, labels, temporary };
+    temporaryWallets = temporaryWallets.some(same) ? temporaryWallets.map((w) => (same(w) ? next : w)) : [...temporaryWallets, next];
+    if (at !== -1) await writeStore({ ...store, wallets: store.wallets.filter((w) => !same(w)) });
+    else changed();
+    return;
+  }
+  temporaryWallets = temporaryWallets.filter((w) => !same(w));
+  const next = { ...wallet, labels };
+  await writeStore({ ...store, wallets: at === -1 ? [...store.wallets, next] : store.wallets.map((w) => (same(w) ? next : w)) });
 }
 
 async function removeWallet(key: unknown): Promise<void> {
   const store = await readStore();
+  if (temporaryWallets.some((w) => w.key === key)) {
+    temporaryWallets = temporaryWallets.filter((w) => w.key !== key);
+    changed();
+    return;
+  }
   if (!store.wallets.some((w) => w.key === key)) throw new Error('There’s no such wallet');
   await writeStore({ ...store, wallets: store.wallets.filter((w) => w.key !== key) });
 }
 
 async function setLabel(key: unknown, target: unknown, label: unknown): Promise<void> {
   const store = await readStore();
-  const wallet = store.wallets.find((w) => w.key === key);
+  const wallet = [...store.wallets, ...temporaryWallets].find((w) => w.key === key);
   if (!wallet) throw new Error('There’s no such wallet');
   if (typeof target !== 'string' || !target || target.length > 128) throw new Error('Not something to label');
   const labels = { ...wallet.labels };
   if (typeof label === 'string' && label.trim()) labels[target] = label.trim().slice(0, 200);
   else delete labels[target];
+  if (wallet.temporary) {
+    temporaryWallets = temporaryWallets.map((w) => (w.key === key ? { ...w, labels } : w));
+    changed();
+    return;
+  }
   await writeStore({ ...store, wallets: store.wallets.map((w) => (w.key === key ? { ...w, labels } : w)) });
+}
+
+/** ws://localhost as 127.0.0.1, the one name for this computer every page's content policy lets it reach. */
+function localServer(url: string): string {
+  return url.replace(/^ws:\/\/localhost(?=[:/]|$)/i, 'ws://127.0.0.1');
 }
 
 async function setServer(url: unknown): Promise<void> {
@@ -1578,11 +1762,12 @@ async function setServer(url: unknown): Promise<void> {
     } catch {
       throw new Error(`“${url}” isn’t a URL`);
     }
-    const local = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+    if (parsed.hostname === '[::1]') throw new Error('Reach a Blockbook server on this computer at ws://127.0.0.1');
+    const local = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
     if (parsed.protocol !== 'wss:' && !(parsed.protocol === 'ws:' && local)) throw new Error('A Blockbook server is wss:// (or ws:// on this computer)');
   }
   const store = await readStore();
-  await writeStore({ ...store, server: url as string | null });
+  await writeStore({ ...store, server: url === null ? null : localServer(url as string) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,7 +1821,7 @@ export function registerTrezorHandlers(options: {
         script_type: inputType(r.scriptType),
         show_display: r.show === true,
       });
-      return { address: String(response.message.address) };
+      return { address: String(expectType(response, 'Address').message.address) };
     }),
   );
   handle('signTx', (id, wallet, params) => run(id, walletHandle(wallet), (device) => signTx(device, params)));
@@ -1649,6 +1834,7 @@ export function registerTrezorHandlers(options: {
         coin_name: 'Bitcoin',
         script_type: inputType(r.scriptType),
       });
+      expectType(response, 'MessageSignature');
       return { address: String(response.message.address), signature: Buffer.from(String(response.message.signature), 'hex').toString('base64') };
     }),
   );
@@ -1662,7 +1848,7 @@ export function registerTrezorHandlers(options: {
         await call(device, 'VerifyMessage', { address: r.address, signature: signature.toString('hex'), message: messageText(r.message), coin_name: 'Bitcoin' });
         return true;
       } catch (error) {
-        if (error instanceof TrezorFailure && error.code === 'Failure_DataError') return false;
+        if (error instanceof TrezorFailure && (error.code === 'Failure_DataError' || error.code === 'Failure_ProcessError' || error.code === 'Failure_InvalidSignature')) return false;
         throw error;
       }
     }),
@@ -1711,8 +1897,8 @@ export function registerTrezorHandlers(options: {
       const wordCount = o.wordCount ?? 24;
       if (legacy && wordCount !== 12 && wordCount !== 18 && wordCount !== 24) throw new Error('A backup is 12, 18 or 24 words');
       await call(device, 'RecoveryDevice', {
-        ...(o.check === true ? { type: 'RecoveryType_DryRun' } : { pin_protection: false, passphrase_protection: false }),
-        ...(legacy ? { word_count: wordCount, input_method: 'ScrambledWords', enforce_wordlist: true } : {}),
+        ...(o.check === true ? { type: 'DryRun' } : { pin_protection: false, passphrase_protection: false }),
+        ...(legacy ? { word_count: wordCount, input_method: 'Matrix', enforce_wordlist: true } : {}),
       });
       if (o.check !== true) {
         resetSessions(device);
@@ -1749,10 +1935,7 @@ export function registerTrezorHandlers(options: {
     // Waiting on the device: Cancel goes alongside, and the call it's in
     // ends with the device's Failure.
     if (device.onDevice && device.link) {
-      const { encode } = await codec();
-      const { messageType, message } = encode('Cancel', {});
-      if (device.thp) await device.thp.send(device.active, messageType, message);
-      else await writeMessage(device.link, messageType, message);
+      await sendCancel(device);
     }
   });
   // Connect to it, pairing over THP if Din isn't paired with it yet.

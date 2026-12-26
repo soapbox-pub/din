@@ -3,7 +3,7 @@ import { nip19 } from 'nostr-tools';
 import { QRCodeCanvas } from '@/components/ui/qrcode';
 import { middleEllipsis } from '@/lib/utils';
 import { PillButton } from '@/shared/appChrome';
-import { bitcoinUri } from '@/shared/bitcoin';
+import { bitcoinQr, bitcoinUri } from '@/shared/bitcoin';
 import { toast } from '@/shared/toast';
 
 function copy(text: string, what: string) {
@@ -27,10 +27,9 @@ export function ReceiveView({ address, pubkey }: { address: string; pubkey: stri
         <h2 className="font-[family-name:var(--font-title)] text-2xl font-semibold text-foreground">Receive Bitcoin</h2>
         <p className="mt-2 text-sm text-muted-foreground">Scan it, or copy the address and paste it where you’re sending from.</p>
 
-        {/* A QR code reads best dark on white, whatever the theme. In capitals
-            (BIP-21 allows it) it's a denser, easier code to scan. */}
+        {/* A QR code reads best dark on white, whatever the theme. */}
         <div className="mt-8 rounded-2xl bg-white p-4 clay">
-          <QRCodeCanvas value={bitcoinUri(address).toUpperCase()} size={224} level="M" className="block size-56" />
+          <QRCodeCanvas value={bitcoinQr(address)} size={224} level="M" className="block size-56" />
         </div>
 
         <p className="mt-6 flex max-w-sm flex-wrap justify-center gap-x-2.5 font-mono text-base leading-relaxed text-foreground" aria-label={`Your address: ${address}`}>

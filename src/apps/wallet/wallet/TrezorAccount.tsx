@@ -11,16 +11,19 @@ import type { TrezorAccount, TrezorDevice, TrezorWallet } from '@/lib/trezor';
 import { cn, middleEllipsis } from '@/lib/utils';
 import { EmptyState, PillButton, SegmentedControl, StatusPill } from '@/shared/appChrome';
 import { focusRing } from '@/shared/appChromeStyles';
-import { bitcoinUri, formatBtc, parseRecipient } from '@/shared/bitcoin';
+import { bitcoinQr, bitcoinUri, formatBtc, parseRecipient } from '@/shared/bitcoin';
 import { toast } from '@/shared/toast';
 import {
   accountKind,
   accountName,
   nextAddress,
+  PaymentUnsent,
   planTrezorPayment,
   sendFromTrezor,
+  sendSigned,
   trezorFailure,
   verifyAddress,
+  type SignedPayment,
   type TrezorPlan,
   type TrezorSendStage,
 } from '@/shared/trezorWallet';
@@ -251,7 +254,7 @@ export function TrezorReceiveView({ server, wallet, account, device }: AccountPr
             {accountName(account)} on {wallet.name}. A new address each time keeps your payments apart.
           </p>
           <div className="mt-8 rounded-2xl bg-white p-4 clay">
-            <QRCodeCanvas value={bitcoinUri(next.address).toUpperCase()} size={224} level="M" className="block size-56" />
+            <QRCodeCanvas value={bitcoinQr(next.address)} size={224} level="M" className="block size-56" />
           </div>
           <p className="mt-6 flex max-w-sm flex-wrap justify-center gap-x-2.5 font-mono text-base leading-relaxed text-foreground" aria-label={`The address: ${next.address}`}>
             {groups(next.address).map((group, i) => (
@@ -306,22 +309,42 @@ const STAGE_LABEL: Record<TrezorSendStage, string> = {
   sending: 'Sending…',
 };
 
+/** What a launch fills Send in with (`din wallet send --account … --compose`). */
+export interface TrezorSendSeed {
+  to?: string;
+  /** In sats. */
+  amount?: number | 'max';
+}
+
+/**
+ * Payments signed but not known to have gone out, by account: kept while the
+ * window's open, whatever else it shows, so what's sent again is the same one.
+ */
+const unsentPayments = new Map<string, { payment: SignedPayment; reason: string }>();
+
 /** Paying someone from a Trezor account: who, how much, how fast, which coins; the Trezor shows it and signs once confirmed on it. */
-export function TrezorSendView({ server, wallet, account, device, onDone, onView }: AccountProps & { onDone: () => void; onView: (txid: string) => void }) {
+export function TrezorSendView({ server, wallet, account, device, seed, onDone, onView }: AccountProps & { seed?: TrezorSendSeed; onDone: () => void; onView: (txid: string) => void }) {
   const bridge = useTrezorBridge();
   const query = useTrezorAccount(server, wallet, account);
   const utxos = useTrezorUtxos(server, wallet, account);
   const fees = useBlockbookFees(server);
   const price = usePrice().data;
   const refresh = useRefreshTrezor();
-  const [to, setTo] = useState('');
-  const entry = useAmount(price);
+  const [to, setTo] = useState(seed?.to ?? '');
+  const entry = useAmount(price, typeof seed?.amount === 'number' ? seed.amount : seed?.to ? parseRecipient(seed.to)?.amount : undefined, seed?.amount === 'max');
   const [speed, setSpeed] = useState<Speed>('normal');
   const [coinControl, setCoinControl] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [stage, setStage] = useState<TrezorSendStage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ txid: string; plan: TrezorPlan; to: string } | null>(null);
+  const accountKey = `${wallet.key}/${account.path}`;
+  const [unsent, setUnsentState] = useState(() => unsentPayments.get(accountKey) ?? null);
+  const setUnsent = (next: { payment: SignedPayment; reason: string } | null) => {
+    if (next) unsentPayments.set(accountKey, next);
+    else unsentPayments.delete(accountKey);
+    setUnsentState(next);
+  };
 
   const recipient = useMemo(() => parseRecipient(to), [to]);
   const amount = entry.max ? 'max' : entry.sats;
@@ -365,11 +388,61 @@ export function TrezorSendView({ server, wallet, account, device, onDone, onView
       setSent({ ...result, to: recipient.address });
       void refresh();
     } catch (e) {
-      setError(trezorFailure(e));
+      if (e instanceof PaymentUnsent) setUnsent({ payment: e.payment, reason: e.message });
+      else setError(trezorFailure(e));
     } finally {
       setStage(null);
     }
   };
+
+  const sendAgain = async () => {
+    if (!unsent) return;
+    const { payment } = unsent;
+    setStage('sending');
+    try {
+      await sendSigned(server, payment.tx);
+      setUnsent(null);
+      setSent(payment);
+      void refresh();
+    } catch (e) {
+      setUnsent({ payment, reason: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setStage(null);
+    }
+  };
+
+  if (unsent) {
+    const { payment } = unsent;
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-md flex-col items-center px-6 pt-16 pb-8 text-center">
+          <Clock className="size-14 text-ink-accent" strokeWidth={1.5} aria-hidden />
+          <h2 className="mt-4 font-[family-name:var(--font-title)] text-2xl font-semibold text-foreground">It may not have been sent</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your Trezor signed {amountLabel(payment.plan.amount, price)} to <span className="font-mono break-all">{payment.to}</span>, but the network didn’t say it took it.
+          </p>
+          <p className="mt-2 text-sm break-words text-muted-foreground" role="status">
+            {unsent.reason}
+          </p>
+          <p className="mt-2 text-sm text-foreground">Sending it again can’t pay twice: it’s the same payment. A new one could, if this one did go out.</p>
+          <p className="mt-2 font-mono text-xs break-all text-muted-foreground">{payment.txid}</p>
+          <div className="mt-8 flex flex-wrap justify-center gap-2">
+            <PillButton variant="primary" disabled={busy} onClick={() => void sendAgain()}>
+              {busy ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}
+              {busy ? 'Sending…' : 'Send It Again'}
+            </PillButton>
+            <PillButton disabled={busy} onClick={() => copyText(payment.tx, 'Signed transaction')}>
+              <Copy aria-hidden />
+              Copy Transaction
+            </PillButton>
+            <PillButton disabled={busy} onClick={() => setUnsent(null)}>
+              Start a New Payment
+            </PillButton>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (sent) {
     return (

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Delete, Eye, EyeOff, Smartphone } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -12,7 +12,7 @@ import { trezorFailure } from '@/shared/trezorWallet';
 import { useTrezorBridge, useTrezorState } from './trezor';
 
 /** What a device waiting on its own screen wants, in words. */
-function buttonPromptText(device: TrezorDevice, code: string): string {
+function buttonPromptText(device: TrezorDevice, code: string, standard?: boolean): string {
   const name = device.label ?? device.name;
   switch (code) {
     case 'ButtonRequest_Address':
@@ -25,7 +25,7 @@ function buttonPromptText(device: TrezorDevice, code: string): string {
     case 'ButtonRequest_PinEntry':
       return `Enter your PIN on ${name}.`;
     case 'ButtonRequest_PassphraseEntry':
-      return `Type your passphrase on ${name}.`;
+      return standard ? `Leave the passphrase empty on ${name}, and confirm: that’s your standard wallet.` : `Type your passphrase on ${name}.`;
     case 'ButtonRequest_ResetDevice':
     case 'ButtonRequest_MnemonicInput':
     case 'ButtonRequest_RecoveryHomepage':
@@ -52,7 +52,7 @@ export function TrezorConfirmBar({ className }: { className?: string }) {
   return (
     <div role="status" className={cn('flex items-center gap-3 rounded-xl bg-selected px-4 py-3 text-sm text-foreground', className)}>
       <Smartphone className="size-4.5 shrink-0 text-ink-accent motion-safe:animate-pulse" strokeWidth={1.75} aria-hidden />
-      <span className="min-w-0 flex-1">{buttonPromptText(device, device.prompt.code)}</span>
+      <span className="min-w-0 flex-1">{buttonPromptText(device, device.prompt.code, device.prompt.standard)}</span>
       <PillButton size="sm" onClick={() => void bridge.cancel(device.id).catch((e: unknown) => toast(trezorFailure(e), { destructive: true }))}>
         Cancel
       </PillButton>
@@ -73,6 +73,7 @@ const PIN_TITLES: Record<string, string> = {
 
 function PinDialog({ device, prompt, onAnswer, onCancel }: { device: TrezorDevice; prompt: Extract<TrezorPrompt, { kind: 'pin' }>; onAnswer: (pin: string) => void; onCancel: () => void }) {
   const [pin, setPin] = useState('');
+  const form = useRef<HTMLFormElement>(null);
   const add = (n: number) => setPin((p) => (p.length < 50 ? p + n : p));
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
@@ -82,6 +83,11 @@ function PinDialog({ device, prompt, onAnswer, onCancel }: { device: TrezorDevic
     const onKey = (e: KeyboardEvent) => {
       if (/^[1-9]$/.test(e.key)) add(Number(e.key));
       else if (e.key === 'Backspace') setPin((p) => p.slice(0, -1));
+      else if (e.key === 'Enter' && (!(e.target instanceof HTMLButtonElement) || e.target.dataset.pinPlace)) {
+        // Enter is done, never another press of the place that has the focus.
+        e.preventDefault();
+        form.current?.requestSubmit();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -89,7 +95,7 @@ function PinDialog({ device, prompt, onAnswer, onCancel }: { device: TrezorDevic
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent className="sm:max-w-sm">
-        <form onSubmit={submit} className="space-y-4">
+        <form ref={form} onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>{PIN_TITLES[prompt.type] ?? 'Enter your PIN'}</DialogTitle>
             <DialogDescription>
@@ -109,6 +115,7 @@ function PinDialog({ device, prompt, onAnswer, onCancel }: { device: TrezorDevic
               <button
                 key={n}
                 type="button"
+                data-pin-place={n}
                 aria-label={`Row ${Math.floor(i / 3) + 1}, column ${(i % 3) + 1}`}
                 onClick={() => add(n)}
                 className={cn('grid h-14 place-items-center rounded-xl border border-border/70 bg-background clay hover:bg-foreground/[0.05] active:scale-95 motion-reduce:active:scale-100', focusRing)}
@@ -131,6 +138,9 @@ function PinDialog({ device, prompt, onAnswer, onCancel }: { device: TrezorDevic
   );
 }
 
+/** The most a Trezor takes, in bytes. One that takes less says so. */
+const MAX_PASSPHRASE = 128;
+
 function PassphraseDialog({
   device,
   prompt,
@@ -146,13 +156,15 @@ function PassphraseDialog({
 }) {
   const [passphrase, setPassphrase] = useState('');
   const [shown, setShown] = useState(false);
+  // Never cut short: a passphrase missing its end opens another wallet.
+  const tooLong = new TextEncoder().encode(passphrase.normalize('NFKD')).length > MAX_PASSPHRASE;
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent className="sm:max-w-md">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            onAnswer(passphrase);
+            if (passphrase && !tooLong) onAnswer(passphrase);
           }}
           className="space-y-4"
         >
@@ -169,7 +181,7 @@ function PassphraseDialog({
               type={shown ? 'text' : 'password'}
               autoComplete="off"
               spellCheck={false}
-              maxLength={50}
+              aria-invalid={tooLong}
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
               className="h-11 rounded-full pr-12 pl-4"
@@ -183,6 +195,11 @@ function PassphraseDialog({
               {shown ? <EyeOff className="size-4.5" strokeWidth={1.75} aria-hidden /> : <Eye className="size-4.5" strokeWidth={1.75} aria-hidden />}
             </button>
           </div>
+          {tooLong && (
+            <p role="alert" className="px-1 text-sm text-destructive">
+              That’s longer than a Trezor takes.
+            </p>
+          )}
           <DialogFooter className="gap-2 sm:justify-between">
             {prompt.onDevice ? (
               <Button type="button" variant="outline" onClick={onDevice}>
@@ -195,7 +212,9 @@ function PassphraseDialog({
               <Button type="button" variant="outline" onClick={onCancel}>
                 Cancel
               </Button>
-              <Button type="submit">Open</Button>
+              <Button type="submit" disabled={!passphrase || tooLong}>
+                Open
+              </Button>
             </div>
           </DialogFooter>
         </form>
@@ -204,35 +223,88 @@ function PassphraseDialog({
   );
 }
 
-function WordDialog({ device, onAnswer, onCancel }: { device: TrezorDevice; onAnswer: (word: string) => void; onCancel: () => void }) {
-  const [word, setWord] = useState('');
+/** The last pick's grid: two columns, by the number pad's outer ones. */
+const TWO_COLUMNS = [7, 9, 4, 6, 1, 3];
+
+/**
+ * A Model One's recovery: each word is picked in four steps on a grid whose
+ * choices only its screen shows, shuffled every time, so the backup never
+ * goes through this computer.
+ */
+function MatrixDialog({
+  device,
+  prompt,
+  onAnswer,
+  onCancel,
+}: {
+  device: TrezorDevice;
+  prompt: Extract<TrezorPrompt, { kind: 'matrix' }>;
+  onAnswer: (position: string) => void;
+  onCancel: () => void;
+}) {
+  // One press a grid: the next waits for the Trezor to show the next.
+  const step = `${prompt.word}:${prompt.pick}`;
+  const [pressed, setPressed] = useState<string | null>(null);
+  const waiting = pressed === step;
+  const places = prompt.columns === 2 ? TWO_COLUMNS : GRID;
+  const first = prompt.word === 1 && prompt.pick === 1;
+  const press = (position: string) => {
+    if (waiting || (position === 'back' && first)) return;
+    setPressed(step);
+    onAnswer(position);
+  };
+  const latest = useRef(press);
+  useEffect(() => {
+    latest.current = press;
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (/^[1-9]$/.test(e.key)) latest.current(e.key);
+      else if (e.key === 'Backspace') latest.current('back');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent className="sm:max-w-sm">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (word.trim()) {
-              onAnswer(word.trim().toLowerCase());
-              setWord('');
-            }
-          }}
-          className="space-y-4"
-        >
-          <DialogHeader>
-            <DialogTitle>Type the word {device.label ?? device.name} asks for</DialogTitle>
-            <DialogDescription>Its screen says which word of your backup it wants next. The words go to the Trezor in a shuffled order it set, so Din can’t learn your backup.</DialogDescription>
-          </DialogHeader>
-          <Input autoFocus aria-label="Word" autoComplete="off" spellCheck={false} maxLength={12} value={word} onChange={(e) => setWord(e.target.value)} className="h-11 rounded-full px-4 font-mono" />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onCancel}>
-              Stop
-            </Button>
-            <Button type="submit" disabled={!word.trim()}>
-              Next
-            </Button>
-          </DialogFooter>
-        </form>
+        <DialogHeader>
+          <DialogTitle>Word {prompt.word} of your backup</DialogTitle>
+          <DialogDescription>
+            {device.label ?? device.name} shows the choices in a shuffled grid. Press the place here where yours is, or its key on a number pad. Four presses pick a word, and nothing on this
+            computer learns which.
+          </DialogDescription>
+        </DialogHeader>
+        <p className="text-center text-sm text-muted-foreground tabular-nums" aria-live="polite">
+          Step {prompt.pick} of 4
+        </p>
+        <div className={cn('mx-auto grid w-56 gap-2', prompt.columns === 2 ? 'grid-cols-2' : 'grid-cols-3')} role="group" aria-label="Recovery grid">
+          {places.map((n, i) => (
+            <button
+              key={`${prompt.columns}:${n}`}
+              type="button"
+              aria-label={`Row ${Math.floor(i / prompt.columns) + 1}, column ${(i % prompt.columns) + 1}`}
+              aria-disabled={waiting}
+              onClick={() => press(String(n))}
+              className={cn(
+                'grid h-14 place-items-center rounded-xl border border-border/70 bg-background clay hover:bg-foreground/[0.05] active:scale-95 motion-reduce:active:scale-100 aria-disabled:opacity-60',
+                focusRing,
+              )}
+            >
+              <span className="size-2.5 rounded-full bg-foreground/60" aria-hidden />
+            </button>
+          ))}
+        </div>
+        <DialogFooter className="gap-2 sm:justify-between">
+          <Button type="button" variant="outline" disabled={first} onClick={() => press('back')}>
+            <Delete aria-hidden />
+            Undo
+          </Button>
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Stop
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -289,7 +361,7 @@ function answer(bridge: TrezorBridge, id: string, value: Parameters<TrezorBridge
 /**
  * What a Trezor asks of the host mid-call, wherever the call came from (this
  * window, another, or the Assistant's `din wallet`): a PIN, a passphrase or
- * a recovery word or a pairing code, each a quick question in this window.
+ * a place on a recovery's grid or a pairing code, each a quick question in this window.
  */
 export function TrezorPrompts() {
   const bridge = useTrezorBridge();
@@ -310,7 +382,7 @@ export function TrezorPrompts() {
       />
     );
   }
-  if (prompt.kind === 'word') return <WordDialog device={device} onAnswer={(word) => answer(bridge, device.id, { word })} onCancel={cancel} />;
+  if (prompt.kind === 'matrix') return <MatrixDialog device={device} prompt={prompt} onAnswer={(position) => answer(bridge, device.id, { position })} onCancel={cancel} />;
   if (prompt.kind === 'pairing') return <PairingDialog device={device} onAnswer={(code) => answer(bridge, device.id, { code })} onCancel={cancel} />;
   return null;
 }

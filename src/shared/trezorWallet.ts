@@ -6,11 +6,13 @@
  * `TrezorBridge` (src/lib/trezor.ts) and the network through Blockbook
  * (blockbook.ts).
  *
- * Nothing the server says decides where money goes: receiving and change
+ * The server can't put an address of its own in: receiving and change
  * addresses are derived here from the account's xpub (and a receiving one
  * shown on the device to check), the Trezor checks each input's amount
  * against the transaction it spends, and what it signed is read back and
- * compared with what was asked for before it's sent.
+ * compared with what was asked for before it's sent. It does say which
+ * addresses have been used, and so which is next, but can't skip further
+ * ahead at once than any wallet looks (`nextAddress`).
  */
 
 import { hex } from '@scure/base';
@@ -32,7 +34,7 @@ import type {
 } from '@/lib/trezor';
 import { addressScript, DUST_LIMIT, MAX_FEE_RATE } from './bitcoin';
 import { formatSats } from './bitcoinAmounts';
-import { accountUsed, getAccount, getRawTransaction, getUtxos, sendTransaction, type AccountInfo, type AccountUtxo } from './blockbook';
+import { accountUsed, getAccount, getRawTransaction, getTransaction, getUtxos, sendTransaction, type AccountInfo, type AccountUtxo } from './blockbook';
 
 export interface AccountKind {
   type: AccountType;
@@ -129,16 +131,25 @@ function chainAndIndex(account: TrezorAccount, path: string): [0 | 1, number] | 
   return [chain === '0' ? 0 : 1, Number(index)];
 }
 
+/** How many unused addresses in a row end a wallet's search for used ones (BIP-44), Blockbook's own too. */
+const GAP_LIMIT = 20;
+
 /**
  * The first address on a chain nothing has been sent to yet: Blockbook
  * says which have been used, and the address is derived here (so a server
- * can't hand out one of its own).
+ * can't hand out one of its own). One said to be used beyond the gap limit
+ * is passed over: honest servers don't look there, and bitcoin sent to an
+ * address after it would be lost to every wallet that restores this one.
  */
 export function nextAddress(account: TrezorAccount, info: AccountInfo, chain: 0 | 1): { address: string; path: string; index: number } {
-  let used = -1;
-  for (const a of info.addresses) {
+  const indexes = info.addresses.flatMap((a) => {
     const at = chainAndIndex(account, a.path);
-    if (at && at[0] === chain && a.transfers > 0) used = Math.max(used, at[1]);
+    return at && at[0] === chain && a.transfers > 0 ? [at[1]] : [];
+  });
+  let used = -1;
+  for (const i of indexes.sort((a, b) => a - b)) {
+    if (i - used > GAP_LIMIT) break;
+    used = i;
   }
   const index = used + 1;
   return { address: deriveAddress(account, chain, index), path: `${account.path}/${chain}/${index}`, index };
@@ -194,13 +205,14 @@ export type OpenProgress = { stage: 'keys' } | { stage: 'accounts'; found: numbe
  * Open a wallet on a device: the standard one, or a hidden one (whose
  * passphrase the device asks for), finding its used accounts the way
  * Trezor Suite does (each kind's, in turn, until one has never been used;
- * the first Native SegWit one always), and keep it watch-only.
+ * the first Native SegWit one always), and keep it watch-only: a hidden one
+ * only while its Trezor is connected, unless it's to be remembered.
  */
 export async function openWallet(
   bridge: TrezorBridge,
   server: string | null,
   device: TrezorDevice,
-  options: { hidden: boolean; existing?: readonly TrezorWallet[]; onProgress?: (progress: OpenProgress) => void },
+  options: { hidden: boolean; /** Keep a hidden wallet on disk, not just while its Trezor is connected. */ remember?: boolean; existing?: readonly TrezorWallet[]; onProgress?: (progress: OpenProgress) => void },
 ): Promise<TrezorWallet> {
   if (!device.deviceId || !device.initialized) throw new Error('This Trezor isn’t set up yet');
   const handle = options.hidden ? await bridge.openHidden(device.id) : 'standard';
@@ -215,6 +227,7 @@ export async function openWallet(
   const existing = options.existing?.find((w) => w.key === key);
 
   const accounts: TrezorAccount[] = [];
+  const keys = new Map(first.map((k) => [k.path, k.xpub]));
   for (const [i, kind] of ACCOUNT_KINDS.entries()) {
     let xpub = first[i].xpub;
     for (let index = 0; ; index++) {
@@ -226,21 +239,24 @@ export async function openWallet(
       }
       if (!used || index >= 49) break;
       [{ xpub }] = await bridge.publicKeys(device.id, handle, [{ path: accountPath(kind.type, index + 1), scriptType: kind.input }]);
+      keys.set(accountPath(kind.type, index + 1), xpub);
     }
   }
-  // What was kept before stays, with its names; what's new is added.
-  const merged = [...(existing?.accounts ?? [])];
+  // What was kept before stays, with its names and the keys the device gives now; what's new is added.
+  const merged = (existing?.accounts ?? []).map((a) => ({ ...a, xpub: keys.get(a.path) ?? a.xpub }));
   for (const a of accounts) if (!merged.some((m) => m.path === a.path)) merged.push(a);
   const wallet: TrezorWallet = {
     key,
     deviceId: device.deviceId,
     fingerprint,
-    hidden: options.hidden,
+    // An empty passphrase opens the standard wallet, which doesn't make it a hidden one.
+    hidden: existing?.hidden ?? options.hidden,
     name: existing?.name ?? (options.hidden ? 'Hidden wallet' : (device.label ?? device.name)),
     model: device.name,
     accounts: sortAccounts(merged),
     labels: existing?.labels ?? {},
     addedAt: existing?.addedAt ?? Date.now(),
+    ...((options.remember ? false : existing ? existing.temporary : options.hidden) ? { temporary: true } : {}),
   };
   await bridge.saveWallet(wallet);
   return wallet;
@@ -382,7 +398,8 @@ export function refTx(txid: string, rawHex: string): TrezorRefTx {
   const raw = btc.RawTx.decode(hex.decode(rawHex));
   return {
     txid,
-    version: raw.version,
+    // Signed as btc-signer reads it, unsigned as Trezor takes it: the same four bytes.
+    version: raw.version >>> 0,
     lockTime: raw.lockTime,
     inputs: raw.inputs.map((i) => ({ txid: hex.encode(i.txid), vout: i.index, scriptSig: hex.encode(i.finalScriptSig), sequence: i.sequence })),
     outputs: raw.outputs.map((o) => ({ amount: Number(o.amount), script: hex.encode(o.script) })),
@@ -412,6 +429,50 @@ export function checkSigned(serializedTx: string, plan: TrezorPlan, to: string):
   return tx.id;
 }
 
+/**
+ * A payment that was signed, and that the network may or may not have taken:
+ * the answer never came, or was no. Sending the same one again
+ * (`sendSigned`) can't pay twice; signing another could.
+ */
+export class PaymentUnsent extends Error {
+  readonly payment: SignedPayment;
+  constructor(payment: SignedPayment, reason: string) {
+    super(reason);
+    this.name = 'PaymentUnsent';
+    this.payment = payment;
+  }
+}
+
+export interface SignedPayment {
+  /** The signed transaction, hex. */
+  tx: string;
+  txid: string;
+  plan: TrezorPlan;
+  to: string;
+}
+
+/** Give the network a signed transaction, taking it as sent when the network has it already. Resolves with its id. */
+export async function sendSigned(server: string | null, tx: string): Promise<string> {
+  const { id } = btc.Transaction.fromRaw(hex.decode(tx), { allowUnknownOutputs: true, disableScriptCheck: true });
+  try {
+    const accepted = await sendTransaction(server, tx);
+    if (accepted !== id) throw new Error('The network answered with a different transaction than the one signed');
+  } catch (error) {
+    // Its answer may have been lost, or be that it has it.
+    const known = await getTransaction(server, id).then(
+      () => true,
+      () => false,
+    );
+    if (!known) throw error;
+  }
+  return id;
+}
+
+/** Whether an account can sign messages: Trezor doesn't with a Taproot address. */
+export function canSignMessages(account: Pick<TrezorAccount, 'type'>): boolean {
+  return account.type !== 'taproot';
+}
+
 export type TrezorSendStage = 'preparing' | 'confirm' | 'sending';
 
 /**
@@ -419,7 +480,8 @@ export type TrezorSendStage = 'preparing' | 'confirm' | 'sending';
  * the device is checked to hold the account, the account's coins are
  * looked up fresh (or the ones picked, still unspent), the Trezor shows
  * where the money goes and signs once the user confirms on it, and the
- * network gets it. Resolves with the txid once a server took it.
+ * network gets it. Resolves with the txid once a server took it; throws
+ * `PaymentUnsent`, with what was signed, when it's not known to have.
  */
 export async function sendFromTrezor(options: {
   bridge: TrezorBridge;
@@ -453,8 +515,11 @@ export async function sendFromTrezor(options: {
   const { serializedTx } = await bridge.signTx(device.id, handle, { inputs: plan.inputs, outputs: plan.outputs, refTxs, version: 2, lockTime: 0 });
   const txid = checkSigned(serializedTx, plan, to);
   options.onStage?.('sending');
-  const accepted = await sendTransaction(server, serializedTx);
-  if (accepted.toLowerCase() !== txid) throw new Error('The network took a different transaction than the one signed');
+  try {
+    await sendSigned(server, serializedTx);
+  } catch (error) {
+    throw new PaymentUnsent({ tx: serializedTx, txid, plan, to }, error instanceof Error ? error.message : String(error));
+  }
   return { txid, plan };
 }
 

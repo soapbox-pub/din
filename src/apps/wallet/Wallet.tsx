@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronsUpDown,
   Copy,
+  Eye,
   EyeOff,
   KeyRound,
   PanelLeft,
@@ -46,7 +47,7 @@ import { flushPane, focusRing, sidebarWidthClass, toolIcon } from '@/shared/appC
 import { restoredState, saveState, useOnLaunch, windowLaunch, type Launch } from '@/shared/launch';
 import { toast } from '@/shared/toast';
 import { TrezorIcon } from '@/shared/TrezorIcon';
-import { ACCOUNT_KINDS, accountName, addAccount, deviceFor, openWallet, trezorFailure } from '@/shared/trezorWallet';
+import { ACCOUNT_KINDS, accountName, addAccount, canSignMessages, deviceFor, openWallet, trezorFailure } from '@/shared/trezorWallet';
 import { ActivityView } from './wallet/Activity';
 import { useAddress, useBalance, usePrice, usePubkey, useRefresh } from './wallet/data';
 import { DeviceWindow } from './wallet/DeviceWindow';
@@ -56,7 +57,7 @@ import { ReceiveView } from './wallet/Receive';
 import { SendView, type SendSeed } from './wallet/Send';
 import { SignMessageWindow } from './wallet/SignMessageWindow';
 import { balanceKey, findAccount, useRefreshTrezor, useTrezorBalances, useTrezorBridge, useTrezorState, walletTotal } from './wallet/trezor';
-import { TrezorActivityView, TrezorReceiveView, TrezorSendView, type AccountView } from './wallet/TrezorAccount';
+import { TrezorActivityView, TrezorReceiveView, TrezorSendView, type AccountView, type TrezorSendSeed } from './wallet/TrezorAccount';
 import { TrezorDevicesView } from './wallet/TrezorDevices';
 import { TrezorPrompts } from './wallet/TrezorPrompts';
 import { openWalletWindow, useWalletWindowMessages, walletWindowOf } from './wallet/windows';
@@ -96,29 +97,34 @@ function isSelection(value: unknown): value is Selection {
 /**
  * What a launch asks for: a section of the Nostr account, and for Send who
  * and how much (`{ section: 'send', to, amount }`, amount in sats; `din
- * wallet send`); a Trezor account (`{ wallet, account, view }`); either's
+ * wallet send`); a Trezor account (`{ wallet, account, view }`, with the same
+ * for its Send, where the amount may be 'max'); either's
  * transaction (`tx`, its ID; `din wallet transaction --show`); or the Trezors
  * (`{ trezor: true }`).
  */
-function fromLaunch({ params }: Launch): { selection?: Selection; seed?: SendSeed } {
+function fromLaunch({ params }: Launch): { selection?: Selection; seed?: SendSeed; trezorSeed?: TrezorSendSeed } {
   if (params.trezor === true) return { selection: { kind: 'devices' } };
   const tx = isTxid(params.tx) ? params.tx : undefined;
+  const to = typeof params.to === 'string' ? params.to : undefined;
+  const amount = typeof params.amount === 'number' && Number.isSafeInteger(params.amount) && params.amount > 0 ? params.amount : undefined;
   if (typeof params.wallet === 'string' && typeof params.account === 'string') {
-    return { selection: { kind: 'trezor', wallet: params.wallet, account: params.account, view: !tx && isSection(params.view) ? params.view : 'activity', tx } };
+    const sum = params.amount === 'max' ? ('max' as const) : amount;
+    return {
+      selection: { kind: 'trezor', wallet: params.wallet, account: params.account, view: !tx && isSection(params.view) ? params.view : 'activity', tx },
+      ...(to || sum ? { trezorSeed: { to, amount: sum } } : {}),
+    };
   }
   if (tx) return { selection: { kind: 'nostr', section: 'activity', tx } };
   const section = isSection(params.section) ? params.section : undefined;
-  const to = typeof params.to === 'string' ? params.to : undefined;
-  const amount = typeof params.amount === 'number' && Number.isSafeInteger(params.amount) && params.amount > 0 ? params.amount : undefined;
   if (to || amount) return { selection: { kind: 'nostr', section: section ?? 'send' }, seed: { to, amount } };
   return section ? { selection: { kind: 'nostr', section } } : {};
 }
 
-function initial(): { selection: Selection; seed?: SendSeed; device: DeviceKey } {
+function initial(): { selection: Selection; seed?: SendSeed; trezorSeed?: TrezorSendSeed; device: DeviceKey } {
   const launch = fromLaunch(windowLaunch());
   const saved = restoredState() as { selection?: unknown; section?: unknown; device?: unknown } | null;
   const savedDevice = typeof saved?.device === 'string' ? saved.device : 'nostr';
-  if (launch.selection) return { selection: launch.selection, seed: launch.seed, device: deviceOf(launch.selection, savedDevice) };
+  if (launch.selection) return { ...launch, selection: launch.selection, device: deviceOf(launch.selection, savedDevice) };
   if (isSelection(saved?.selection)) return { selection: saved.selection, device: deviceOf(saved.selection, savedDevice) };
   return { selection: { kind: 'nostr', section: isSection(saved?.section) ? saved.section : 'activity' }, device: 'nostr' };
 }
@@ -238,6 +244,21 @@ function useTrezorActions(state: TrezorState | undefined, onSelect: (selection: 
       [{ id: 'add', label: 'Add Account…', icon: Plus, disabled: !ready, onSelect: () => onPending({ kind: 'add-account', wallet }) }],
       [
         { id: 'rename', label: 'Rename…', icon: Pencil, disabled: !bridge, onSelect: () => onPending({ kind: 'rename-wallet', wallet }) },
+        ...(wallet.hidden
+          ? [
+              {
+                id: 'remember',
+                label: wallet.temporary ? 'Remember on This Computer' : 'Don’t Remember on This Computer',
+                icon: wallet.temporary ? Eye : EyeOff,
+                disabled: !bridge || (!wallet.temporary && !device),
+                onSelect: () =>
+                  run(
+                    () => bridge!.saveWallet({ ...wallet, temporary: !wallet.temporary }),
+                    wallet.temporary ? 'It stays in Wallet when its Trezor is unplugged' : 'It leaves Wallet when its Trezor is unplugged',
+                  ),
+              },
+            ]
+          : []),
         { id: 'forget', label: 'Forget Wallet…', icon: Trash2, destructive: true, disabled: !bridge, onSelect: () => onPending({ kind: 'forget', wallet }) },
       ],
     ];
@@ -249,7 +270,7 @@ function useTrezorActions(state: TrezorState | undefined, onSelect: (selection: 
       [
         { id: 'receive', label: 'Receive', icon: ArrowDownLeft, onSelect: go('receive') },
         { id: 'send', label: 'Send', icon: ArrowUpRight, onSelect: go('send') },
-        { id: 'sign', label: 'Sign Message…', icon: Signature, onSelect: () => openWalletWindow({ window: 'sign', wallet: wallet.key, account: account.path }) },
+        { id: 'sign', label: 'Sign Message…', icon: Signature, disabled: !canSignMessages(account), onSelect: () => openWalletWindow({ window: 'sign', wallet: wallet.key, account: account.path }) },
       ],
       [
         {
@@ -605,7 +626,7 @@ function PendingDialogs({
 }
 
 function MainWindow() {
-  const [{ selection, seed, device: current }, setView] = useState(initial);
+  const [{ selection, seed, trezorSeed, device: current }, setView] = useState(initial);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const { pubkey, loading } = usePubkey();
@@ -625,7 +646,7 @@ function MainWindow() {
     const child = walletWindowOf(launch.params);
     if (child) return openWalletWindow(child);
     const next = fromLaunch(launch);
-    if (next.selection) setView((v) => ({ selection: next.selection!, seed: next.seed, device: deviceOf(next.selection!, v.device) }));
+    if (next.selection) setView((v) => ({ selection: next.selection!, seed: next.seed, trezorSeed: next.trezorSeed, device: deviceOf(next.selection!, v.device) }));
   });
 
   const go = (next: Selection) => {
@@ -662,7 +683,7 @@ function MainWindow() {
       const open = (tx: string) => go({ ...selection, view: 'activity', tx });
       body =
         selection.view === 'send' ? (
-          <TrezorSendView key={`${found.wallet.key}:${found.account.path}`} {...props} onDone={() => view('activity')} onView={open} />
+          <TrezorSendView key={`${found.wallet.key}:${found.account.path}:${trezorSeed?.to ?? ''}:${trezorSeed?.amount ?? ''}`} {...props} seed={trezorSeed} onDone={() => view('activity')} onView={open} />
         ) : selection.view === 'receive' ? (
           <TrezorReceiveView key={`${found.wallet.key}:${found.account.path}`} {...props} />
         ) : (
@@ -786,6 +807,6 @@ function MainWindow() {
 export function Wallet() {
   const [kind] = useState(() => walletWindowOf(windowLaunch().params));
   if (kind?.window === 'device') return <DeviceWindow deviceId={kind.device} />;
-  if (kind?.window === 'sign') return <SignMessageWindow walletKey={kind.wallet} accountPath={kind.account} />;
+  if (kind?.window === 'sign') return <SignMessageWindow walletKey={kind.wallet} accountPath={kind.account} initialMessage={kind.message} />;
   return <MainWindow />;
 }

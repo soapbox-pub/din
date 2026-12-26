@@ -18,7 +18,9 @@ function DeviceCard({ device, state, onOpened }: { device: TrezorDevice; state: 
   const bridge = useTrezorBridge()!;
   const [working, setWorking] = useState<string | null>(null);
   const [step, setStep] = useState<Step>(null);
-  const [backupType, setBackupType] = useState<TrezorBackupType>(device.model === 'T1B1' ? 'Bip39' : 'Slip39_Single_Extendable');
+  // Its model may not be known yet when this is first drawn.
+  const [chosenBackup, setBackupType] = useState<TrezorBackupType>('Slip39_Single_Extendable');
+  const backupType = device.model === 'T1B1' ? 'Bip39' : chosenBackup;
   const [wordCount, setWordCount] = useState<'12' | '18' | '24'>('24');
   const saved = state.wallets.find((w) => w.deviceId === device.deviceId && !w.hidden);
   const name = device.label ?? device.name;

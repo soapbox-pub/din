@@ -130,6 +130,16 @@ export function bitcoinUri(address: string, amount?: number): string {
   return `bitcoin:${address}${amount ? `?amount=${formatBtc(amount)}` : ''}`;
 }
 
+/**
+ * What a QR code of an address holds. In capitals it's a denser, easier code
+ * to scan, but only a bc1 address may be: in an older one (1…, 3…) capitals
+ * and small letters are different letters.
+ */
+export function bitcoinQr(address: string): string {
+  const uri = bitcoinUri(address);
+  return /^bc1/i.test(address) ? uri.toUpperCase() : uri;
+}
+
 // ---------------------------------------------------------------------------
 // Building a transaction
 // ---------------------------------------------------------------------------

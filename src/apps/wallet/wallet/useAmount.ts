@@ -21,14 +21,14 @@ export interface AmountEntry {
  * another unit than the one it was typed in: the price arriving (or going)
  * only changes the unit of an empty field.
  */
-export function useAmount(price: number | null | undefined, initial?: number): AmountEntry {
+export function useAmount(price: number | null | undefined, initial?: number, everything = false): AmountEntry {
   const [entry, setEntry] = useState<{
     unit: Unit | null;
     text: string;
     /** What was typed before the unit was changed, to go back to it exactly: cents are coarser than sats. */
     typed?: { unit: Unit; text: string };
   }>(() => (initial ? { unit: 'btc', text: showAmount(initial, 'btc', null) } : { unit: null, text: '' }));
-  const [max, setMax] = useState(false);
+  const [max, setMax] = useState(everything);
   const unit = entry.unit ?? (price ? 'usd' : 'btc');
   const sats = parseAmount(entry.text, unit, price);
 
