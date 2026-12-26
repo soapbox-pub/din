@@ -110,7 +110,7 @@ export function AssistantSettingsSection() {
                       </Label>
                       <p className="text-xs text-muted-foreground">
                         See the tabs you have open in the Web Browser, read them, and click and type in them. Off, the
-                        Assistant has only the windows it opens itself, out of sight. Paying is always left to you.
+                        Assistant has only the windows it opens itself, out of sight.
                       </p>
                     </div>
                   </div>

@@ -505,7 +505,7 @@ windowed dev shell, another compositor) it's drawn over every window at
 what the desktop draws over a page (the Passwords autofill) would show on the
 user's screen, so Passwords draws nothing for a tab out of sight
 (`isOutOfSight`). Either way it lets the pointer through, its glass off.
-Screenshots are `capturePage`, the page's own surface. `show` (and a hand-off, or a click that would pay) gives the window
+Screenshots are `capturePage`, the page's own surface. `show` (and a hand-off) gives the window
 to the user (`handToUser`): onto the workspace they're looking at, in front,
 fitted to the monitor, its tabs heard again; `hide` puts one the Assistant
 opened back. Windows of the Assistant's nobody used for half an hour close.
@@ -533,10 +533,6 @@ What keeps it honest:
 - **The user's tabs are theirs to lend.** Settings → Assistant → Use your
   browser tabs (`assistant.browser-tabs`, on by default): off, the Assistant
   has only the windows it opened.
-- **Paying is the user's.** A click or Enter on what would pay (its words
-  say so, or it commits a page with card fields or a payment provider's
-  frame), or typing into a card field, isn't done: the tab is put in front
-  of the user and the command fails, saying so. There is no flag around it.
 - **Hand-offs.** `din browser hand-off` puts a tab in front of the user with
   why, over the page; Done there ends it, and `--wait` waits for that (up to
   15 minutes).

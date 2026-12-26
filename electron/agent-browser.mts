@@ -35,10 +35,6 @@
 // What keeps it honest:
 // - It's never secret. A tab the Assistant is working in says so over the
 //   page, with Stop, which keeps the Assistant out of it for a while.
-// - Paying is the user's. A click (or Enter) on what commits a payment, and
-//   typing into a card field, isn't done: the command fails, and the tab is
-//   put in front of the user to finish (paymentGuard). There's no way around
-//   that here.
 // - A page asking for files gets what `din browser upload` names only when
 //   the Assistant's own click or key asked; the user's own clicks open Din's
 //   file picker as ever (claimFileChooser).
@@ -800,67 +796,6 @@ async function locate(dbg: Electron.Debugger, ref: unknown): Promise<Target> {
   return { objectId, x, y };
 }
 
-/** What would commit a payment, by what it says. */
-const PAYING_WORDS =
-  /\b(pay|pay now|place (my |your |the )?order|purchase(?!s| history| orders?| records?| details)|buy( it)? now|complete (my |your |the )?(purchase|order|payment|booking|reservation|checkout)|confirm (and pay|purchase|payment|order|booking|reservation)|submit (order|payment)|book and pay|donate|send money|send payment|subscribe and pay|start (my )?subscription)\b/i;
-/** What commits a payment on a page that takes one. */
-const COMMITTING_WORDS = /\b(book|reserve|confirm|complete|submit|checkout|check out|continue to payment|finish)\b/i;
-
-interface ElementFacts {
-  label: string;
-  cardField: boolean;
-  paymentFrame: boolean;
-  isCardField: boolean;
-  inPaymentForm: boolean;
-}
-
-const FACTS_FUNCTION = `function () {
-  const el = this.nodeType === 1 ? this : this.parentElement;
-  if (!el) return { label: '', cardField: false, paymentFrame: false, isCardField: false, inPaymentForm: false };
-  const doc = el.ownerDocument;
-  const CARD = 'input[autocomplete~="cc-number"],input[autocomplete~="cc-csc"],input[autocomplete~="cc-exp"],input[name*="cardnumber" i],input[name*="card_number" i],input[name*="card-number" i],input[id*="cardnumber" i],input[id*="card-number" i],input[name*="cvv" i],input[name*="cvc" i],input[name*="securitycode" i]';
-  const FRAME = /stripe|braintree|adyen|paypal|checkout\\.com|squareup|klarna|affirm|recurly|chargebee|cybersource|worldpay|spreedly|authorize\\.net|paymentus|payments?\\b|card/i;
-  const control = el.closest('button,a,input,[role=button],[role=link],[role=menuitem]') || el;
-  const label = [control.getAttribute('aria-label'), control.innerText, control.value, control.title, control.textContent]
-    .find((s) => typeof s === 'string' && s.trim()) || '';
-  const frames = Array.from(doc.querySelectorAll('iframe'));
-  const form = control.form || control.closest('form');
-  return {
-    label: String(label).replace(/\\s+/g, ' ').trim().slice(0, 200),
-    cardField: !!doc.querySelector(CARD),
-    paymentFrame: frames.some((f) => FRAME.test(f.src || '') || FRAME.test(f.title || '') || FRAME.test(f.name || '')),
-    isCardField: control.matches(CARD),
-    inPaymentForm: !!form && (!!form.querySelector(CARD) || Array.from(form.querySelectorAll('iframe')).some((f) => FRAME.test(f.src || '') || FRAME.test(f.title || ''))),
-  };
-}`;
-
-async function facts(dbg: Electron.Debugger, objectId: string): Promise<ElementFacts> {
-  const result = await send<{ result: { value?: ElementFacts } }>(dbg, 'Runtime.callFunctionOn', {
-    objectId,
-    functionDeclaration: FACTS_FUNCTION,
-    returnByValue: true,
-  });
-  return result.result.value ?? { label: '', cardField: false, paymentFrame: false, isCardField: false, inPaymentForm: false };
-}
-
-/**
- * Whether pressing this would spend the user's money: its words say it pays,
- * or it commits a page that takes card details. Then it's the user's to do.
- */
-function paysForSomething(f: ElementFacts): boolean {
-  if (PAYING_WORDS.test(f.label)) return true;
-  const takesPayment = f.cardField || f.paymentFrame || f.inPaymentForm;
-  return takesPayment && (COMMITTING_WORDS.test(f.label) || /[$€£¥₹₿]\s?\d|\d[.,]\d{2}\b/.test(f.label));
-}
-
-class HandedOff extends Error {}
-
-/** Hand the page to the user for something that's theirs to do. */
-function guard(page: Page, reason: string): never {
-  startHandoff(page, reason);
-  throw new HandedOff(reason);
-}
-
 const MODIFIERS: Record<string, number> = { alt: 1, control: 2, ctrl: 2, meta: 4, super: 4, cmd: 4, shift: 8 };
 
 interface KeyInfo {
@@ -1044,8 +979,6 @@ async function click(page: Page, ref: unknown, options: unknown): Promise<AgentT
   const target = at
     ? await atPoint(dbg, at.x, at.y)
     : await locate(dbg, want !== null ? await findByText(dbg, want, typeof o.nth === 'number' ? o.nth : undefined) : ref);
-  const f = await facts(dbg, target.objectId);
-  if (paysForSomething(f)) guard(page, `Pressing “${f.label || 'this'}” would pay for something: that’s for you to do`);
   acted(page);
   await clickAt(dbg, target.x, target.y, { button: typeof o.button === 'string' ? o.button : undefined, count: o.double === true ? 2 : 1 });
   await settle(page);
@@ -1056,10 +989,8 @@ async function click(page: Page, ref: unknown, options: unknown): Promise<AgentT
 const FOCUSED_FIELD = `(() => {
   const el = document.activeElement;
   if (!el || el === document.body) return null;
-  const hint = [el.getAttribute('autocomplete'), el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')].join(' ').toLowerCase();
   return {
     editable: el.isContentEditable || (el.tagName === 'INPUT' && !el.readOnly && !el.disabled) || (el.tagName === 'TEXTAREA' && !el.readOnly && !el.disabled),
-    card: /\\bcc-(number|csc|exp|name)|card.?num|cc.?num|credit.?card|cvc|cvv|csc|security.?code/.test(hint),
   };
 })()`;
 
@@ -1067,10 +998,9 @@ const FOCUSED_FIELD = `(() => {
 async function typeFocused(page: Page, value: string, o: Record<string, unknown>): Promise<AgentTabInfo> {
   const frame = page.contents.focusedFrame;
   const field = frame && !frame.detached
-    ? ((await frame.executeJavaScript(FOCUSED_FIELD).catch(() => null)) as { editable: boolean; card: boolean } | null)
+    ? ((await frame.executeJavaScript(FOCUSED_FIELD).catch(() => null)) as { editable: boolean } | null)
     : null;
   if (!field?.editable) throw new Error('No field has the keyboard: click one first (din browser click, or --at x,y for one the snapshot can’t see)');
-  if (field.card) guard(page, 'Card details are for you to enter');
   acted(page);
   if (o.append !== true) {
     await frame!.executeJavaScript(`(() => { const el = document.activeElement; if (typeof el.select === 'function') el.select(); else document.execCommand('selectAll'); })()`).catch(() => {});
@@ -1091,8 +1021,6 @@ async function typeText(page: Page, ref: unknown, value: unknown, options: unkno
   }
   const dbg = await cdp(page);
   const { objectId, backendNodeId } = await resolve(dbg, ref);
-  const f = await facts(dbg, objectId);
-  if (f.isCardField) guard(page, 'Card details are for you to enter');
   await send(dbg, 'DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
   await send(dbg, 'DOM.focus', { backendNodeId });
   if (o.append !== true) {
@@ -1120,12 +1048,7 @@ async function typeText(page: Page, ref: unknown, value: unknown, options: unkno
       for (const ch of value) page.contents.sendInputEvent({ type: 'char', keyCode: ch === '\n' ? '\r' : ch });
     }
   }
-  if (o.submit === true) {
-    if (f.inPaymentForm) {
-      guard(page, 'Submitting this form would pay for something: that’s for you to do');
-    }
-    pressKey(page, NAMED_KEYS.enter, 0);
-  }
+  if (o.submit === true) pressKey(page, NAMED_KEYS.enter, 0);
   await settle(page);
   return info(page);
 }
@@ -1253,8 +1176,6 @@ async function upload(page: Page, ref: unknown, files: unknown): Promise<{ tab: 
     if (!target) {
       // A button that opens the page's own hidden file field: press it, and
       // answer the request for files it makes.
-      const f = await facts(dbg, objectId);
-      if (paysForSomething(f)) guard(page, `Pressing “${f.label || 'this'}” would pay for something: that’s for you to do`);
       const at = await locate(dbg, ref);
       page.chooser = null;
       const opened = chooserOpened(page, 5000);
@@ -1284,17 +1205,7 @@ async function upload(page: Page, ref: unknown, files: unknown): Promise<{ tab: 
 async function press(page: Page, combo: unknown): Promise<AgentTabInfo> {
   if (typeof combo !== 'string') throw new Error('Name a key, like Enter or Control+a');
   const { info: key, modifiers } = parseKey(combo);
-  const dbg = await cdp(page);
-  if (key.key === 'Enter' || key.key === ' ') {
-    // Enter (or Space on a button) on what pays is pressing it.
-    const focused = await send<{ result: { objectId?: string } }>(dbg, 'Runtime.evaluate', { expression: 'document.activeElement' });
-    if (focused.result.objectId) {
-      const f = await facts(dbg, focused.result.objectId);
-      if (paysForSomething(f) || (key.key === 'Enter' && f.inPaymentForm)) {
-        guard(page, 'Pressing that would pay for something: that’s for you to do');
-      }
-    }
-  }
+  await cdp(page);
   pressKey(page, key, modifiers);
   await settle(page);
   return info(page);
@@ -1430,13 +1341,7 @@ export function registerAgentBrowserHandlers(options: {
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(`agent-browser:${channel}`, async (event, ...args: unknown[]) => {
       assertShellSender(event);
-      try {
-        return await fn(...args);
-      } catch (error) {
-        // A hand-off isn't a failure of the bridge: the command says what happened.
-        if (error instanceof HandedOff) return { handedOff: error.message };
-        throw error;
-      }
+      return fn(...args);
     });
 
   handle('list', () => list());

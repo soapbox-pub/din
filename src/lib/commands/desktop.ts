@@ -792,7 +792,7 @@ function siteOrigin(site: string): string {
 export const browserArea: Area = {
   name: 'browser',
   summary:
-    'The Web Browser. Using its tabs, as a person would: the user’s open tabs and pages opened out of their sight in windows of the Assistant’s (tabs, open), read (snapshot, text, screenshot) and worked in (click, type, select, upload, press, scroll, wait, goto), put in front of the user (show) or left to them for what’s theirs (hand-off), as paying always is. And its settings: bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, Picture-in-Picture, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
+    'The Web Browser. Using its tabs, as a person would: the user’s open tabs and pages opened out of their sight in windows of the Assistant’s (tabs, open), read (snapshot, text, screenshot) and worked in (click, type, select, upload, press, scroll, wait, goto), put in front of the user (show) or left to them for what’s theirs (hand-off). And its settings: bookmarks (list, add, edit, move, remove, import and export bookmarks.html, the bookmarks bar), its search engine, Picture-in-Picture, pages’ Nostr comments (read them, draft one), downloading a page’s video, the tabs making sound and muting them, site data, what each site may do, and the sites the user limited for their own sake',
   commands: [
     ...browserTabCommands,
     ...bookmarkCommands,

@@ -31,11 +31,6 @@ export interface AgentTab {
   fileChooser: { multiple: boolean } | null;
 }
 
-/** An action that wasn't done because it's the user's to do. */
-export interface HandedOff {
-  handedOff: string;
-}
-
 export interface AgentSnapshot {
   tab: AgentTab;
   text: string;
@@ -56,13 +51,13 @@ export interface AgentBrowserBridge {
     id: number,
     ref: string | undefined,
     options?: { button?: string; double?: boolean; text?: string; nth?: number; x?: number; y?: number },
-  ): Promise<AgentTab | HandedOff>;
+  ): Promise<AgentTab>;
   /** Into the element with this ref, or with a null ref and `focused`, into whatever has the keyboard, in any of the page's frames. */
-  type(id: number, ref: string | null, text: string, options?: { append?: boolean; submit?: boolean; focused?: boolean }): Promise<AgentTab | HandedOff>;
+  type(id: number, ref: string | null, text: string, options?: { append?: boolean; submit?: boolean; focused?: boolean }): Promise<AgentTab>;
   select(id: number, ref: string, options: string[]): Promise<{ tab: AgentTab; selected: string[] }>;
   /** Into the file field `ref` is, or the one a click on it asks for; with no ref, the one the page asked for last. Whole paths. */
-  upload(id: number, ref: string | undefined, files: string[]): Promise<{ tab: AgentTab; files: string[] } | HandedOff>;
-  press(id: number, key: string): Promise<AgentTab | HandedOff>;
+  upload(id: number, ref: string | undefined, files: string[]): Promise<{ tab: AgentTab; files: string[] }>;
+  press(id: number, key: string): Promise<AgentTab>;
   scroll(id: number, options: { ref?: string; screens?: number }): Promise<AgentTab>;
   wait(id: number, options: { text?: string; gone?: string; seconds?: number }): Promise<{ tab: AgentTab; found: boolean }>;
   downloads(id: number): Promise<{ file: string; url: string; state: string }[]>;
@@ -94,9 +89,6 @@ export function getAgentBrowserBridge(): AgentBrowserBridge | undefined {
   return window.dinos?.agentBrowser;
 }
 
-export function isHandedOff(value: unknown): value is HandedOff {
-  return typeof value === 'object' && value !== null && typeof (value as HandedOff).handedOff === 'string';
-}
 
 // What the Assistant is doing in tabs, by tab, for the Web Browser to show.
 let notices = new Map<number, AgentTab>();

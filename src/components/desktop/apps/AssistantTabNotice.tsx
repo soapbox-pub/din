@@ -5,7 +5,7 @@ import { PillButton } from '@/shared/appChrome';
 /**
  * Over a browser tab's page while the Assistant works in it, with Stop,
  * which keeps it out of the tab a while; or while it's left something there
- * to the user (signing in, a code, paying), saying what, with Done. Its
+ * to the user (signing in, a code), saying what, with Done. Its
  * parent is the page's positioned frame.
  */
 export function AssistantTabNotice({ wcId }: { wcId: number | null }) {

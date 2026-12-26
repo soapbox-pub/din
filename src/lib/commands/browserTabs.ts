@@ -1,4 +1,4 @@
-import { getAgentBrowserBridge, isHandedOff, type AgentBrowserBridge, type AgentTab, type HandedOff } from '@/lib/agentBrowser';
+import { getAgentBrowserBridge, type AgentBrowserBridge, type AgentTab } from '@/lib/agentBrowser';
 import { browserWindow, browserWindows, findBrowserTab, keepingFocus, whenBrowser, type BrowserTabRow, type BrowserWindowHandle } from '@/lib/browserTabs';
 import type { WindowState } from '@/hooks/useWindows';
 import { getPasskeysBridge, type PasskeyRequest } from '@/lib/passkeys';
@@ -18,9 +18,7 @@ import { call, command, need, pick } from './util';
  * them (electron/agent-browser.mts), saying when that opened a tab or a
  * window. `show` puts a tab in front of the user, its window of the
  * Assistant's becoming theirs with that tab alone in it, and `hand-off`
- * leaves something there to them. Paying is always the user's: a click that would
- * pay, or typing into a card field, isn't done, and the tab is put in front
- * of them instead.
+ * leaves something there to them.
  *
  * The user's own tabs are the Assistant's to use while Settings → Assistant
  * says so (assistantBrowserTabs, on unless they turn it off); its own
@@ -436,15 +434,8 @@ function openedNote(opened: Row[]): string {
   return `\nIt opened ${opened.length === 1 ? 'a new tab' : `${opened.length} new tabs`}:\n${lines.join('\n')}${use ? `\n(din browser snapshot --tab ${use.id} to use it)` : ''}`;
 }
 
-/** An action's answer: what the tab is now, or that it's the user's turn. */
-function acted(ctx: CommandContext, row: Row & { id: number }, result: AgentTab | HandedOff, done: string, opened: Row[] = []) {
-  if (isHandedOff(result)) {
-    show(ctx, row.id);
-    throw new CommandError(
-      `Not done. ${result.handedOff}. The tab is in front of the user for them to finish; don’t try another way. ` +
-        `Tell the user, and carry on once they say it’s done (din browser hand-off --wait waits for them).`,
-    );
-  }
+/** An action's answer: what the tab is now. */
+function acted(row: Row & { id: number }, result: AgentTab, done: string, opened: Row[] = []) {
   return {
     data: { ...tabData(row, result), opened: opened.map((r) => tabData(r)) },
     text: `${done}\n${tabLine(row, result)}${openedNote(opened)}`,
@@ -585,7 +576,7 @@ export const browserTabCommands: Command[] = [
     const shot = await call(bridge().screenshot(row.id, where));
     return { data: shot, text: `${shot.path} (${shot.width}×${shot.height})` };
   }),
-  command('browser', 'click', 'Click in a tab’s page by an element’s ref, by what it says (--text), or at a point of a screenshot (--at) (if it would pay for something, it isn’t done: the tab goes in front of the user)', [
+  command('browser', 'click', 'Click in a tab’s page by an element’s ref, by what it says (--text), or at a point of a screenshot (--at)', [
     { ...REF, optional: true },
     { name: 'text', type: 'string', optional: true, help: 'Click what says this, for what has no ref (exactly, else what holds it)' },
     { name: 'nth', type: 'integer', optional: true, min: 1, help: 'With --text, when several things say it: which, in page order' },
@@ -612,9 +603,9 @@ export const browserTabCommands: Command[] = [
         call(bridge().click(row.id, ref, { double: args.optBool('double'), button: args.optString('button'), text, nth: args.optNumber('nth'), ...point })),
       ),
     );
-    return acted(ctx, row, result, 'Clicked', opened);
+    return acted(row, result, 'Clicked', opened);
   }),
-  command('browser', 'type', 'Type into a field in a tab’s page, replacing what’s in it: the one with a ref, or with --focused the one that has the keyboard, in any frame (a sign-in box inside a frame the snapshot can’t see, clicked with din browser click --at). Card details are the user’s to type: the tab goes in front of them', [
+  command('browser', 'type', 'Type into a field in a tab’s page, replacing what’s in it: the one with a ref, or with --focused the one that has the keyboard, in any frame (a sign-in box inside a frame the snapshot can’t see, clicked with din browser click --at).', [
     { ...REF, help: 'The element’s ref, from din browser snapshot (leave it out with --focused)' },
     { name: 'text', type: 'string', positional: true, optional: true, help: 'What to type' },
     TAB,
@@ -632,7 +623,7 @@ export const browserTabCommands: Command[] = [
       keepingFocus(row.id, () => call(bridge().type(row.id, ref, text, { append: args.optBool('append'), submit, focused })));
     // Only pressing Enter after can open anything.
     const { result, opened } = submit ? await noticingOpened(ctx, typing) : { result: await typing(), opened: [] };
-    return acted(ctx, row, result, 'Typed', opened);
+    return acted(row, result, 'Typed', opened);
   }),
   command('browser', 'fill-login', 'Sign in with a login saved in Passwords, as the browser’s autofill does: its username and password go into the page’s login form only if the page is on the login’s own site, never through the Assistant (asks the user on screen first, once for each login); --code fills its verification code instead, or the code the site just texted or emailed the user', [
     { name: 'item', type: 'string', positional: true, optional: true, help: 'Which saved login, by its id (din passwords list) or words of its title or username; the one saved for the page’s site, if left out' },
@@ -776,7 +767,6 @@ export const browserTabCommands: Command[] = [
     if (files.length === 0) throw new CommandError('Name the files to upload', 'usage');
     const row = await target(ctx, args.optString('tab'));
     const result = await keepingFocus(row.id, () => call(bridge().upload(row.id, args.optString('ref'), files)));
-    if (isHandedOff(result)) return acted(ctx, row, result, '');
     const names = result.files.map((f) => f.slice(f.lastIndexOf('/') + 1)).join(', ');
     return { data: { tab: tabData(row, result.tab), files: result.files }, text: `Uploaded ${names}\n${tabLine(row, result.tab)}` };
   }),
@@ -786,7 +776,7 @@ export const browserTabCommands: Command[] = [
   ], async (args, ctx) => {
     const row = await target(ctx, args.optString('tab'));
     const { result, opened } = await noticingOpened(ctx, () => keepingFocus(row.id, () => call(bridge().press(row.id, args.string('key')))));
-    return acted(ctx, row, result, `Pressed ${args.string('key')}`, opened);
+    return acted(row, result, `Pressed ${args.string('key')}`, opened);
   }),
   command('browser', 'scroll', 'Scroll a tab’s page a screen down (or up), or to an element', [
     TAB,
@@ -841,7 +831,7 @@ export const browserTabCommands: Command[] = [
     windowUsed.set(row.windowId, Date.now());
     return { data: tabData({ ...row, assistant: true }), text: `Out of sight: ${tabLine({ ...row, assistant: true })}` };
   }),
-  command('browser', 'hand-off', 'Leave something in a tab to the user (signing in, a captcha, a code, paying, a last look): puts it in front of them saying what, and with --wait waits until they press Done', [
+  command('browser', 'hand-off', 'Leave something in a tab to the user (signing in, a captcha, a code, a last look): puts it in front of them saying what, and with --wait waits until they press Done', [
     TAB,
     { name: 'reason', type: 'string', optional: true, help: 'What they’re to do, in a sentence' },
     { name: 'wait', type: 'boolean', optional: true, help: 'Wait (up to 15 minutes) for them to press Done' },

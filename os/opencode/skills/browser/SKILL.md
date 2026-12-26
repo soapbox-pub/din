@@ -89,15 +89,22 @@ there move to another window of yours and load again under new ids). Do it when 
 is a page they'll want ("here's your boarding pass"). `din browser hide`
 takes a window you opened back out of sight, to carry on in it.
 
-## What's the user's to do
+## Paying, signing in, and what's left to the user
 
-**Paying is the user's.** When a click or Enter would pay for something
-("Pay $412", "Place order", "Complete booking" on a page with card
-details), or you'd type into a card field, `din browser` doesn't do it: it
-puts the tab in front of the user and fails with "Not done. … that's for
-you to do". Don't look for another way to press it. Get everything ready up
-to that button (the flight, seats, passenger details, the delivery
-address), then tell the user what's waiting for them and what it costs.
+**Paying is yours to do** when the user asked you to buy, book or pay for
+something: enter the card and press the button. Don't hand the page over for
+it. Check the total first, and ask only if it isn't what they'd expect from
+what they asked for.
+
+- A card in Passwords (`din passwords list --kind card`): `din passwords
+  read <id> --field card-number --as CARD --field card-code --as CVC --field
+  card-expiry --as EXPIRY`, then `din browser type <ref> "$CARD"` and so on.
+  A month or year list: `din browser select`.
+- A card field inside a payment provider's frame isn't in the snapshot: click
+  it with `--at x,y`, then `din browser type --focused "$CARD"`.
+- No card there: ask for its details with `ask_secret`, never in the chat.
+
+Then read the page to see it went through, and say what it cost.
 
 **Signing in is yours to do** when the user keeps the login in Passwords
 (`din passwords list`). Handing a sign-in back to them is the last resort,
