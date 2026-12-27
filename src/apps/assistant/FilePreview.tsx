@@ -7,7 +7,6 @@ import { useDirectory, useFileContent, useWatchDirectory } from '@/hooks/useFile
 import { cleanFsError, parentPath } from '@/lib/fs';
 import { cn } from '@/lib/utils';
 import { FileViewerBody } from '@/shared/FileViewerBody';
-import { Markdown } from '@/shared/assistant/Markdown';
 import { FileLinkBaseContext } from '@/shared/assistant/fileLinks';
 import { fileView } from '@/shared/assistant/previews';
 import { decodeText, isUtf16 } from '@/shared/textEncoding';
@@ -32,6 +31,9 @@ const TEXT_MAX_BYTES = 2 * 1024 * 1024;
 
 /** The code view, CodeMirror and its languages, loaded with the first file shown as code. */
 const CodeView = lazy(() => import('@/shared/code/CodeView'));
+
+/** A Markdown file's document, with its HTML parser, loaded with the first one shown. */
+const MarkdownDocument = lazy(() => import('./MarkdownDocument'));
 
 export function FilePreview({ path, title, mode, reload }: { path: string; title: string; mode: FileMode; reload: number }) {
   const view = fileView(path);
@@ -129,7 +131,9 @@ function MarkdownView({ path, mtimeMs }: { path: string; mtimeMs: number | null 
     <div className="min-h-0 flex-1 overflow-y-auto select-text">
       {truncated && <TruncatedNote />}
       <FileLinkBaseContext value={base}>
-        <Markdown text={text} asDocument className="mx-auto max-w-3xl px-8 py-8 text-base" />
+        <Suspense fallback={<TextSkeleton />}>
+          <MarkdownDocument text={text} className="mx-auto max-w-3xl px-8 py-8 text-base" />
+        </Suspense>
       </FileLinkBaseContext>
     </div>
   );

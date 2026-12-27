@@ -1,5 +1,5 @@
-import { lazy, memo, Suspense, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
+import { createContext, lazy, memo, Suspense, useContext, useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Copy, FolderOpen, Link as LinkIcon, SquareArrowOutUpRight } from 'lucide-react';
 import { CopyButton } from '@/shared/assistant/CopyButton';
@@ -18,12 +18,42 @@ import { useAssistantHost } from '@/shared/assistant/host';
 
 const REMARK_PLUGINS = [remarkGfm];
 
+export type RehypePlugins = Options['rehypePlugins'];
+
+type HastElement = NonNullable<ExtraProps['node']>;
+
+/** Whether what's being drawn is inside a link, which can't hold another. */
+const InLinkContext = createContext(false);
+
+/** The class for an element's `align` attribute, which only a document's HTML has. */
+function alignClass(node: HastElement | undefined): string | undefined {
+  switch (String(node?.properties.align ?? '').toLowerCase()) {
+    case 'center':
+      return 'text-center';
+    case 'right':
+      return 'text-right';
+    case 'left':
+      return 'text-left';
+  }
+}
+
+/** All the text in an element, however deep. */
+function textOf(node: HastElement): string {
+  return node.children.map((c) => (c.type === 'text' ? c.value : c.type === 'element' ? textOf(c) : '')).join('');
+}
+
+/** A picture's `width` or `height` attribute (pixels or a percentage) as CSS. */
+function cssLength(value: unknown): string | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)(px|%)?\s*$/i.exec(String(value ?? ''));
+  return match ? match[1] + (match[2] ?? 'px') : undefined;
+}
+
 // The default drops `file:` links; they are opened as files, never loaded.
 const urlTransform = (url: string) => (/^file:/i.test(url) ? url : defaultUrlTransform(url));
 
 /**
  * The agent's replies, as Markdown. react-markdown builds React elements and
- * leaves raw HTML out, so nothing the model writes reaches the DOM as
+ * shows raw HTML as text, so nothing the model writes reaches the DOM as
  * markup; links open through Din's router, and only http(s) ones. Links to
  * files open them in Din's apps, relative to the conversation's folder.
  * Unless turned off in Settings, headings, emphasis, code and links each get
@@ -33,8 +63,20 @@ const urlTransform = (url: string) => (/^file:/i.test(url) ? url : defaultUrlTra
  * As a document (`asDocument`: a Markdown file shown beside the conversation), its
  * headings are a document's sizes and its pictures on this computer are
  * drawn; those anywhere else stay links, as the CSP wouldn't load them.
+ * `rehypePlugins` are what parse and sanitize its HTML
+ * (src/apps/assistant/MarkdownDocument.tsx).
  */
-export const Markdown = memo(function Markdown({ text, className, asDocument }: { text: string; className?: string; asDocument?: boolean }) {
+export const Markdown = memo(function Markdown({
+  text,
+  className,
+  asDocument,
+  rehypePlugins,
+}: {
+  text: string;
+  className?: string;
+  asDocument?: boolean;
+  rehypePlugins?: RehypePlugins;
+}) {
   const { colorfulReplies: c } = useAssistantHost();
   const base = useContext(FileLinkBaseContext);
   const link = cn(
@@ -58,7 +100,8 @@ export const Markdown = memo(function Markdown({ text, className, asDocument }: 
       const language = Array.isArray(classes)
         ? classes.map(String).find((name) => name.startsWith('language-'))?.slice('language-'.length)
         : undefined;
-      const text = code?.type === 'element' ? code.children.map((c) => (c.type === 'text' ? c.value : '')).join('') : '';
+      // Not always a code element: a document's HTML can have a bare <pre>.
+      const text = node ? textOf(node) : '';
       return <CodeBlock language={language} code={text.replace(/\n$/, '')} />;
     },
     // Inline only: fenced blocks are drawn by `pre`, from the text itself.
@@ -67,26 +110,26 @@ export const Markdown = memo(function Markdown({ text, className, asDocument }: 
         {children}
       </code>
     ),
-    p: ({ children }) => <p className="my-3 first:mt-0 last:mb-0">{children}</p>,
+    p: ({ node, children }) => <p className={cn('my-3 first:mt-0 last:mb-0', alignClass(node))}>{children}</p>,
     ul: ({ children }) => <ul className={cn('my-3 list-disc space-y-1.5 pl-6 first:mt-0 last:mb-0', marker)}>{children}</ul>,
     ol: ({ children }) => <ol className={cn('my-3 list-decimal space-y-1.5 pl-6 first:mt-0 last:mb-0', marker)}>{children}</ol>,
     li: ({ children }) => <li className="pl-1 [&>ol]:my-1.5 [&>p]:my-1.5 [&>ul]:my-1.5">{children}</li>,
     strong: ({ children }) => <strong className={cn('font-semibold', c && 'text-md-strong')}>{children}</strong>,
     em: ({ children }) => <em className={cn('italic', c && 'text-md-emph')}>{children}</em>,
-    h1: ({ children }) =>
+    h1: ({ node, children }) =>
       asDocument ? (
-        <h1 className={cn('mb-4 mt-8 border-b border-border/60 pb-2 text-3xl font-semibold first:mt-0', heading)}>{children}</h1>
+        <h1 className={cn('mb-4 mt-8 border-b border-border/60 pb-2 text-3xl font-semibold first:mt-0', heading, alignClass(node))}>{children}</h1>
       ) : (
-        <h3 className={cn('mb-3 mt-6 text-xl font-semibold first:mt-0', heading)}>{children}</h3>
+        <h3 className={cn('mb-3 mt-6 text-xl font-semibold first:mt-0', heading, alignClass(node))}>{children}</h3>
       ),
-    h2: ({ children }) =>
+    h2: ({ node, children }) =>
       asDocument ? (
-        <h2 className={cn('mb-3 mt-8 border-b border-border/60 pb-1.5 text-2xl font-semibold first:mt-0', heading)}>{children}</h2>
+        <h2 className={cn('mb-3 mt-8 border-b border-border/60 pb-1.5 text-2xl font-semibold first:mt-0', heading, alignClass(node))}>{children}</h2>
       ) : (
-        <h3 className={cn('mb-3 mt-6 text-lg font-semibold first:mt-0', heading)}>{children}</h3>
+        <h3 className={cn('mb-3 mt-6 text-lg font-semibold first:mt-0', heading, alignClass(node))}>{children}</h3>
       ),
-    h3: ({ children }) => <h4 className={cn('mb-2 mt-5 font-semibold first:mt-0', heading)}>{children}</h4>,
-    h4: ({ children }) => <h4 className={cn('mb-2 mt-4 font-semibold first:mt-0', heading)}>{children}</h4>,
+    h3: ({ node, children }) => <h4 className={cn('mb-2 mt-5 font-semibold first:mt-0', heading, alignClass(node))}>{children}</h4>,
+    h4: ({ node, children }) => <h4 className={cn('mb-2 mt-4 font-semibold first:mt-0', heading, alignClass(node))}>{children}</h4>,
     blockquote: ({ children }) => (
       <blockquote className={cn('my-3 border-l-2 pl-4 text-muted-foreground', c ? 'border-md-quote' : 'border-border')}>{children}</blockquote>
     ),
@@ -96,12 +139,18 @@ export const Markdown = memo(function Markdown({ text, className, asDocument }: 
         <table className="w-full border-collapse text-sm">{children}</table>
       </div>
     ),
-    th: ({ children }) => <th className="border border-border/60 bg-muted/40 px-2 py-1 text-left font-medium">{children}</th>,
-    td: ({ children }) => <td className="border border-border/60 px-2 py-1 align-top">{children}</td>,
+    th: ({ children, style, colSpan, rowSpan }) => <th style={style} colSpan={colSpan} rowSpan={rowSpan} className="border border-border/60 bg-muted/40 px-2 py-1 text-left font-medium">{children}</th>,
+    td: ({ children, style, colSpan, rowSpan }) => <td style={style} colSpan={colSpan} rowSpan={rowSpan} className="border border-border/60 px-2 py-1 align-top">{children}</td>,
+    // From here to `img`, only a document's HTML has them.
+    details: ({ open, children }) => <details open={open} className="my-3 first:mt-0 last:mb-0">{children}</details>,
+    summary: ({ children }) => <summary className="cursor-pointer font-medium">{children}</summary>,
+    kbd: ({ children }) => (
+      <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">{children}</kbd>
+    ),
     // Pictures the model names could be anything, from anywhere: a link instead.
-    img: ({ src, alt }) => {
+    img: ({ node, src, alt, width, height }) => {
       const file = typeof src === 'string' ? filePathOfHref(src, base) : null;
-      if (file && asDocument) return <LocalImage path={file} alt={alt ?? ''} />;
+      if (file && asDocument) return <LocalImage path={file} alt={alt ?? ''} width={width} height={height} align={node?.properties.align} />;
       if (file) return <FileLink path={file} className={link}>{alt || file.slice(file.lastIndexOf('/') + 1)}</FileLink>;
       const url = typeof src === 'string' ? sanitizeNavigationUrl(src) : null;
       return url ? <WebLink url={url} className={link}>{alt || url}</WebLink> : null;
@@ -110,7 +159,7 @@ export const Markdown = memo(function Markdown({ text, className, asDocument }: 
 
   return (
     <div className={cn('break-words leading-7', className)}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} urlTransform={urlTransform} components={components}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} urlTransform={urlTransform} components={components}>
         {text}
       </ReactMarkdown>
     </div>
@@ -118,7 +167,7 @@ export const Markdown = memo(function Markdown({ text, className, asDocument }: 
 });
 
 /** A picture on this computer, in a Markdown file shown as a document. */
-function LocalImage({ path, alt }: { path: string; alt: string }) {
+function LocalImage({ path, alt, width, height, align }: { path: string; alt: string; width?: unknown; height?: unknown; align?: unknown }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -128,7 +177,23 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
       live = false;
     };
   }, [path]);
-  return url ? <img src={url} alt={alt} title={alt || undefined} className="my-2 inline-block max-w-full rounded-lg align-middle" /> : null;
+  if (!url) return null;
+  // Its width alone when it has both, so its proportions hold where it's shrunk to fit.
+  const cssWidth = cssLength(width);
+  const style: CSSProperties = cssWidth ? { width: cssWidth } : { height: cssLength(height) };
+  return (
+    <img
+      src={url}
+      alt={alt}
+      title={alt || undefined}
+      style={style}
+      className={cn(
+        'my-2 inline-block max-w-full rounded-lg object-contain align-middle',
+        align === 'left' && 'float-left mr-4',
+        align === 'right' && 'float-right ml-4',
+      )}
+    />
+  );
 }
 
 /**
@@ -137,6 +202,8 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
  */
 function WebLink({ url, className, children }: { url: string; className: string; children: ReactNode }) {
   const { openUrl } = useAssistantHost();
+  // A picture's link inside a link (a README's badge): the outer one's text.
+  if (useContext(InLinkContext)) return children;
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -149,7 +216,7 @@ function WebLink({ url, className, children }: { url: string; className: string;
           }}
           className={className}
         >
-          {children}
+          <InLinkContext value>{children}</InLinkContext>
         </a>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -172,6 +239,7 @@ function WebLink({ url, className, children }: { url: string; className: string;
 function FileLink({ path, className, children }: { path: string; className: string; children: ReactNode }) {
   const { openPath, showInFolder, notify } = useAssistantHost();
   const fs = getFsBridge();
+  if (useContext(InLinkContext)) return children;
   if (!fs) return <span className="underline decoration-dotted" title={path}>{children}</span>;
 
   const name = path.slice(path.lastIndexOf('/') + 1);
@@ -194,7 +262,7 @@ function FileLink({ path, className, children }: { path: string; className: stri
           }}
           className={className}
         >
-          {children}
+          <InLinkContext value>{children}</InLinkContext>
         </a>
       </ContextMenuTrigger>
       <ContextMenuContent>

@@ -58,7 +58,7 @@ let
     pname = "din";
     version = "0.1.0";
     src = din-src;
-    npmDepsHash = "sha256-xq2GE0I+8FXdQewpaofYJyurl8Fnl8wtLpwRoUkCh7Y=";
+    npmDepsHash = "sha256-/8VBd5FmWgB0WPc4IU9ILQKYvNY+AbCvt845CMeabhE=";
 
     # The electron npm package (used by `npm run dev` on dev machines) tries
     # to download its binary in a postinstall hook; the VM uses nixpkgs
