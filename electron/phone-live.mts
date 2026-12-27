@@ -50,6 +50,10 @@ const OVER_AFTER_MS = 300;
 const SEND_BYTES = (RATE * 2 * 40) / 1000;
 /** What's heard before the session is ready is kept, up to this much (10 s), and sent once it is. */
 const EARLY_BYTES = RATE * 2 * 10;
+/** Of the sound heard while it rang, this much (500 ms) goes up once it's answered: the start of their "hello". */
+const PRE_ROLL_BYTES = RATE;
+/** Said to it once they pick up. */
+const ANSWERED = 'They just picked up. Let them speak first: as soon as they say hello, greet them and say briefly who you are and why you are calling. If they say nothing for about a second, greet them first.';
 /** Speech from one side this close to its last is the same line. */
 const SAME_LINE_MS = 1200;
 /** It's "speaking" until this long after its last words. */
@@ -78,7 +82,8 @@ export async function liveKey(): Promise<string | null> {
   const list = (reply.data as { data?: unknown } | null)?.data;
   if (!Array.isArray(list)) return null;
   type Credential = { integrationID?: unknown; active?: unknown; value?: { type?: unknown; key?: unknown } };
-  const keys = (list as Credential[]).filter((c) => c.integrationID === 'openai' && c.value?.type === 'api' && typeof c.value.key === 'string' && c.value.key);
+  // OpenCode calls an API key's credential "key" ("api" before).
+  const keys = (list as Credential[]).filter((c) => c.integrationID === 'openai' && (c.value?.type === 'key' || c.value?.type === 'api') && typeof c.value.key === 'string' && c.value.key);
   const chosen = keys.find((c) => c.active !== false) ?? keys[0];
   return typeof chosen?.value?.key === 'string' ? chosen.value.key : null;
 }
@@ -117,6 +122,8 @@ export class LiveAgent implements CallAgent {
 
   private socket: WebSocket | null = null;
   private started = false;
+  /** They've picked up: until then nothing goes to OpenAI or comes from it. */
+  private answered = false;
   private stopped = false;
   private closing = false;
   private recorder: ChildProcess | null = null;
@@ -150,10 +157,13 @@ export class LiveAgent implements CallAgent {
     this.connect(key);
   }
 
-  /** The call was answered and its sound is here. */
-  start(): void {
+  /**
+   * The call's sound is here, while it rings: listening already, so their
+   * "hello" isn't clipped by pw-cat starting as they say it. Nothing goes
+   * to OpenAI until it's answered but the last of it (PRE_ROLL_BYTES).
+   */
+  ready(): void {
     if (this.stopped || this.recorder) return;
-    this.setStatus('listening');
     this.startPlayer();
     this.detector = new SpeechDetector();
     const child = spawn('pw-cat', ['-r', '--raw', '--rate', String(RATE), '--channels', '1', '--format', 's16', '--latency', '20ms', '--target', AGENT_LISTEN, '-'], {
@@ -165,6 +175,25 @@ export class LiveAgent implements CallAgent {
     child.on('exit', () => {
       if (!this.stopped) this.fail('Couldn’t listen to the call.');
     });
+  }
+
+  /** The call was answered and its sound is here. */
+  start(): void {
+    if (this.stopped || this.answered) return;
+    this.ready();
+    this.answered = true;
+    this.setStatus('listening');
+    // Only what came just before they picked up: the ringing isn't theirs.
+    const kept = Buffer.concat(this.outgoing);
+    const from = Math.max(0, kept.length - PRE_ROLL_BYTES);
+    const rest = kept.subarray(from - (from % 2));
+    this.outgoing = rest.length ? [rest] : [];
+    this.outgoingBytes = rest.length;
+    // Now, not when the session opened while it rang, so "a second" counts from their picking up.
+    // Before the session is ready, session.started says it instead.
+    if (!this.started) return;
+    this.send({ type: 'response.item.create', item: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: ANSWERED }] } });
+    this.flush(true);
   }
 
   /** The user says something to it, unheard by the other side. */
@@ -281,13 +310,6 @@ ${goal}
       model: MODEL,
       instructions,
       audio: { format: { type: 'audio/pcm', rate: RATE }, output: { voice: this.options.voice || LIVE_DEFAULT_VOICE } },
-      input: [
-        {
-          type: 'message',
-          role: 'developer',
-          content: [{ type: 'input_text', text: 'The call is being answered now. Let them speak first. When they say hello, greet them and say briefly who you are and why you are calling. If they say nothing for a couple of seconds, greet them first.' }],
-        },
-      ],
       store: false,
       delegation: {
         type: 'responses',
@@ -302,7 +324,11 @@ ${goal}
         if (this.started) return;
         this.started = true;
         if (this.startTimer) clearTimeout(this.startTimer);
-        this.flush(true);
+        if (this.answered) {
+          // Answered before the session was ready: start() couldn't say so yet.
+          this.send({ type: 'response.item.create', item: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: ANSWERED }] } });
+          this.flush(true);
+        }
         return;
       case 'session.output_audio.delta':
         if (typeof event.delta === 'string') this.play(Buffer.from(event.delta, 'base64'));
@@ -415,6 +441,14 @@ ${goal}
 
   private hear(chunk: Buffer): void {
     if (this.stopped) return;
+    if (!this.answered) {
+      // Ringing: the detector warms up on it, and only the last of it is kept.
+      this.detector?.write(chunk);
+      this.outgoing.push(chunk);
+      this.outgoingBytes += chunk.length;
+      while (this.outgoingBytes - this.outgoing[0].length >= PRE_ROLL_BYTES) this.outgoingBytes -= this.outgoing.shift()!.length;
+      return;
+    }
     this.listen(chunk);
     this.outgoing.push(chunk);
     this.outgoingBytes += chunk.length;
@@ -427,7 +461,7 @@ ${goal}
 
   /** Send what's waiting, whole samples, in pieces of SEND_BYTES or more (all of it if `all`). */
   private flush(all: boolean): void {
-    if (!this.started || this.outgoingBytes < (all ? 2 : SEND_BYTES)) return;
+    if (!this.started || !this.answered || this.outgoingBytes < (all ? 2 : SEND_BYTES)) return;
     const bytes = Buffer.concat(this.outgoing);
     const whole = bytes.length - (bytes.length % 2);
     const at = all ? whole : whole - (whole % SEND_BYTES);
@@ -461,7 +495,7 @@ ${goal}
   }
 
   private play(pcm: Buffer): void {
-    if (this.stopped || !this.recorder) return;
+    if (this.stopped || !this.answered) return;
     // Cut off: silence in its place, so the line keeps time.
     const stdin = this.player?.stdin;
     if (stdin?.writable) stdin.write(this.cut ? Buffer.alloc(pcm.length) : pcm);

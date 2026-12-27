@@ -244,6 +244,8 @@ export async function sumUpCall(state: PhoneCallAgent, options: Pick<AgentOption
 /** What phone-calls.mts drives: the Assistant on a call, whichever way it hears and talks. */
 export interface CallAgent {
   readonly state: PhoneCallAgent;
+  /** The call's sound is here, before it's answered: to be listening by the first "hello". */
+  ready?(): void;
   /** The call was answered and its sound is here. */
   start(): void;
   /** The user says something to it, unheard by the other side. */

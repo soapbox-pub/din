@@ -742,7 +742,11 @@ function dialArg(v: unknown): PhoneDialOptions {
     if (typeof value !== 'string' || value.length > max) throw new Error('That call can’t be made.');
     return value;
   };
-  return { goal: text('goal', 8000), voice: text('voice', 64), model: text('model', 200) };
+  const realtime = given.realtime;
+  if (realtime !== undefined && realtime !== null && typeof realtime !== 'boolean') throw new Error('That call can’t be made.');
+  const liveVoice = text('liveVoice', 32);
+  if (liveVoice !== undefined && !/^[a-z]+$/.test(liveVoice)) throw new Error('That call can’t be made.');
+  return { goal: text('goal', 8000), voice: text('voice', 64), model: text('model', 200), realtime: realtime === true, liveVoice };
 }
 
 function callArg(id: unknown): string {

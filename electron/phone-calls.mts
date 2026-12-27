@@ -466,6 +466,7 @@ async function openSound(live: Live): Promise<void> {
     await audio.open();
     if (live.audio !== audio) return;
     live.call.audio = 'computer';
+    if (live.agent && !live.call.agent?.takenOver) live.agent.ready?.();
     startAgent(live);
     emit();
   } catch (error) {
@@ -506,7 +507,11 @@ export async function dial(phone: CallPhone, given: string, options: PhoneDialOp
   if (goal) {
     if (EMERGENCY.has(number.replace(/^\+/, ''))) throw new Error('The Assistant doesn’t call emergency numbers. Call from here yourself, or from the phone.');
     if (/[*#]/.test(number)) throw new Error('The Assistant only calls phone numbers.');
-    if (options.realtime) key = await liveKey().catch(() => null);
+    if (options.realtime) {
+      // Never a call on this computer in its place: that's another voice, seconds behind.
+      key = await liveKey().catch(() => null);
+      if (!key) throw new Error('Calls in real time need OpenAI connected with an API key: Settings → Assistant → AI providers');
+    }
     const missing = key ? null : agentMissing();
     if (missing) throw new Error(missing);
   }
