@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   AtSign,
+  Bitcoin,
   Bookmark as BookmarkGlyph,
   Library,
   Puzzle,
@@ -60,6 +61,7 @@ import { pickBestIcon, type IconCandidate } from '@/lib/appIcon';
 import {
   internalPageTitle,
   isInternalUrl,
+  isLinkPageUrl,
   EXTENSIONS_URL,
   extensionAddressOf,
   PREFERENCES_URL,
@@ -227,10 +229,12 @@ import {
   InspectorToolbar,
   type DockMode,
 } from '@/components/desktop/apps/InspectorToolbar';
+import { BitcoinPage } from '@/components/desktop/apps/BitcoinPage';
 import { DidPage } from '@/components/desktop/apps/DidPage';
 import { NostrPage } from '@/components/desktop/apps/NostrPage';
 import { ExtensionsPage, type ExtensionsPageProps } from '@/components/desktop/apps/ExtensionsPage';
 import { isExtensionCatalogLoaded, loadExtensionCatalog, subscribeExtensionCatalog } from '@/lib/extensionCatalog';
+import { isBitcoinUri } from '@/lib/bitcoinLinks';
 import { isDidUri } from '@/lib/did';
 import { isNostrUri } from '@/lib/nostrUri';
 import { isTypedAppLink } from '@/lib/schemeLinks';
@@ -264,9 +268,30 @@ const NEW_TAB_URL = 'about:blank';
  * pages (about:preferences) are React overlays with nothing behind them, so
  * their surface parks on about:blank — which also stops whatever page the tab
  * was showing, rather than leaving it running, invisible, under the overlay.
+ *
+ * A guest owns its tab's history, so a page about a link (`nostr:`, `did:`,
+ * `bitcoin:`) is parked at an about:blank that names it, and back and
+ * forward find it there again (`parkedPage`). An <iframe>'s history is the
+ * tab's own, and it reports no load for a new fragment, so it isn't.
  */
 function surfaceUrl(url: string): string {
+  if (isLinkPageUrl(url) && isWebviewAvailable()) return `${NEW_TAB_URL}#${encodeURIComponent(url)}`;
   return isInternalUrl(url) ? NEW_TAB_URL : url;
+}
+
+/**
+ * The page about a link a surface is parked for, by the address it's at.
+ * Only those a web page may open anyway, since one can send itself to any
+ * about:blank it likes: never about:preferences and the like.
+ */
+function parkedPage(address: string): string | null {
+  if (!address.startsWith(`${NEW_TAB_URL}#`)) return null;
+  try {
+    const url = decodeURIComponent(address.slice(NEW_TAB_URL.length + 1));
+    return isLinkPageUrl(url) ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Devtools pane sizing (px): default, minimum, and minimum page size. */
@@ -355,11 +380,10 @@ function createTab(
   const blank = url === NEW_TAB_URL;
   // An internal page (about:preferences) is chrome UI painted over a parked
   // surface, so the tab keeps the internal URL while the surface loads blank.
-  const internal = isInternalUrl(url);
   return {
     id: newTabId(),
     parentId,
-    initialSrc: blank || internal ? NEW_TAB_URL : url,
+    initialSrc: blank ? NEW_TAB_URL : surfaceUrl(url),
     tor,
     address: blank ? '' : url,
     url: blank ? '' : url,
@@ -693,7 +717,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     setCommentsOpen(false);
     if (commentsPage !== null) clearPageCommentDraft(commentsPage);
   }, [commentsPage]);
-  useWindowTitle(activeTab.title ?? hostnameOf(activeTab.url) ?? (isPrivate ? 'Private window' : 'New tab'));
+  useWindowTitle(activeTab.title ?? internalPageTitle(activeTab.url) ?? hostnameOf(activeTab.url) ?? (isPrivate ? 'Private window' : 'New tab'));
   // The onion service the page names, offered while there's a Tor to reach
   // it, and the nsite it names.
   const torStatus = useTorStatus();
@@ -953,7 +977,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
     setActiveId(tab.id);
   }, []);
 
-  const windowTitle = activeTab.title ?? hostnameOf(activeTab.url) ?? (isPrivate ? 'Private window' : 'New tab');
+  const windowTitle = activeTab.title ?? internalPageTitle(activeTab.url) ?? hostnameOf(activeTab.url) ?? (isPrivate ? 'Private window' : 'New tab');
   // Tabs move only among windows of the same kind: private tabs stay private.
   const transfer = useMemo<TabTransferOptions>(
     () => ({
@@ -1380,6 +1404,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           if (event.value) clearLoadError(id);
           break;
         case 'title': {
+          // A parked surface has no title but its own address.
+          if (event.value.startsWith(NEW_TAB_URL)) break;
           updateTab(id, { title: event.value || null });
           // Join the title onto the history entry for the tab's current URL.
           // Private windows and Tor tabs never touch browsing history.
@@ -1406,8 +1432,21 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           // A page can put tracking tokens back with pushState or
           // replaceState, which sends nothing; the address bar, and so what's
           // copied, bookmarked or kept in history, never shows them.
-          const url = stripTrackingParams(event.url);
+          // Never in a Tor tab, where it could only be the page's own doing:
+          // what these pages look up goes out directly.
+          const parked = tabsRef.current.find((t) => t.id === id)?.tor ? null : parkedPage(event.url);
+          const url = parked ?? stripTrackingParams(event.url);
           updateTab(id, (tab) => {
+            if (parked) {
+              return {
+                url: parked,
+                address: parked,
+                canBack: event.canBack,
+                canForward: event.canForward,
+                // Back from another page, whose these were.
+                ...(tab.url === parked ? {} : { title: null, favicon: null, themeColor: null }),
+              };
+            }
             // The surface under an internal page is parked at about:blank, and
             // its own commit must not overwrite the URL the chrome navigated
             // to. Any *other* commit does supersede it - that's how going back
@@ -1575,9 +1614,9 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           break;
         }
         case 'open': {
-          // A nostr: or did: link's page is an internal one, but one a page
-          // may open: it only shows what the link names.
-          if (!isAllowedTabUrl(command.url) && !isNostrUri(command.url) && !isDidUri(command.url)) break;
+          // A nostr:, did: or bitcoin: link's page is an internal one, but one
+          // a page may open: it only shows what the link names.
+          if (!isAllowedTabUrl(command.url) && !isLinkPageUrl(command.url)) break;
           const existing = tabsRef.current;
           // When a page spawns the link (middle-click, target=_blank,
           // window.open) the command carries its opener's WebContents id;
@@ -1835,7 +1874,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   /** `typed`: the user asked for `raw` in the address bar or new-tab page's search box. */
   const navigateTab = useCallback(
     (id: string, raw: string, typed = false) => {
-      // A bitcoin:, mailto: or other app's link opens in that app, as it does
+      // A mailto:, monero: or other app's link opens in that app, as it does
       // clicked in a page, rather than being sent to the search engine. The
       // tab stays where it is, its address back in the bar.
       if (typed && isTypedAppLink(raw)) {
@@ -2566,6 +2605,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             bookmarksPage={tab.url === BOOKMARKS_URL ? bookmarksPage : null}
             nostrUri={isNostrUri(tab.url) && !extensionAddressOf(tab.url) ? tab.url : null}
             didUri={isDidUri(tab.url) ? tab.url : null}
+            bitcoinUri={isBitcoinUri(tab.url) ? tab.url : null}
             // about:extensions, or a nostr: link to one extension on it.
             extensionsPage={tab.url === EXTENSIONS_URL || extensionAddressOf(tab.url) ? tab.url : null}
             installedExtensions={installedExtensions}
@@ -4538,6 +4578,7 @@ const TabSurface = memo(function TabSurface({
   bookmarksPage,
   nostrUri,
   didUri,
+  bitcoinUri,
   extensionsPage,
   installedExtensions,
   onNavigate: onNavigateToUrl,
@@ -4590,6 +4631,8 @@ const TabSurface = memo(function TabSurface({
   nostrUri: string | null;
   /** The did: link this tab is about, or null. */
   didUri: string | null;
+  /** The bitcoin: link this tab is about, or null. */
+  bitcoinUri: string | null;
   /** The URL of the about:extensions page (or a nostr: link to an extension) this tab shows, or null. */
   extensionsPage: string | null;
   /** What about:extensions needs to manage the installed ones. */
@@ -4775,6 +4818,15 @@ const TabSurface = memo(function TabSurface({
       {/* A nostr: link's preview, the same way. */}
       {nostrUri && <NostrPage uri={nostrUri} />}
       {didUri && <DidPage uri={didUri} onOpen={onOpenLink} />}
+      {bitcoinUri && (
+        <BitcoinPage
+          uri={bitcoinUri}
+          active={active}
+          isPrivate={isPrivate}
+          onOpen={(url) => onNavigateToUrl(id, url)}
+          onOpenInTab={onOpenLink}
+        />
+      )}
       {extensionsPage && (
         <ExtensionsPage key={extensionsPage} initial={extensionAddressOf(extensionsPage)} installed={installedExtensions} />
       )}
@@ -5156,7 +5208,7 @@ function TabGlyph({ tab, className }: { tab: Tab; className?: string }) {
     ? Settings
     : tab.url === BOOKMARKS_URL
       ? BookmarkGlyph
-      : tab.url === EXTENSIONS_URL || extensionAddressOf(tab.url) ? Puzzle : isNostrUri(tab.url) ? AtSign : isDidUri(tab.url) ? Fingerprint : Globe;
+      : tab.url === EXTENSIONS_URL || extensionAddressOf(tab.url) ? Puzzle : isNostrUri(tab.url) ? AtSign : isDidUri(tab.url) ? Fingerprint : isBitcoinUri(tab.url) ? Bitcoin : Globe;
   return <Icon className={className} aria-hidden />;
 }
 

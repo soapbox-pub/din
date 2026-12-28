@@ -3,12 +3,12 @@ import { ArrowDownLeft, ArrowUpRight, Bitcoin, Clock, Copy, ExternalLink, Tag } 
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { EmptyState, PillButton, StatusPill, ToolButton } from '@/shared/appChrome';
+import { activityTitle, copyText } from '@/shared/bitcoinActivityText';
+import { amountLabel, amountLines } from '@/shared/bitcoinAmounts';
+import { Money } from '@/shared/BitcoinMoney';
 import { feeRateLabel, txEffect, type TxCoin, type TxDetails } from '@/shared/bitcoinTx';
 import { explorerUrl, type Activity } from '@/shared/esplora';
 import { PanelGroup, PanelNote, PanelRow } from '@/shared/panelWindow';
-import { activityTitle, copyText } from './activityText';
-import { amountLabel, amountLines } from './amounts';
-import { Money } from './Money';
 
 /** What the page needs of the query that looks the transaction up. */
 interface TxQuery {

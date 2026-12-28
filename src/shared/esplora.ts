@@ -116,6 +116,12 @@ export async function fetchActivity(address: string, after?: string, signal?: Ab
   return (Array.isArray(txs) ? txs : []).filter((tx) => typeof tx?.txid === 'string').map((tx) => toActivity(tx, address));
 }
 
+/** Where the page after `last` starts: its first page is the mempool's and up to 25 confirmed; later ones, 25 confirmed. */
+export function nextActivityPage(last: Activity[]): string | undefined {
+  const confirmed = last.filter((a) => a.confirmed);
+  return confirmed.length >= 25 ? confirmed[confirmed.length - 1].txid : undefined;
+}
+
 /** A transaction in full, by its ID. */
 export async function fetchTransaction(txid: string, signal?: AbortSignal): Promise<TxDetails> {
   if (!isTxid(txid)) throw new Error('Not a transaction ID');

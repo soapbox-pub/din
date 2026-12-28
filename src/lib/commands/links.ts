@@ -1,4 +1,4 @@
-import { isClaimableScheme } from '@/lib/schemeLinks';
+import { hasLinkPage, isClaimableScheme } from '@/lib/schemeLinks';
 import { CommandError, type Area, type CommandContext, type SchemeLinksControl } from './types';
 import { command, need, pick } from './util';
 
@@ -25,11 +25,13 @@ export function describeSchemeLinks(links: SchemeLinksControl, scheme: string) {
     text: `${scheme}: ${
       chosen
         ? `${chosen.name}${apps.length > 1 ? ` (of ${apps.map((a) => a.name).join(', ')})` : ''}`
-        : apps.length === 0
-          ? 'no app opens them'
-          : apps.length === 1
-            ? `${apps[0].name}, the only app that opens them`
-            : `ask which of ${apps.map((a) => a.name).join(', ')}`
+        : hasLinkPage(scheme)
+          ? `a page about each in the Web Browser${apps.length > 0 ? `, which offers ${apps.map((a) => a.name).join(', ')}` : ''}`
+          : apps.length === 0
+            ? 'no app opens them'
+            : apps.length === 1
+              ? `${apps[0].name}, the only app that opens them`
+              : `ask which of ${apps.map((a) => a.name).join(', ')}`
     }`,
   };
 }
@@ -39,7 +41,7 @@ export function setSchemeDefault(ctx: CommandContext, scheme: string, query: str
   const links = need(ctx.schemeLinks, 'Links');
   if (query === undefined) {
     links.setDefault(scheme, null);
-    return { text: `${scheme}: links ask again when more than one app opens them` };
+    return { text: hasLinkPage(scheme) ? `${scheme}: links open as a page about each in the Web Browser` : `${scheme}: links ask again when more than one app opens them` };
   }
   const app = pick(links.handlersFor(scheme), query, (a) => [a.id, a.name], `app that opens ${scheme}: links`);
   links.setDefault(scheme, app.id);

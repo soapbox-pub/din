@@ -23,10 +23,11 @@ import { isWebviewAvailable } from '@/lib/isElectron';
  * the Web Browser app, launching a browser window first when none is open.
  *
  * A `mailto:` link opens a new message in Mail, a `magnet:` link the Add
- * window in Torrents, and a link of any other scheme (`bitcoin:`,
- * `monero:`, `xmpp:`, …) the app that opens them, or the one chosen for
- * them, or Open With, which asks which, or says nothing opens it
- * (useSchemeLinks).
+ * window in Torrents, and a link of any other scheme (`monero:`, `xmpp:`,
+ * …) the app that opens them, or the one chosen for them, or Open With,
+ * which asks which, or says nothing opens it (useSchemeLinks). A `bitcoin:`
+ * link opens in the app chosen for them, or else as a page about it in the
+ * Web Browser, with buttons to pay it in an app (src/lib/bitcoinLinks.ts).
  *
  * A `nostr:` link opens in the default app for its kind, or else as a
  * preview in the Web Browser, with buttons to open it in an app. A `blossom:`
@@ -57,7 +58,10 @@ export function useOpenUrl(): (url: string) => void {
         return;
       }
       if (appLinkScheme(rawUrl)) {
-        openSchemeUri(rawUrl);
+        openSchemeUri(rawUrl, (uri) => {
+          if (!hasTabConsumer()) open('web-browser');
+          publishTabCommand({ type: 'open', url: uri });
+        });
         return;
       }
 

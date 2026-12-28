@@ -45,3 +45,23 @@ export function parseBtc(text: string): number | null {
   if (!m || (!m[1] && !m[2])) return null;
   return Number(m[1] || '0') * SATS_PER_BTC + Number((m[2] ?? '').padEnd(8, '0'));
 }
+
+/*
+ * How Din shows an amount: what it's worth in dollars first, and the
+ * bitcoin under or beside it, quieter. Until the price is known (or if it
+ * can't be), the bitcoin takes the dollars' place.
+ */
+
+/** The amount's two lines: the prominent one (dollars, or bitcoin with no price) and the quiet one. */
+export function amountLines(sats: number, price: number | null | undefined, sign = ''): { primary: string; secondary: string } {
+  const abs = Math.abs(sats);
+  return price
+    ? { primary: `${sign}${formatUsd(abs, price)}`, secondary: `${sign}${formatBtc(abs)} BTC` }
+    : { primary: `${sign}${formatBtc(abs)} BTC`, secondary: formatSats(abs) };
+}
+
+/** An amount in one line of text: "$12.34 (0.0002 BTC)". */
+export function amountLabel(sats: number, price: number | null | undefined): string {
+  const { primary, secondary } = amountLines(sats, price);
+  return price ? `${primary} (${secondary})` : primary;
+}

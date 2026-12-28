@@ -1,5 +1,5 @@
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AtSign, Bitcoin, Check, Copy, Link2, Wallet } from 'lucide-react';
+import { AtSign, Check, Copy, Link2, Wallet } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
@@ -250,7 +250,7 @@ function SchemeChooser({ uri, windowId }: { uri: string; windowId: string }) {
   const apps = isClaimableScheme(scheme) ? handlersFor(scheme) : [];
   const [chosenId, setChosenId] = useState<string | null>(null);
   const chosen = apps.find((a) => a.id === chosenId) ?? apps[0];
-  const Icon = scheme === 'bitcoin' ? Bitcoin : scheme === 'monero' ? Wallet : Link2;
+  const Icon = scheme === 'monero' ? Wallet : Link2;
 
   const go = (app: AppDefinition | undefined, always: boolean) => {
     if (!app) return;

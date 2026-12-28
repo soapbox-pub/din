@@ -1,4 +1,4 @@
-import { formatBtc, formatSats, formatUsd, parseBtc, parseUsd, plainUsd } from '@/shared/bitcoinAmounts';
+import { amountLines, formatBtc, parseBtc, parseUsd, plainUsd } from '@/shared/bitcoinAmounts';
 
 export type Unit = 'usd' | 'btc' | 'sats';
 export type Speed = 'fast' | 'normal' | 'slow';
@@ -21,26 +21,6 @@ export function parseAmount(text: string, unit: Unit, price: number | null | und
 export function showAmount(sats: number, unit: Unit, price: number | null | undefined): string {
   if (unit === 'usd') return price ? plainUsd(sats, price) : '';
   return unit === 'btc' ? formatBtc(sats) : String(sats);
-}
-
-/*
- * How Wallet shows an amount: what it's worth in dollars first, and the
- * bitcoin under or beside it, quieter. Until the price is known (or if it
- * can't be), the bitcoin takes the dollars' place.
- */
-
-/** The amount's two lines: the prominent one (dollars, or bitcoin with no price) and the quiet one. */
-export function amountLines(sats: number, price: number | null | undefined, sign = ''): { primary: string; secondary: string } {
-  const abs = Math.abs(sats);
-  return price
-    ? { primary: `${sign}${formatUsd(abs, price)}`, secondary: `${sign}${formatBtc(abs)} BTC` }
-    : { primary: `${sign}${formatBtc(abs)} BTC`, secondary: formatSats(abs) };
-}
-
-/** An amount in one line of text: "$12.34 (0.0002 BTC)". */
-export function amountLabel(sats: number, price: number | null | undefined): string {
-  const { primary, secondary } = amountLines(sats, price);
-  return price ? `${primary} (${secondary})` : primary;
 }
 
 /** A short balance for a sidebar row or a menu: dollars, or bitcoin with no price yet. */

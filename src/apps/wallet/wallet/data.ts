@@ -3,7 +3,7 @@ import { useCallback, useMemo } from 'react';
 import type { Nip07 } from '@/sdk/din';
 import { useDocumentVisible } from '@/sdk/react';
 import { bitcoinAddress } from '@/shared/bitcoin';
-import { fetchActivity, fetchBalance, fetchBtcPrice, fetchFeeRates, fetchTransaction, type Activity } from '@/shared/esplora';
+import { fetchActivity, fetchBalance, fetchBtcPrice, fetchFeeRates, fetchTransaction, nextActivityPage } from '@/shared/esplora';
 
 /** Din's signer, as the app's `window.nostr` (the `nostr` permission). */
 export function signer(): Nip07 {
@@ -60,11 +60,7 @@ export function useActivity(address: string | null) {
     enabled: Boolean(address),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => fetchActivity(address!, pageParam, signal),
-    // Esplora's first page is the mempool's and up to 25 confirmed; later ones, 25 confirmed.
-    getNextPageParam: (last: Activity[]) => {
-      const confirmed = last.filter((a) => a.confirmed);
-      return confirmed.length >= 25 ? confirmed[confirmed.length - 1].txid : undefined;
-    },
+    getNextPageParam: nextActivityPage,
     refetchInterval: visible ? REFRESH_MS : false,
     refetchOnWindowFocus: true,
     staleTime: 10_000,

@@ -121,11 +121,14 @@ address and amount filled in. Native apps whose desktop entry lists
 `x-scheme-handler/<scheme>` and takes a `%u` are started with the link.
 
 Clicking such a link anywhere (a web page, an app, a native app's
-`xdg-open`) opens it in the app that opens them when there's one (Wallet,
-for `bitcoin:`, until another says so: Ditto's manifest names `bitcoin`
-and `monero`); with more, in the one chosen with **Always**, or else in
+`xdg-open`) opens it in the app that opens them when there's one; with more, in the one chosen with **Always**, or else in
 the **Open With** chooser. A link no app opens, of any scheme, opens Open
-With too, which says so and offers to copy it. The choices are changed or
+With too, which says so and offers to copy it. A `bitcoin:` link goes
+straight to an app only when one was chosen with **Always**: otherwise the
+Web Browser shows a page about it, with the address, what the link asks
+for, the balance and transactions, and buttons to open it in Wallet or
+another app (`src/lib/bitcoinLinks.ts`). A handler for `bitcoin` is only
+ever given an address to pay, never `bitcoin:tx:<txid>`. The choices are changed or
 let go of in Settings > Nostr & Storage > Other links, and with `din links
 list` and `din links default monero ditto` (`din wallet links` and `din
 wallet link-default` for `bitcoin:`).

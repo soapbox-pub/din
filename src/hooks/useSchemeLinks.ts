@@ -7,7 +7,8 @@ import { useWindowActions } from '@/contexts/WindowManagerContext';
 import type { AppDefinition } from '@/lib/apps';
 import { launchNativeApp } from '@/lib/nativeApps';
 import { handlerUrl } from '@/lib/nostrUri';
-import { appLinkScheme, isClaimableScheme } from '@/lib/schemeLinks';
+import { parseBitcoinUri } from '@/lib/bitcoinLinks';
+import { appLinkScheme, hasLinkPage, isClaimableScheme } from '@/lib/schemeLinks';
 import { OPEN_WITH_APP_ID, openWithParams } from '@/lib/settingsWindows';
 
 /** App-data key: `computer.din.link-defaults`, the app each scheme opens in ('' to ask). */
@@ -78,14 +79,23 @@ export function useSchemeLinks() {
 
   /**
    * Open a link the way clicking it should: in the app chosen with "Always",
-   * in the only app that opens its scheme (Wallet, for bitcoin:, on its
-   * own), or else in Open With, which asks which, or says no app opens it.
+   * in the only app that opens its scheme, or else in Open With, which asks
+   * which, or says no app opens it. A bitcoin: link nobody chose an app for
+   * opens by `showPage` (the page about it in the Web Browser), as does one
+   * that names a transaction, or no address at all: there's nothing to pay.
    */
   const openSchemeUri = useCallback(
-    (uri: string) => {
+    (uri: string, showPage: (uri: string) => void) => {
       const link = uri.trim();
       const scheme = appLinkScheme(link);
       if (!scheme) return;
+      if (hasLinkPage(scheme)) {
+        const target = parseBitcoinUri(link);
+        const chosen = target?.type === 'address' ? defaultFor(scheme) : undefined;
+        if (chosen && target?.type === 'address') openWith(chosen, target.payUri);
+        else showPage(link);
+        return;
+      }
       const handlers = isClaimableScheme(scheme) ? handlersFor(scheme) : [];
       const app = defaultFor(scheme) ?? (handlers.length === 1 ? handlers[0] : undefined);
       if (app) openWith(app, link);

@@ -1,11 +1,10 @@
 /**
- * How Wallet shows an amount: what it's worth in dollars first, and the
+ * How Wallet and the Web Browser's bitcoin: pages show an amount: what it's worth in dollars first, and the
  * bitcoin under or beside it, quieter. Until the price is known (or if it
  * can't be), the bitcoin takes the dollars' place.
  */
 import { cn } from '@/lib/utils';
-import { formatSats } from '@/shared/bitcoinAmounts';
-import { amountLines } from './amounts';
+import { amountLines, formatSats } from '@/shared/bitcoinAmounts';
 
 /** An amount in a row: dollars on top, bitcoin under them. */
 export function Money({

@@ -14,7 +14,9 @@
  * does it), or a native app whose desktop entry lists
  * `x-scheme-handler/<scheme>`. With one app, a link opens in it; with more,
  * in the one chosen with "Always", or else Open With asks
- * (useSchemeLinks). A link no app opens (or a scheme not on the list) still
+ * (useSchemeLinks). A `bitcoin:` link only goes straight to an app chosen
+ * with "Always": otherwise it opens as a page about it in the Web Browser
+ * (`hasLinkPage`), which offers the apps. A link no app opens (or a scheme not on the list) still
  * opens Open With, which says so and offers to copy it.
  *
  * Only the scheme is checked here; the app that opens a link reads the rest.
@@ -54,6 +56,11 @@ export function isClaimableScheme(scheme: string): boolean {
   return LINK_SCHEMES.includes(scheme) || /^web\+[a-z]{1,32}$/.test(scheme);
 }
 
+/** Whether the Web Browser has a page for a scheme's links, shown unless an app was chosen for them. */
+export function hasLinkPage(scheme: string): boolean {
+  return scheme === 'bitcoin';
+}
+
 /**
  * The scheme (lowercase) of a link for an app to open: one line, not too
  * long, and not a page or anything Din routes itself. Null for anything
@@ -77,14 +84,14 @@ export function appLinkScheme(url: string): string | null {
 /**
  * Whether what was typed into the address bar is a link for an app rather
  * than a page or a search: a `mailto:` or `magnet:` link, or one of a scheme
- * apps may claim. Narrower than a link that was clicked (`appLinkScheme`),
+ * apps may claim, but for a `bitcoin:` link, which is a page. Narrower than a link that was clicked (`appLinkScheme`),
  * since `site:example.com` and `define:word` are searches, and `matrix:8008/`
  * is a host and a port.
  */
 export function isTypedAppLink(text: string): boolean {
   if (isMailtoUrl(text) || isMagnetUrl(text)) return true;
   const scheme = appLinkScheme(text);
-  return scheme !== null && isClaimableScheme(scheme) && !/^[^:]+:(?:\d{1,5}\/|$)/.test(text.trim());
+  return scheme !== null && isClaimableScheme(scheme) && !hasLinkPage(scheme) && !/^[^:]+:(?:\d{1,5}\/|$)/.test(text.trim());
 }
 
 /** How an installed web app or nsite opens links of a scheme. */
@@ -152,10 +159,6 @@ export function describeSchemeLink(uri: string): { scheme: string; title: string
   const target = q === -1 ? body : body.slice(0, q);
   const params = new URLSearchParams(q === -1 ? '' : body.slice(q + 1));
   const decimal = (value: string | null) => (value && /^\d{1,12}(\.\d{1,12})?$/.test(value) ? value : null);
-  if (scheme === 'bitcoin') {
-    const amount = decimal(params.get('amount'));
-    return { scheme, title: amount ? `Pay ${amount} BTC` : 'Bitcoin payment', detail: params.get('label')?.trim() || null, subtitle: target || uri };
-  }
   if (scheme === 'monero') {
     const amount = decimal(params.get('tx_amount'));
     return {

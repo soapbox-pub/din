@@ -13,10 +13,11 @@
  *
  * A `nostr:` URI (src/lib/nostrUri.ts) is one too: a preview of what it names,
  * with buttons to open it in an app. Pages may open those, since they show
- * nothing but what the link points at. So is a `did:` link (src/lib/did.ts),
- * for the same reason.
+ * nothing but what the link points at. So are a `did:` link (src/lib/did.ts)
+ * and a `bitcoin:` one (src/lib/bitcoinLinks.ts), for the same reason.
  */
 
+import { bitcoinPageTitle, isBitcoinUri } from '@/lib/bitcoinLinks';
 import { didWebHost, isDidUri, parseDid } from '@/lib/did';
 import { parseNostrUri } from '@/lib/nostrUri';
 import { middleEllipsis } from '@/lib/utils';
@@ -51,13 +52,19 @@ export function normalizeInternalUrl(input: string): string | null {
   const nostr = parseNostrUri(input);
   if (nostr) return nostr.uri;
   if (isDidUri(input)) return parseDid(input)?.uri ?? input.trim();
+  if (isBitcoinUri(input)) return input.trim().replace(/^bitcoin:/i, 'bitcoin:');
   const candidate = input.trim().toLowerCase().replace(/\/+$/, '');
   return candidate in INTERNAL_PAGES ? candidate : null;
 }
 
+/** Whether a URL is a link the browser has a page about (`nostr:`, `did:`, `bitcoin:`), which web pages may open. */
+export function isLinkPageUrl(url: string): boolean {
+  return parseNostrUri(url) !== null || isDidUri(url) || isBitcoinUri(url);
+}
+
 /** Whether a committed tab URL is an internal page. */
 export function isInternalUrl(url: string): boolean {
-  return url in INTERNAL_PAGES || parseNostrUri(url) !== null || isDidUri(url);
+  return url in INTERNAL_PAGES || isLinkPageUrl(url);
 }
 
 /**
@@ -73,6 +80,7 @@ export function internalPageTitle(url: string): string | null {
     const did = parseDid(url);
     return (did && didWebHost(did)) ?? middleEllipsis(did?.did ?? url, 28);
   }
+  if (isBitcoinUri(url)) return bitcoinPageTitle(url);
   return INTERNAL_PAGES[url]?.title ?? null;
 }
 

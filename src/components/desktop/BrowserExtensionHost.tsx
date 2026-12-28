@@ -76,10 +76,14 @@ export function BrowserExtensionHost() {
         open('torrents', { magnet: command.url.trim() });
         return;
       }
-      // A link of another scheme (bitcoin:, monero:, …) opens in the app
-      // that opens them, or Open With asks, or says nothing does.
+      // A link of another scheme (monero:, xmpp:, …) opens in the app that
+      // opens them, or Open With asks, or says nothing does; a bitcoin: one
+      // in the app chosen for them, or as a page about it beside this one.
       if (command.type === 'open' && appLinkScheme(command.url)) {
-        openSchemeUri(command.url);
+        openSchemeUri(command.url, (uri) => {
+          if (!hasTabConsumer(command)) open('web-browser');
+          publishTabCommand({ ...command, url: uri });
+        });
         return;
       }
       if (command.type === 'open' && isNostrUri(command.url)) {

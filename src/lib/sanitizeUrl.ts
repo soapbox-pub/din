@@ -1,3 +1,4 @@
+import { normalizeBitcoinAddress } from '@/lib/bitcoinLinks';
 import { normalizeInternalUrl } from '@/lib/internalPages';
 import { normalizeNsiteInput, NSITE_PROTOCOL, parseCanonicalNsiteHost } from '@/lib/nsite';
 import { parseNostrUri } from '@/lib/nostrUri';
@@ -198,7 +199,7 @@ export function resolveNavigation(input: string, searchEngineUrl: string): strin
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // The browser's own pages (about:preferences, nostr: links). Returned verbatim: the
+  // The browser's own pages (about:preferences, nostr: and bitcoin: links). Returned verbatim: the
   // caller paints them as chrome UI rather than loading them, so they skip
   // sanitizeNavigationUrl's http/nsite allowlist entirely — and, having no
   // `://`, they would otherwise fall through to a web search below.
@@ -232,6 +233,10 @@ export function resolveNavigation(input: string, searchEngineUrl: string): strin
   // `naddr1…`) is a nostr: link without its scheme.
   const nostr = parseNostrUri(`nostr:${trimmed}`);
   if (nostr) return nostr.uri;
+
+  // And a Bitcoin address, its checksum right, a bitcoin: link without its.
+  const bitcoin = normalizeBitcoinAddress(trimmed);
+  if (bitcoin) return `bitcoin:${bitcoin}`;
 
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
   const isLoopback =

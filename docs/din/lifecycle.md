@@ -183,11 +183,13 @@ Those installed (and, the Assistant, set up and switched on) come back as
 listed. `canOpenApp('assistant')` in `src/shared/launch.ts` asks for one.
 
 The web's `window.open(url)` opens a link into an installed app that owns
-the site, `mailto:` in Mail, `nostr:` in its viewer, `bitcoin:` in Wallet
-(or the app chosen for them), `monero:` and other schemes' links in the
+the site, `mailto:` in Mail, `nostr:` in its viewer, `bitcoin:` in the
+app chosen for them, `monero:` and other schemes' links in the
 app that opens them (or Open With, which says when none does), and anything else in
 the Web Browser, a `blossom:` link (BUD-10) among them, which shows its file,
-and a `did:` link, which shows what the identifier's document says. Like a `noopener` open, it returns no window; `_self`,
+a `did:` link, which shows what the identifier's document says, and a `bitcoin:`
+link with no app chosen, which shows the address (or `bitcoin:tx:<txid>`,
+the transaction) and offers the apps that pay it. Like a `noopener` open, it returns no window; `_self`,
 `_parent` and `_top` navigate the app's own page.
 
 An app's windows reach each other: a `BroadcastChannel` carries messages

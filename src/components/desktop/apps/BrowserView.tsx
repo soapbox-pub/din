@@ -485,7 +485,7 @@ const WebviewSurface = forwardRef<BrowserViewHandle, BrowserViewProps>(
           onFavicons={onFaviconChange}
           onThemeColor={onThemeColorChange}
           onNavigate={(url, current, canBack, canForward) => {
-            if (url === 'about:blank') paintBlank();
+            if (/^about:blank(#|$)/.test(url)) paintBlank();
             // A page-source view commits its inner URL; only the current URL
             // has the `view-source:` prefix the tab must keep.
             onNavigate?.(

@@ -6218,10 +6218,11 @@ function hardenGuestSession(s: Electron.Session, { prompts }: { prompts: boolean
     }
     // A nostr: link (NIP-21) opens in the app the user chose for its kind,
     // or as a preview in a tab beside the page (src/hooks/useNostrLinks.ts);
-    // a did: link as a page about it, the same way (src/lib/did.ts);
+    // a did: link as a page about it, the same way (src/lib/did.ts), and a
+    // bitcoin: link in the app chosen for them or as a page about it;
     // a mailto: link opens a new message in Mail, a magnet: link the Add
     // window in Torrents, and a link of any other scheme Chromium leaves to
-    // the system (bitcoin:, monero:, tel:, ...) the app that opens them, or
+    // the system (monero:, tel:, ...) the app that opens them, or
     // Open With, which asks which or says none does (src/lib/schemeLinks.ts
     // decides which schemes an app may take). Not from Tor's session: the
     // preview reaches relays directly, and a torrent's peers and the apps
@@ -8835,7 +8836,7 @@ app.on('web-contents-created', (_event, contents) => {
     const keepAppHome = (event: Electron.Event, url: string) => {
       if (appOrigin && appOriginOf(url) === appOrigin) return;
       event.preventDefault();
-      if (/^(https?|nsite):\/\//i.test(url) || /^(blossom|did):/i.test(url)) {
+      if (/^(https?|nsite):\/\//i.test(url) || /^(blossom|did|bitcoin):/i.test(url)) {
         sendToShell('crx:openTab', { url, openerWcId: contents.id });
       }
     };
@@ -8928,10 +8929,10 @@ app.on('web-contents-created', (_event, contents) => {
       // Plain http too, as a tab may load it: a site on localhost or the
       // local network, or an onion service (what a Tor tab opens stays in Tor).
       /^(https?|nsite):\/\//i.test(url) ||
-      // A Blossom link, served by Din (electron/blossom.mts), or a did: link,
-      // which the browser has a page for, but not from Tor's tabs: what they
+      // A Blossom link, served by Din (electron/blossom.mts), or a did: or
+      // bitcoin: link, which the browser has a page for, but not from Tor's tabs: what they
       // look up goes out directly.
-      (/^(blossom|did):/i.test(url) && contents.session !== torBrowserSession()) ||
+      (/^(blossom|did|bitcoin):/i.test(url) && contents.session !== torBrowserSession()) ||
       // Extension pages may open their own kind; a web page may not, since the
       // shell's fresh tab would skip Chromium's web_accessible_resources check.
       (/^chrome-extension:\/\//i.test(url) && contents.getURL().startsWith('chrome-extension://'))
@@ -9073,11 +9074,11 @@ app.on('web-contents-created', (_event, contents) => {
     const openLink = (url: string, disposition: string) => {
       // What a tab can load (isAllowedTabUrl): plain http too, since the
       // user picked it (a dev server's images, say), and nsite: pages'.
-      // A did: link's page looks its document up directly, so not from Tor's.
+      // A did: or bitcoin: link's page looks it up directly, so not from Tor's.
       if (
         /^(https?|nsite|chrome-extension):\/\//i.test(url) ||
         /^blossom:/i.test(url) ||
-        (/^did:/i.test(url) && contents.session !== torBrowserSession())
+        (/^(did|bitcoin):/i.test(url) && contents.session !== torBrowserSession())
       ) {
         // "Open link/image in new tab" (disposition 'default') opens in the
         // background like Chrome; "Open link in new window" opens a browser

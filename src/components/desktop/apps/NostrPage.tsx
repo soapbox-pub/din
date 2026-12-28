@@ -1,21 +1,8 @@
 import { useMemo, useState } from 'react';
-import { AtSign, Check, ChevronDown, Copy, ExternalLink, Pin } from 'lucide-react';
+import { AtSign, Check, Copy } from 'lucide-react';
 
-import { AppIcon } from '@/shared/AppIcon';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { OpenInApp } from '@/components/desktop/apps/OpenInApp';
 import { EmbeddedEvent } from '@/components/EmbeddedEvent';
-import { Button } from '@/components/ui/button';
 import { EmptyState, ToolButton } from '@/shared/appChrome';
 import { toolIcon } from '@/shared/appChromeStyles';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -45,15 +32,13 @@ export function NostrPage({ uri }: { uri: string }) {
   const kind = event?.kind ?? knownKind(target);
   const apps = handlersFor(kind);
   const current = defaultFor(kind);
-  // The one to offer first: the default, or the only app there is.
-  const primary = current ?? (apps.length === 1 ? apps[0] : undefined);
   const kindLabel = kind === null ? null : getKindLabel(kind);
 
   // A profile no relay has is still somebody: draw the face and the npub.
   const shown: DraftEvent | null =
     event ?? (target.type === 'profile' && !isPending ? { kind: 0, content: '{}', tags: [], pubkey: target.pubkey } : null);
 
-  const open = (app: AppDefinition, always = false) => {
+  const open = (app: AppDefinition, always: boolean) => {
     if (always && kind !== null) setDefault(kind, app.id);
     openWith(app, parsed.uri);
   };
@@ -119,56 +104,12 @@ export function NostrPage({ uri }: { uri: string }) {
         )}
 
         {apps.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {primary && (
-              <Button onClick={() => open(primary)}>
-                <AppIcon icon={primary.icon} className="size-4 rounded-sm" />
-                Open in {primary.name}
-              </Button>
-            )}
-            {/* Which app, as a menu: each opens it once, or from Always for every link of its kind. */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant={primary ? 'outline' : 'default'}>
-                  <ExternalLink aria-hidden />
-                  Open With
-                  <ChevronDown className="opacity-70" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-64">
-                {apps.map((app) => (
-                  <DropdownMenuItem key={app.id} onSelect={() => open(app)}>
-                    <AppIcon icon={app.icon} web={app.web} className="size-5 shrink-0 rounded" />
-                    <span className="min-w-0 flex-1 truncate">{app.name}</span>
-                    {current?.id === app.id && <Check className="text-ink-accent" aria-hidden />}
-                  </DropdownMenuItem>
-                ))}
-                {kind !== null && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>
-                        <Pin aria-hidden />
-                        Always Open {kindLabel ? `${kindLabel} Links` : 'These Links'} In
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="w-56">
-                        <DropdownMenuRadioGroup value={current?.id ?? ''} onValueChange={(id) => {
-                          const app = apps.find((a) => a.id === id);
-                          if (app) open(app, true);
-                        }}>
-                          {apps.map((app) => (
-                            <DropdownMenuRadioItem key={app.id} value={app.id}>
-                              {app.name}
-                            </DropdownMenuRadioItem>
-                          ))}
-                        </DropdownMenuRadioGroup>
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          <OpenInApp
+            apps={apps}
+            current={current}
+            always={kind === null ? null : kindLabel ? `${kindLabel} Links` : 'These Links'}
+            onOpen={open}
+          />
         ) : (
           <p className="px-1 text-sm text-muted-foreground">
             No app on this computer opens {kindLabel ? `${kindLabel.toLowerCase()} links` : 'nostr: links'}. Apps

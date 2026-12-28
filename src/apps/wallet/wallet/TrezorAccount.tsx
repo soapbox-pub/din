@@ -27,12 +27,13 @@ import {
   type TrezorPlan,
   type TrezorSendStage,
 } from '@/shared/trezorWallet';
-import { ActivityRow, RowsSkeleton } from './Activity';
-import { copyText } from './activityText';
+import { ActivityRow, RowsSkeleton } from '@/shared/BitcoinActivity';
+import { copyText } from '@/shared/bitcoinActivityText';
+import { amountLabel, amountLines } from '@/shared/bitcoinAmounts';
+import { BalanceHero, Money } from '@/shared/BitcoinMoney';
 import { AmountField } from './AmountField';
-import { amountLabel, amountLines, SPEEDS, type Speed } from './amounts';
+import { SPEEDS, type Speed } from './amounts';
 import { usePrice } from './data';
-import { BalanceHero, Money } from './Money';
 import { TransactionView } from './Transaction';
 import { useBlockbookFees, useRefreshTrezor, useTrezorAccount, useTrezorBridge, useTrezorTransaction, useTrezorUtxos } from './trezor';
 import { TrezorConfirmBar } from './TrezorPrompts';
