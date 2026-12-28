@@ -139,6 +139,7 @@ import { stripTrackingParams } from '@/lib/trackingParams';
 import { anchorOf, requestShare } from '@/lib/share';
 import { VIDEO_SHARE_KEY, videoShareAlternatives } from '@/lib/videoShare';
 import { normalizeThemeColor, themeColorTokens, untintedSource, untintedTokens } from '@/lib/themeColor';
+import { useOpenUrl } from '@/hooks/useOpenUrl';
 import { useToast } from '@/hooks/useToast';
 import { useNsiteIcon } from '@/hooks/useNsiteIcon';
 import { useLocalStorage } from '@/hooks/useLocalStorage';
@@ -229,6 +230,7 @@ import { NostrPage } from '@/components/desktop/apps/NostrPage';
 import { ExtensionsPage, type ExtensionsPageProps } from '@/components/desktop/apps/ExtensionsPage';
 import { isExtensionCatalogLoaded, loadExtensionCatalog, subscribeExtensionCatalog } from '@/lib/extensionCatalog';
 import { isNostrUri } from '@/lib/nostrUri';
+import { isTypedAppLink } from '@/lib/schemeLinks';
 import { findDevicePreset, type DevicePreset } from '@/lib/devicePresets';
 import { cleanPrintingError, printPage } from '@/lib/printing';
 
@@ -522,6 +524,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // DevTools windows - lives in <UndockedDevToolsReconciler /> below.
   const { close: closeWindow, open: openWindow, focus: focusWindow } =
     useWindowActions();
+  const openUrl = useOpenUrl();
   const setTitlebar = useWindowTitlebar();
   const [initial] = useState(() => {
     // A window opened for a tab dragged out of another one.
@@ -1159,6 +1162,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   const predictNavigation = useMemo(() => {
     if (isPrivate || !browserBridge) return undefined;
     return (text: string) => {
+      if (isTypedAppLink(text)) return;
       const url = resolveNavigation(historyDestination(historyRef.current, text) ?? text, getSearchEngine().url);
       if (url && /^https?:\/\//i.test(url) && !isOnionUrl(url)) browserBridge.preconnect(url);
     };
@@ -1826,6 +1830,14 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   /** `typed`: the user asked for `raw` in the address bar or new-tab page's search box. */
   const navigateTab = useCallback(
     (id: string, raw: string, typed = false) => {
+      // A bitcoin:, mailto: or other app's link opens in that app, as it does
+      // clicked in a page, rather than being sent to the search engine. The
+      // tab stays where it is, its address back in the bar.
+      if (typed && isTypedAppLink(raw)) {
+        updateTab(id, (tab) => ({ address: tab.url }));
+        openUrl(raw.trim());
+        return;
+      }
       const destination = resolveNavigation(historyDestination(historyRef.current, raw) ?? raw, getSearchEngine().url);
       if (!destination) return;
       // Tracking tokens never reach the site or the address bar.
@@ -1868,7 +1880,7 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
       }
       else typedUrls.current.delete(id);
     },
-    [updateTab, clearLoadError, webviewMode, recordVisit, userscriptsBridge, promptUserscriptInstall, isPrivate],
+    [updateTab, clearLoadError, webviewMode, recordVisit, userscriptsBridge, promptUserscriptInstall, isPrivate, openUrl],
   );
 
   // A page went to or from an onion site, which the main process stopped so

@@ -20,6 +20,9 @@
  * Only the scheme is checked here; the app that opens a link reads the rest.
  */
 
+import { isMailtoUrl } from '@/lib/mailto';
+import { isMagnetUrl } from '@/lib/torrents';
+
 /**
  * The schemes apps may claim: the HTML spec's safelist for
  * `registerProtocolHandler` (less `mailto` and `magnet`, which Din's own
@@ -69,6 +72,19 @@ export function appLinkScheme(url: string): string | null {
   // A host and a port (`tel:5551234` is a phone number, though).
   if (!isClaimableScheme(scheme) && /^\d*(?:[/?#]|$)/.test(match[2])) return null;
   return scheme;
+}
+
+/**
+ * Whether what was typed into the address bar is a link for an app rather
+ * than a page or a search: a `mailto:` or `magnet:` link, or one of a scheme
+ * apps may claim. Narrower than a link that was clicked (`appLinkScheme`),
+ * since `site:example.com` and `define:word` are searches, and `matrix:8008/`
+ * is a host and a port.
+ */
+export function isTypedAppLink(text: string): boolean {
+  if (isMailtoUrl(text) || isMagnetUrl(text)) return true;
+  const scheme = appLinkScheme(text);
+  return scheme !== null && isClaimableScheme(scheme) && !/^[^:]+:(?:\d{1,5}\/|$)/.test(text.trim());
 }
 
 /** How an installed web app or nsite opens links of a scheme. */
