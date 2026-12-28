@@ -119,6 +119,7 @@ import {
   responseHeader,
   siteLocationResponse,
 } from './site-locations.mts';
+import { linkHeader, schemaLinkResponse, setupJsonSchemas } from './json-schema.mts';
 import { registerCursorHandlers } from './cursor.mts';
 import { registerMouseHandlers } from './mouse.mts';
 import { registerAccessibilityHandlers } from './accessibility.mts';
@@ -4527,7 +4528,8 @@ const WINDOW_SIZE_PRELOAD = path.join(import.meta.dirname, 'window-size-preload.
 
 /**
  * Absolute path to the session preload that shows a JSON response indented
- * and colored, in place of Chromium's plain text. Every page gets it.
+ * and colored, in place of Chromium's plain text, with what its schema says of
+ * its fields (see electron/json-schema.mts). Every page gets it.
  */
 const JSON_PRELOAD = path.join(import.meta.dirname, 'json-preload.cjs');
 
@@ -8245,9 +8247,10 @@ app.whenReady().then(async () => {
     beforeRequest: (s, details) => (s === torBrowserSession() ? onionRequest(details) : null),
     assertShellSender,
     sendToShell,
-    onTopLevelResponse: (url, coop, onionLocation, nsiteLocation) => {
+    onTopLevelResponse: (url, coop, onionLocation, nsiteLocation, link) => {
       topLevelResponse(browserSession(), url, coop);
       siteLocationResponse(url, onionLocation, nsiteLocation);
+      schemaLinkResponse(browserSession(), url, link);
     },
   });
 
@@ -8259,9 +8262,16 @@ app.whenReady().then(async () => {
     isWebGuest: (contents) => isGuest(contents) && isBrowserTabSession(contents.session),
     assertShellSender,
     sendToShell,
-    onTopLevelResponse: (_s, url, headers) => {
+    onTopLevelResponse: (s, url, headers) => {
       siteLocationResponse(url, responseHeader(headers, 'onion-location'), responseHeader(headers, 'nsite-location'));
+      schemaLinkResponse(s, url, linkHeader(headers));
     },
+  });
+
+  // What a JSON page's schema says of its fields (electron/json-schema.mts).
+  setupJsonSchemas({
+    isWebGuest: (contents) => isGuest(contents) && isBrowserTabSession(contents.session),
+    isTorSession: (s) => s === torBrowserSession(),
   });
 
   // Sites the user limited for their own sake (electron/site-limits.mts).

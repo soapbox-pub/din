@@ -1151,6 +1151,13 @@ came (`electron/json-preload.cjs`). One with too many values to color is
 indented alone, and one over 20 MB, or not valid, is left as Chromium shows
 it.
 
+Where the response names its JSON Schema, in a `Link` header with
+`rel="describedby"` or a `$schema` of its own, the properties the schema
+describes are underlined, and say what they are when pointed at. The schema
+is fetched by the main process (`electron/json-schema.mts`), without cookies
+and within limits, and parsed only in the page's own sandboxed renderer:
+neither it nor the page naming it is trusted.
+
 ### Assistant
 
 The Assistant app, the menu bar's robot, and Super+A (a prompt from

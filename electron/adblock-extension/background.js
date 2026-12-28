@@ -228,7 +228,8 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 
 // Every top-level response's COOP goes to the pop-up blocker (popups.mts),
 // and its Onion-Location and Nsite-Location to the address bar
-// (site-locations.mts), blocking on or off: a session.webRequest listener
+// (site-locations.mts), and its Link to a JSON page's schema
+// (json-schema.mts), blocking on or off: a session.webRequest listener
 // there would switch this one off. Electron
 // doesn't fire onHeadersReceived here; onResponseStarted, with the same
 // headers, it does.
@@ -236,11 +237,13 @@ chrome.webRequest.onResponseStarted.addListener(
   (details) => {
     if (details.statusCode >= 300 && details.statusCode < 400) return;
     const header = (name) => details.responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value ?? null;
+    const links = details.responseHeaders?.filter((h) => h.name.toLowerCase() === 'link').map((h) => h.value ?? '');
     dinAdblock.reportDocument(
       details.url,
       header('cross-origin-opener-policy'),
       header('onion-location'),
       header('nsite-location'),
+      links?.length ? links.join(', ') : null,
     );
   },
   { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] },

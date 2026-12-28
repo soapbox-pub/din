@@ -40,9 +40,10 @@ if (location.origin === EXTENSION_ORIGIN) {
      * @param {string | null} coop its Cross-Origin-Opener-Policy header
      * @param {string | null} onionLocation its Onion-Location header
      * @param {string | null} nsiteLocation its Nsite-Location header
+     * @param {string | null} link its Link headers, as one
      */
-    reportDocument: (url, coop, onionLocation, nsiteLocation) =>
-      ipcRenderer.send('adblock-ext:document', url, coop, onionLocation, nsiteLocation),
+    reportDocument: (url, coop, onionLocation, nsiteLocation, link) =>
+      ipcRenderer.send('adblock-ext:document', url, coop, onionLocation, nsiteLocation, link),
 
     /**
      * The Referer for a YouTube embed framed by an installed nsite or a Din
