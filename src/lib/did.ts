@@ -11,7 +11,7 @@
  * are only offered through {@link didLinkUrl}.
  */
 
-import { base58 } from '@scure/base';
+import { base58, base64urlnopad } from '@scure/base';
 import { nip19 } from 'nostr-tools';
 import { z } from 'zod';
 
@@ -25,7 +25,7 @@ export { didDocumentUrl, didWebHost, isDidUri, parseDid, type ParsedDid } from '
 // Keys
 // ---------------------------------------------------------------------------
 
-/** A public key written as a multikey (`z6Mk…`), decoded. */
+/** A public key written as a multikey (`z6Mk…`, or `uoC…` for a post-quantum one), decoded. */
 export interface Multikey {
   /** Its type, as people call it: `Ed25519`. */
   type: string;
@@ -35,10 +35,12 @@ export interface Multikey {
   encryption: boolean;
   /** The same key as Nostr writes it, for a secp256k1 one. */
   npub: string | null;
+  /** One of the post-quantum types, which did:key writes and names its own way. */
+  postQuantum: boolean;
 }
 
 /** Multicodec's public key types, with each one's length in bytes (null when it varies). */
-const KEY_TYPES: Record<number, { type: string; length: number | null }> = {
+const KEY_TYPES: Record<number, { type: string; length: number | null; postQuantum?: true }> = {
   0xe7: { type: 'secp256k1', length: 33 },
   0xea: { type: 'BLS12-381 G1', length: 48 },
   0xeb: { type: 'BLS12-381 G2', length: 96 },
@@ -48,14 +50,22 @@ const KEY_TYPES: Record<number, { type: string; length: number | null }> = {
   0x1201: { type: 'P-384', length: 49 },
   0x1202: { type: 'P-521', length: 67 },
   0x1205: { type: 'RSA', length: null },
+  0x1210: { type: 'ML-DSA-44', length: 1312, postQuantum: true },
+  0x1211: { type: 'ML-DSA-65', length: 1952, postQuantum: true },
+  0x1212: { type: 'ML-DSA-87', length: 2592, postQuantum: true },
+  0x1220: { type: 'SLH-DSA-SHA2-128s', length: 32, postQuantum: true },
 };
 
-/** Decode a base58btc multikey, or null for anything else, or a type Din doesn't know. */
+/**
+ * Decode a multikey, in base58btc (`z…`) or unpadded base64url (`u…`), or null
+ * for anything else, or a type Din doesn't know.
+ */
 export function parseMultikey(multibase: string): Multikey | null {
-  if (!multibase.startsWith('z') || multibase.length > 2048) return null;
+  // An ML-DSA-87 key is 3,459 characters.
+  if (!/^[zu]/.test(multibase) || multibase.length > 4096) return null;
   let bytes: Uint8Array;
   try {
-    bytes = base58.decode(multibase.slice(1));
+    bytes = (multibase[0] === 'z' ? base58 : base64urlnopad).decode(multibase.slice(1));
   } catch {
     return null;
   }
@@ -71,7 +81,21 @@ export function parseMultikey(multibase: string): Multikey | null {
     encryption: known.type === 'X25519',
     // Nostr's keys are secp256k1's without the byte for which half they're in.
     npub: known.type === 'secp256k1' ? nip19.npubEncode(hex.slice(2)) : null,
+    postQuantum: known.postQuantum === true,
   };
+}
+
+/**
+ * The key a did:key is, with its multibase as written, or null for one that
+ * isn't valid. The method gives each type one encoding, so that a key has one
+ * did:key: base64url for the post-quantum types, base58btc for the rest. A
+ * version number may come before the key (`did:key:1:z6Mk…`).
+ */
+export function parseDidKey(parsed: ParsedDid): { multibase: string; key: Multikey } | null {
+  const multibase = /^(?:0*[1-9]\d*:)?([^:]+)$/.exec(parsed.id)?.[1];
+  const key = multibase ? parseMultikey(multibase) : null;
+  if (!multibase || !key || multibase[0] !== (key.postQuantum ? 'u' : 'z')) return null;
+  return { multibase, key };
 }
 
 // ---------------------------------------------------------------------------
@@ -110,12 +134,13 @@ export type DidResolution =
   | { status: 'missing' | 'deactivated' | 'unreadable' | 'mismatch' };
 
 /** The document a did:key stands for, which its method derives from the key. */
-export function didKeyDocument(did: string, multikey: string, key: Multikey): Record<string, unknown> {
-  const id = `${did}#${multikey}`;
+export function didKeyDocument(did: string, multibase: string, key: Multikey): Record<string, unknown> {
+  // A post-quantum key is too long to say twice, so its fragment is fixed.
+  const id = `${did}#${key.postQuantum ? 'vm' : multibase}`;
   return {
-    '@context': ['https://www.w3.org/ns/did/v1', 'https://w3id.org/security/multikey/v1'],
+    '@context': ['https://www.w3.org/ns/did/v1.1'],
     id: did,
-    verificationMethod: [{ id, type: 'Multikey', controller: did, publicKeyMultibase: multikey }],
+    verificationMethod: [{ id, type: 'Multikey', controller: did, publicKeyMultibase: multibase }],
     ...(key.encryption
       ? { keyAgreement: [id] }
       : { authentication: [id], assertionMethod: [id], capabilityDelegation: [id], capabilityInvocation: [id] }),

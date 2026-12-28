@@ -9,6 +9,7 @@ import {
   didLinkUrl,
   didWebHost,
   parseDid,
+  parseDidKey,
   parseMultikey,
   resolveDid,
   serviceEndpoints,
@@ -42,10 +43,10 @@ export function DidPage({ uri, onOpen }: { uri: string; onOpen: (url: string) =>
       </EmptyState>
     );
   } else if (parsed.method === 'key') {
-    const key = parseMultikey(parsed.id);
-    title = key ? `${key.type} public key` : 'Public key';
-    body = key ? (
-      <KeyDetails parsed={parsed} multikey={key} onOpen={onOpen} />
+    const found = parseDidKey(parsed);
+    title = found ? `${found.key.type} public key` : 'Public key';
+    body = found ? (
+      <KeyDetails parsed={parsed} multibase={found.multibase} multikey={found.key} onOpen={onOpen} />
     ) : (
       <EmptyState>This did:key isn't a public key Din can read. Part of it may be missing, or its type may be a newer one.</EmptyState>
     );
@@ -84,7 +85,8 @@ export function DidPage({ uri, onOpen }: { uri: string; onOpen: (url: string) =>
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="font-[family-name:var(--font-title)] text-2xl font-semibold tracking-tight break-words">{title}</h1>
-            <p className="font-mono text-sm break-all text-muted-foreground">{parsed?.did ?? uri}</p>
+            {/* A post-quantum did:key runs to thousands of characters; Copy has it all. */}
+            <p className="line-clamp-3 font-mono text-sm break-all text-muted-foreground">{parsed?.did ?? uri}</p>
           </div>
           <CopyButton label="Copy DID" value={parsed?.did ?? uri} />
         </header>
@@ -95,9 +97,19 @@ export function DidPage({ uri, onOpen }: { uri: string; onOpen: (url: string) =>
 }
 
 /** A did:key: the key it is, and the document that stands for it. */
-function KeyDetails({ parsed, multikey, onOpen }: { parsed: ParsedDid; multikey: Multikey; onOpen: (url: string) => void }) {
+function KeyDetails({
+  parsed,
+  multibase,
+  multikey,
+  onOpen,
+}: {
+  parsed: ParsedDid;
+  multibase: string;
+  multikey: Multikey;
+  onOpen: (url: string) => void;
+}) {
   const { npub } = multikey;
-  const json = JSON.stringify(didKeyDocument(parsed.did, parsed.id, multikey), null, 2);
+  const json = JSON.stringify(didKeyDocument(parsed.did, multibase, multikey), null, 2);
   return (
     <>
       <PanelGroup heading="Key" note="A did:key is the public key itself, so there’s nothing to look up, and it can never change.">
@@ -252,7 +264,7 @@ function ValueRow({
   linked?: boolean;
 }) {
   const shown = (
-    <span className="font-mono text-xs break-all">
+    <span className="line-clamp-4 font-mono text-xs break-all">
       {href && onOpen ? (
         <button
           type="button"
