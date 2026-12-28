@@ -255,8 +255,9 @@ export function setupJsonSchemas(options: {
     return url && /^https?:$/.test(url.protocol) ? { url, frameToken: frame.frameToken } : null;
   };
 
-  // The page's schema: what its header names, or its own "$schema".
-  ipcMain.handle('json-schema:open', async (event, own: unknown): Promise<SchemaFile | null> => {
+  // The page's schema: what its header names, or its own "$schema"; and the
+  // part of the file that's it, where the address has one (#/$defs/info).
+  ipcMain.handle('json-schema:open', async (event, own: unknown): Promise<(SchemaFile & { fragment: string }) | null> => {
     const asking = pageOf(event);
     if (!asking) return null;
     const contents = event.sender;
@@ -279,8 +280,9 @@ export function setupJsonSchemas(options: {
     if (!url || /(^|\.)json-schema\.org$/.test(url.hostname)) return null;
     page.deadline = Date.now() + TOTAL_MS;
     const file = await fetchFile(s, options.isTorSession(s), asking.url.origin, page, url, () => true);
-    if (file) page.origins = new Set([url.origin, new URL(file.url).origin]);
-    return file;
+    if (!file || !address) return null;
+    page.origins = new Set([url.origin, new URL(file.url).origin]);
+    return { ...file, fragment: new URL(address, asking.url.href).hash };
   });
 
   // Another file the page's schema refers to.

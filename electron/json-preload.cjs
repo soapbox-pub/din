@@ -472,10 +472,12 @@ class Schemas {
   /**
    * @param {unknown} json
    * @param {File} root
+   * @param {string} fragment the part of it that's the JSON's schema ("#/$defs/info"), or "" for all of it
    */
-  constructor(json, root) {
+  constructor(json, root, fragment) {
     this.json = json;
     this.root = root;
+    this.fragment = fragment;
     this.steps = STEPS;
     /** Every file by the addresses it goes by; null for one that couldn't be had. @type {Map<string, File | null>} */
     this.files = new Map();
@@ -611,7 +613,9 @@ class Schemas {
     /** @type {Applied[]} */
     let applied = [];
     if (!up) {
-      applied = [{ schema: this.root.root, file: this.root, maybe: false }];
+      // A part that isn't there says nothing, rather than the whole file something wrong.
+      const start = this.refer(this.fragment || '#', this.root);
+      if (start) applied = [{ ...start, maybe: false }];
     } else {
       for (const { schema, file, maybe } of this.at(up)) {
         /** @type {unknown} */
@@ -925,11 +929,12 @@ async function explain(json, keys, formatted, link) {
       return null;
     }
   };
-  const root = read(await ipcRenderer.invoke('json-schema:open', typeof named === 'string' && !Array.isArray(json) ? named : null));
+  const got = await ipcRenderer.invoke('json-schema:open', typeof named === 'string' && !Array.isArray(json) ? named : null);
+  const root = read(got);
   if (!root) return;
-  const schemas = new Schemas(json, root);
+  const schemas = new Schemas(json, root, got.fragment);
   schemas.add(root.url, root);
-  link.href = root.url;
+  link.href = root.url + got.fragment;
   link.hidden = false;
 
   /** @type {Map<HTMLElement, { place: Place, name: string }>} */
