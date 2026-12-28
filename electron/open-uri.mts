@@ -9,6 +9,7 @@
 // origin, or as a tab in the Web Browser. A nostr: link opens in the app
 // chosen for its kind, or as a preview with an "Open with" choice; a
 // blossom: link (BUD-10) as a tab showing the file (electron/blossom.mts); a
+// did: link as a tab about the identifier (src/lib/did.ts); a
 // magnet: link in Torrents; a link of another scheme (bitcoin:, monero:,
 // ...) in the app that opens them, or Open With (src/lib/schemeLinks.ts).
 //

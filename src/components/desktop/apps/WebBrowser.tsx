@@ -11,6 +11,7 @@ import {
   ChevronUp,
   Download,
   FileCode,
+  Fingerprint,
   FolderOpen,
   Globe,
   History,
@@ -226,9 +227,11 @@ import {
   InspectorToolbar,
   type DockMode,
 } from '@/components/desktop/apps/InspectorToolbar';
+import { DidPage } from '@/components/desktop/apps/DidPage';
 import { NostrPage } from '@/components/desktop/apps/NostrPage';
 import { ExtensionsPage, type ExtensionsPageProps } from '@/components/desktop/apps/ExtensionsPage';
 import { isExtensionCatalogLoaded, loadExtensionCatalog, subscribeExtensionCatalog } from '@/lib/extensionCatalog';
+import { isDidUri } from '@/lib/did';
 import { isNostrUri } from '@/lib/nostrUri';
 import { isTypedAppLink } from '@/lib/schemeLinks';
 import { findDevicePreset, type DevicePreset } from '@/lib/devicePresets';
@@ -899,6 +902,8 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
   // A new-tab tile's right-click menu opens its site in a background tab, or
   // in a window of its own.
   const openTabInBackground = useCallback((url: string) => void openTab(url, false), [openTab]);
+  /** A link on one of the browser's own pages, in a tab beside it. */
+  const openLinkInTab = useCallback((url: string) => void openTab(url, true, null, activeIdRef.current), [openTab]);
   const openInNewWindow = useCallback(
     (url: string) =>
       openWindow('web-browser', {
@@ -1570,9 +1575,9 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
           break;
         }
         case 'open': {
-          // A nostr: link's preview is an internal page, but one a page may
-          // open: it only shows what the link names.
-          if (!isAllowedTabUrl(command.url) && !isNostrUri(command.url)) break;
+          // A nostr: or did: link's page is an internal one, but one a page
+          // may open: it only shows what the link names.
+          if (!isAllowedTabUrl(command.url) && !isNostrUri(command.url) && !isDidUri(command.url)) break;
           const existing = tabsRef.current;
           // When a page spawns the link (middle-click, target=_blank,
           // window.open) the command carries its opener's WebContents id;
@@ -2560,12 +2565,14 @@ export function WebBrowser({ windowId, params }: AppComponentProps) {
             preferences={tab.url === PREFERENCES_URL ? preferences : null}
             bookmarksPage={tab.url === BOOKMARKS_URL ? bookmarksPage : null}
             nostrUri={isNostrUri(tab.url) && !extensionAddressOf(tab.url) ? tab.url : null}
+            didUri={isDidUri(tab.url) ? tab.url : null}
             // about:extensions, or a nostr: link to one extension on it.
             extensionsPage={tab.url === EXTENSIONS_URL || extensionAddressOf(tab.url) ? tab.url : null}
             installedExtensions={installedExtensions}
             onNavigate={navigateTab}
             onPredict={predictNavigation}
             onOpenTab={openTabInBackground}
+            onOpenLink={openLinkInTab}
             onOpenWindow={isPrivate ? undefined : openInNewWindow}
             // Only render a docked pane for bottom/right; 'window' hosts its
             // own pane in a separate desktop window.
@@ -4530,11 +4537,13 @@ const TabSurface = memo(function TabSurface({
   preferences,
   bookmarksPage,
   nostrUri,
+  didUri,
   extensionsPage,
   installedExtensions,
   onNavigate: onNavigateToUrl,
   onPredict,
   onOpenTab,
+  onOpenLink,
   onOpenWindow,
   dock,
   deviceId,
@@ -4579,6 +4588,8 @@ const TabSurface = memo(function TabSurface({
   bookmarksPage: BookmarksPageProps | null;
   /** The nostr: link this tab previews, or null. */
   nostrUri: string | null;
+  /** The did: link this tab is about, or null. */
+  didUri: string | null;
   /** The URL of the about:extensions page (or a nostr: link to an extension) this tab shows, or null. */
   extensionsPage: string | null;
   /** What about:extensions needs to manage the installed ones. */
@@ -4589,6 +4600,8 @@ const TabSurface = memo(function TabSurface({
   onPredict?: (raw: string) => void;
   /** Open a URL in a new background tab / a new window (from the new-tab page). */
   onOpenTab: (url: string) => void;
+  /** Open a link on the browser's own page (a did: link's) in a tab beside it. */
+  onOpenLink: (url: string) => void;
   onOpenWindow?: (url: string) => void;
   /** Docked pane position, or null when not docked in this surface. */
   dock: 'bottom' | 'right' | null;
@@ -4761,6 +4774,7 @@ const TabSurface = memo(function TabSurface({
       {bookmarksPage && <BookmarksPage {...bookmarksPage} />}
       {/* A nostr: link's preview, the same way. */}
       {nostrUri && <NostrPage uri={nostrUri} />}
+      {didUri && <DidPage uri={didUri} onOpen={onOpenLink} />}
       {extensionsPage && (
         <ExtensionsPage key={extensionsPage} initial={extensionAddressOf(extensionsPage)} installed={installedExtensions} />
       )}
@@ -5142,7 +5156,7 @@ function TabGlyph({ tab, className }: { tab: Tab; className?: string }) {
     ? Settings
     : tab.url === BOOKMARKS_URL
       ? BookmarkGlyph
-      : tab.url === EXTENSIONS_URL || extensionAddressOf(tab.url) ? Puzzle : isNostrUri(tab.url) ? AtSign : Globe;
+      : tab.url === EXTENSIONS_URL || extensionAddressOf(tab.url) ? Puzzle : isNostrUri(tab.url) ? AtSign : isDidUri(tab.url) ? Fingerprint : Globe;
   return <Icon className={className} aria-hidden />;
 }
 

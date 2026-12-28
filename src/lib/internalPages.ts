@@ -13,10 +13,13 @@
  *
  * A `nostr:` URI (src/lib/nostrUri.ts) is one too: a preview of what it names,
  * with buttons to open it in an app. Pages may open those, since they show
- * nothing but what the link points at.
+ * nothing but what the link points at. So is a `did:` link (src/lib/did.ts),
+ * for the same reason.
  */
 
+import { didWebHost, isDidUri, parseDid } from '@/lib/did';
 import { parseNostrUri } from '@/lib/nostrUri';
+import { middleEllipsis } from '@/lib/utils';
 import { APP_KIND, isKnownExtension } from '@/lib/extensionCatalog';
 import type { PackageAddress } from '@/lib/themePackages';
 
@@ -47,13 +50,14 @@ const NOSTR_TITLES = { profile: 'Nostr profile', event: 'Nostr event', address: 
 export function normalizeInternalUrl(input: string): string | null {
   const nostr = parseNostrUri(input);
   if (nostr) return nostr.uri;
+  if (isDidUri(input)) return parseDid(input)?.uri ?? input.trim();
   const candidate = input.trim().toLowerCase().replace(/\/+$/, '');
   return candidate in INTERNAL_PAGES ? candidate : null;
 }
 
 /** Whether a committed tab URL is an internal page. */
 export function isInternalUrl(url: string): boolean {
-  return url in INTERNAL_PAGES || parseNostrUri(url) !== null;
+  return url in INTERNAL_PAGES || parseNostrUri(url) !== null || isDidUri(url);
 }
 
 /**
@@ -65,6 +69,10 @@ export function internalPageTitle(url: string): string | null {
   if (extensionAddressOf(url)) return INTERNAL_PAGES[EXTENSIONS_URL].title;
   const nostr = parseNostrUri(url);
   if (nostr) return NOSTR_TITLES[nostr.target.type];
+  if (isDidUri(url)) {
+    const did = parseDid(url);
+    return (did && didWebHost(did)) ?? middleEllipsis(did?.did ?? url, 28);
+  }
   return INTERNAL_PAGES[url]?.title ?? null;
 }
 

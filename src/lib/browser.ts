@@ -263,6 +263,11 @@ export interface BrowserBridge {
    * its site extractors claims it. No request is made; false without yt-dlp.
    */
   isVideoPage(url: string): Promise<boolean>;
+  /**
+   * Fetch the document of a did:web or did:plc (electron/did.mts): its
+   * server's status and body, unread. Rejects when it can't be reached.
+   */
+  fetchDidDocument(did: string): Promise<{ status: number; body: string }>;
   /** Float a playing video from this tab or return it to the page. */
   setPictureInPicture(wcId: number, exit: boolean): Promise<boolean>;
   /**

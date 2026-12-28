@@ -7,6 +7,7 @@ import { appLinkScheme } from '@/lib/schemeLinks';
 import { sanitizeNavigationUrl } from '@/lib/sanitizeUrl';
 import { isNsiteUrl } from '@/lib/nsite';
 import { isNostrUri } from '@/lib/nostrUri';
+import { isDidUri } from '@/lib/did';
 import { isBlossomUri } from '@/lib/blossomUri';
 import { isMailtoUrl } from '@/lib/mailto';
 import { isMagnetUrl } from '@/lib/torrents';
@@ -30,7 +31,8 @@ import { isWebviewAvailable } from '@/lib/isElectron';
  * A `nostr:` link opens in the default app for its kind, or else as a
  * preview in the Web Browser, with buttons to open it in an app. A `blossom:`
  * link (BUD-10) opens as a tab showing its file, which Din fetches and checks
- * against its hash (electron/blossom.mts).
+ * against its hash (electron/blossom.mts), and a `did:` link as a tab about
+ * the identifier (src/lib/did.ts).
  *
  * Outside the Electron shell (plain-browser build) the in-app browser can't
  * host webviews, so the link defers to the host browser via `window.open`.
@@ -65,6 +67,13 @@ export function useOpenUrl(): (url: string) => void {
           if (!hasTabConsumer()) open('web-browser');
           publishTabCommand({ type: 'open', url: uri });
         });
+        return;
+      }
+
+      // The browser's own page too.
+      if (isDidUri(rawUrl)) {
+        if (!hasTabConsumer()) open('web-browser');
+        publishTabCommand({ type: 'open', url: rawUrl.trim() });
         return;
       }
 

@@ -3,8 +3,8 @@
  * the apps that open them.
  *
  * Din routes a few schemes itself: http(s) and nsite pages, `nostr:` by
- * event kind (src/lib/nostrUri.ts), `blossom:` files, `mailto:` in Mail and
- * `magnet:` in Torrents. Every other scheme on the list below opens in
+ * event kind (src/lib/nostrUri.ts), `blossom:` files, `did:` identifiers
+ * (src/lib/did.ts), `mailto:` in Mail and `magnet:` in Torrents. Every other scheme on the list below opens in
  * whichever app says it does: a built-in app, an installed web app or nsite
  * with the standard manifest member,
  *
@@ -36,7 +36,7 @@ export const LINK_SCHEMES: readonly string[] = [
 
 /** Schemes Din routes itself, or that are never a link to hand to an app. */
 const NOT_APP_LINKS = new Set([
-  'http', 'https', 'nsite', 'nostr', 'nostrconnect', 'blossom', 'mailto', 'magnet',
+  'http', 'https', 'nsite', 'nostr', 'nostrconnect', 'blossom', 'did', 'mailto', 'magnet',
   'javascript', 'vbscript', 'data', 'blob', 'file', 'filesystem', 'about', 'view-source',
   'chrome', 'chrome-extension', 'chrome-untrusted', 'devtools', 'ws', 'wss',
   'app', 'din', 'din+file', 'widget',

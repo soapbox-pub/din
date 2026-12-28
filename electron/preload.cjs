@@ -3983,6 +3983,13 @@ expose('browser', {
   preconnect: (url) => ipcRenderer.send('browser:preconnect', url),
 
   /**
+   * Fetch the document of a did:web or did:plc (electron/did.mts), as its
+   * server's status and body.
+   * @param {string} did
+   */
+  fetchDidDocument: (did) => ipcRenderer.invoke('browser:fetchDidDocument', did),
+
+  /**
    * The search engine the user chose for the Web Browser, for a page's
    * right-click "Search ... for": its name, and its results page with `%s`
    * where the query goes.
