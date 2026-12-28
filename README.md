@@ -1148,8 +1148,8 @@ offer to stop it showing more.
 A response that's JSON by its content type is shown indented and colored,
 folding, with Raw and Copy in a bar above it, where Chromium shows it as it
 came (`electron/json-preload.cjs`). One with too many values to color is
-indented alone, and one over 20 MB, or not valid, is left as Chromium shows
-it.
+indented alone, one over 20 MB opens as Raw until Formatted is pressed, and one
+over 50 MB, or not valid, is left as Chromium shows it.
 
 Where the response names its JSON Schema, in a `Link` header with
 `rel="describedby"` or a `$schema` of its own, the properties the schema

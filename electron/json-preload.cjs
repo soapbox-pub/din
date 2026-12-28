@@ -15,7 +15,8 @@
 //
 // Every value is a few elements, so a response over COLOR_LIMIT characters or
 // COLOR_VALUES values is indented as one piece of text, uncolored; over
-// FORMAT_LIMIT it's left as Chromium shows it, as is one that isn't valid.
+// FORMAT_LIMIT it's shown as it came until Formatted is pressed. One over
+// SHOW_LIMIT, or that isn't valid, is left as Chromium shows it.
 //
 // It's drawn from the isolated world, with a constructed stylesheet and no
 // markup made from strings: the response's Content-Security-Policy, often
@@ -36,6 +37,7 @@ const { ipcRenderer } = require('electron');
 const COLOR_LIMIT = 2_000_000;
 const COLOR_VALUES = 75_000;
 const FORMAT_LIMIT = 20_000_000;
+const SHOW_LIMIT = 50_000_000;
 /** Objects inside objects past this are laid out as text: elements nested as deep overflow Blink's stack. */
 const COLOR_DEPTH = 100;
 /** An array of plain values stays on one line up to this many characters, as a Nostr event's tags read best. */
@@ -969,7 +971,7 @@ async function explain(json, keys, formatted, link) {
 function show() {
   const raw = document.body?.querySelector('pre');
   const source = raw?.textContent;
-  if (!raw || !source || source.length > FORMAT_LIMIT) return false;
+  if (!raw || !source || source.length > SHOW_LIMIT) return false;
   /** @type {unknown} */
   let json;
   try {
@@ -977,15 +979,21 @@ function show() {
   } catch {
     return false;
   }
-  /** @type {string[]} */
-  const tokens = source.match(TOKENS) ?? [];
+  const tokens = () => /** @type {string[]} */ (source.match(TOKENS) ?? []);
 
   const formatted = document.createElement('pre');
-  const values = tokens.length / 2;
   /** @type {{ element: HTMLElement, place: Place, name: string }[]} */
   const keys = [];
-  const elements = source.length <= COLOR_LIMIT && values <= COLOR_VALUES ? draw(tokens, keys) : null;
-  formatted.append(elements ?? chunks(indent(tokens)));
+  let foldable = false;
+  let drawn = false;
+  const format = () => {
+    drawn = true;
+    const parts = tokens();
+    const elements = source.length <= COLOR_LIMIT && parts.length / 2 <= COLOR_VALUES ? draw(parts, keys) : null;
+    if (!elements) keys.length = 0;
+    formatted.append(elements ?? chunks(indent(parts)));
+    foldable = folds().length > 0;
+  };
   formatted.dataset.view = '';
   raw.dataset.view = '';
 
@@ -1003,10 +1011,9 @@ function show() {
     // The outermost too, which Collapse all leaves open.
     formatted.querySelectorAll('.din-json-fold').forEach((fold) => setOpen(fold, true));
   });
-  const foldable = folds().length > 0;
-
   /** @param {boolean} asRaw */
   const view = (asRaw) => {
+    if (!asRaw && !drawn) format();
     raw.hidden = !asRaw;
     formatted.hidden = asRaw;
     showFormatted.setAttribute('aria-pressed', String(!asRaw));
@@ -1022,7 +1029,7 @@ function show() {
     const put = (event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      event.clipboardData?.setData('text/plain', raw.hidden ? indent(tokens) : source);
+      event.clipboardData?.setData('text/plain', raw.hidden ? indent(tokens()) : source);
     };
     window.addEventListener('copy', put, { capture: true, once: true });
     const copied = document.execCommand('copy');
@@ -1038,7 +1045,7 @@ function show() {
   schema.hidden = true;
 
   bar.append(showFormatted, showRaw, document.createElement('span'), schema, collapse, expand, copy);
-  view(false);
+  view(source.length > FORMAT_LIMIT);
 
   formatted.addEventListener('click', (event) => {
     const fold = event.target instanceof Element ? event.target.closest('.din-json-fold') : null;
@@ -1056,7 +1063,7 @@ function show() {
 
   document.body.classList.add('din-json');
   document.body.prepend(bar, formatted);
-  if (elements && keys.length) explain(json, keys, formatted, schema).catch(() => {});
+  if (keys.length) explain(json, keys, formatted, schema).catch(() => {});
   return true;
 }
 
@@ -1065,11 +1072,12 @@ if (window === window.top && /^(?:application|text)\/(?:[^;]+\+)?json$/i.test(do
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(CSS);
   document.adoptedStyleSheets.push(sheet);
-  document.addEventListener(
-    'DOMContentLoaded',
-    () => {
-      if (!show()) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet);
-    },
-    { once: true },
-  );
+  const start = () => {
+    if (!show()) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet);
+  };
+  // A page that may run no scripts (Content-Security-Policy: sandbox) gets its
+  // preloads only once Din runs something in it, when it's loaded already
+  // (startPreloads in main.mts).
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  else start();
 }

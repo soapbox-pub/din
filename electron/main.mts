@@ -4691,6 +4691,20 @@ function isEphemeralBrowserSession(s: Electron.Session): boolean {
   return s === privateBrowserSession() || s === torBrowserSession();
 }
 
+/**
+ * Have a page's preloads run even where the page may run no scripts
+ * (Content-Security-Policy: sandbox). Chromium makes such a page no script
+ * context, which is what starts them, until something of Din's asks for one;
+ * a JSON response sent that way would be left as plain text
+ * (json-preload.cjs). The page's own scripts stay blocked, and so is this
+ * one, which is only there to ask; anywhere else it does nothing.
+ */
+function startPreloads(contents: Electron.WebContents): void {
+  contents.on('dom-ready', () => {
+    contents.executeJavaScript('0').catch(() => {});
+  });
+}
+
 /** Send an event to the shell renderer, if it's still alive. */
 function sendToShell(channel: string, payload?: unknown): void {
   if (shellWindow && !shellWindow.webContents.isDestroyed()) {
@@ -8882,6 +8896,7 @@ app.on('web-contents-created', (_event, contents) => {
     attachAdblock(contents);
     // Limited sites, in installed apps' windows as in tabs.
     attachSiteLimits(contents);
+    startPreloads(contents);
   }
   if (isBrowserTabSession(contents.session) && !isAppWindow && !isExtensionPageGuest) {
     // The onion service and nsite the page names, for the address bar
