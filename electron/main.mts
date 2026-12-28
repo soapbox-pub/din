@@ -4526,6 +4526,12 @@ const CHROME_APP_PRELOAD = path.join(import.meta.dirname, 'chrome-app-preload.cj
 const WINDOW_SIZE_PRELOAD = path.join(import.meta.dirname, 'window-size-preload.cjs');
 
 /**
+ * Absolute path to the session preload that shows a JSON response indented
+ * and colored, in place of Chromium's plain text. Every page gets it.
+ */
+const JSON_PRELOAD = path.join(import.meta.dirname, 'json-preload.cjs');
+
+/**
  * Absolute path to the session preload that sends web pages' print() to
  * Din's print dialog (see electron/printing.mts). Every page gets it, in
  * every frame.
@@ -7793,6 +7799,7 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-permissions', type: 'frame', filePath: PERMISSIONS_PRELOAD });
     s.registerPreloadScript({ id: 'din-chrome-app', type: 'frame', filePath: CHROME_APP_PRELOAD });
     s.registerPreloadScript({ id: 'din-window-size', type: 'frame', filePath: WINDOW_SIZE_PRELOAD });
+    s.registerPreloadScript({ id: 'din-json', type: 'frame', filePath: JSON_PRELOAD });
     s.registerPreloadScript({ id: 'din-print', type: 'frame', filePath: PRINT_PRELOAD });
     s.registerPreloadScript({ id: 'din-page-dialogs', type: 'frame', filePath: PAGE_DIALOGS_PRELOAD });
     s.registerPreloadScript({ id: 'din-screen-share', type: 'frame', filePath: SCREEN_SHARE_PRELOAD });

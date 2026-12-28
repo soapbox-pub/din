@@ -1145,6 +1145,12 @@ and the dialog is drawn over that tab or web app window alone
 Leaving the page answers Cancel, and after a page's first dialog the next
 offer to stop it showing more.
 
+A response that's JSON by its content type is shown indented and colored,
+folding, with Raw and Copy in a bar above it, where Chromium shows it as it
+came (`electron/json-preload.cjs`). One with too many values to color is
+indented alone, and one over 20 MB, or not valid, is left as Chromium shows
+it.
+
 ### Assistant
 
 The Assistant app, the menu bar's robot, and Super+A (a prompt from
