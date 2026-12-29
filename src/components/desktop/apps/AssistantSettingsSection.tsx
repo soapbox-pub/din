@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Loader2, MessageSquareText, Palette, Phone, Play, RotateCw, Square, Trash2, Zap } from 'lucide-react';
+import { AppWindow, ArrowUpCircle, AudioLines, Bot, CircleAlert, Download, Folder, Headphones, Loader2, MessageSquareText, Palette, Phone, Play, RotateCw, Square, Trash2, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -393,6 +393,7 @@ function VoiceSettings() {
         )
       )}
       <RealtimeCallsSetting />
+      <ListenToCallsSetting />
       {speech.available && <MyVoiceSetting />}
     </div>
   );
@@ -427,6 +428,32 @@ function RealtimeCallsSetting() {
         className="shrink-0"
         checked={config.phoneAssistantRealtime}
         onCheckedChange={(on) => updateConfig((c) => ({ ...c, phoneAssistantRealtime: on }))}
+      />
+    </div>
+  );
+}
+
+/** Hear the Assistant's calls from the start, as `din settings phone.assistant-listen` does. */
+function ListenToCallsSetting() {
+  const { config, updateConfig } = useAppContext();
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <SettingsToken icon={Headphones} />
+        <div className="min-w-0">
+          <Label htmlFor="assistant-listen-calls" className="text-sm font-normal">
+            Listen to the Assistant’s calls
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            Each call it makes plays here from the start. The other side can’t hear you. You can also turn this on or off during a call.
+          </p>
+        </div>
+      </div>
+      <Switch
+        id="assistant-listen-calls"
+        className="shrink-0"
+        checked={config.phoneAssistantListen}
+        onCheckedChange={(on) => updateConfig((c) => ({ ...c, phoneAssistantListen: on }))}
       />
     </div>
   );

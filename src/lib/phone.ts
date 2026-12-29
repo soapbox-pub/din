@@ -152,6 +152,8 @@ export interface PhoneCallLine {
 export interface PhoneCallAgent {
   /** What it's calling for, as the user put it. */
   goal: string;
+  /** It talks through OpenAI's GPT-Live, rather than on this computer. */
+  realtime: boolean;
   status: 'waiting' | 'listening' | 'thinking' | 'speaking' | 'done';
   /** What it needs to know from the user before it goes on. */
   question: string | null;
@@ -181,6 +183,8 @@ export interface PhoneCall {
   /** Where its sound is. */
   audio: 'computer' | 'phone' | 'moving';
   muted: boolean;
+  /** The user is listening in on the Assistant's call, on the speakers. */
+  listening: boolean;
   agent: PhoneCallAgent | null;
   /** What went wrong, in words for the user. */
   error: string | null;
@@ -201,6 +205,8 @@ export interface PhoneDialOptions {
   realtime?: boolean;
   /** GPT-Live's voice, by its name (LIVE_VOICES), when it's real time. */
   liveVoice?: string;
+  /** The user listens in on the Assistant's call from the start. */
+  listen?: boolean;
 }
 
 /**
@@ -224,6 +230,8 @@ export interface PhoneBridge {
   /** Press keys in a call. */
   sendTones(callId: string, tones: string): Promise<void>;
   setMuted(callId: string, muted: boolean): Promise<void>;
+  /** Hear both sides of the Assistant's call on this computer, or stop; the other side can't hear the user. */
+  setListening(callId: string, listening: boolean): Promise<void>;
   /** Move a call's sound between the phone and this computer. */
   moveCall(callId: string, to: 'phone' | 'computer'): Promise<void>;
   /** Take a call over from the Assistant. */
@@ -263,7 +271,7 @@ export interface PhoneBridge {
 }
 
 /** What Messages has of it (`din.system.phone`): the messages, not calls, adding, disconnecting or forgetting phones, or their files. */
-export type PhoneAppBridge = Omit<PhoneBridge, 'calls' | 'dial' | 'answer' | 'hangUp' | 'hold' | 'sendTones' | 'setMuted' | 'moveCall' | 'takeOver' | 'guide' | 'onCalls' | 'add' | 'disconnect' | 'forget' | 'setReceiveFiles' | 'setFillCodes' | 'cancelReceive' | 'onReceive'>;
+export type PhoneAppBridge = Omit<PhoneBridge, 'calls' | 'dial' | 'answer' | 'hangUp' | 'hold' | 'sendTones' | 'setMuted' | 'setListening' | 'moveCall' | 'takeOver' | 'guide' | 'onCalls' | 'add' | 'disconnect' | 'forget' | 'setReceiveFiles' | 'setFillCodes' | 'cancelReceive' | 'onReceive'>;
 
 declare global {
   interface Dinos {

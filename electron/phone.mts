@@ -746,7 +746,7 @@ function dialArg(v: unknown): PhoneDialOptions {
   if (realtime !== undefined && realtime !== null && typeof realtime !== 'boolean') throw new Error('That call can’t be made.');
   const liveVoice = text('liveVoice', 32);
   if (liveVoice !== undefined && !/^[a-z]+$/.test(liveVoice)) throw new Error('That call can’t be made.');
-  return { goal: text('goal', 8000), voice: text('voice', 64), model: text('model', 200), realtime: realtime === true, liveVoice };
+  return { goal: text('goal', 8000), voice: text('voice', 64), model: text('model', 200), realtime: realtime === true, liveVoice, listen: given.listen === true };
 }
 
 function callArg(id: unknown): string {
@@ -809,6 +809,7 @@ export function registerPhoneHandlers(options: Deps): void {
   handle('phone:hold', (id) => phoneCalls.hold(callArg(id)));
   handle('phone:sendTones', (id, tones) => phoneCalls.sendTones(callArg(id), String(tones)));
   handle('phone:setMuted', (id, muted) => phoneCalls.setMuted(callArg(id), muted === true));
+  handle('phone:setListening', (id, on) => phoneCalls.setListening(callArg(id), on === true));
   handle('phone:moveCall', (id, to) => phoneCalls.moveCall(callArg(id), to === 'phone' ? 'phone' : 'computer'));
   handle('phone:takeOver', (id) => phoneCalls.takeOver(callArg(id)));
   handle('phone:guide', (id, text) => {

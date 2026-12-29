@@ -349,6 +349,8 @@ export interface AppConfig {
    * without one, they're made on this computer in phoneAssistantVoice.
    */
   phoneAssistantRealtime: boolean;
+  /** The Assistant's calls play on this computer from the start, for the user to listen in. */
+  phoneAssistantListen: boolean;
 }
 
 export type AssistantSpeakReplies = 'never' | 'dictated' | 'always';

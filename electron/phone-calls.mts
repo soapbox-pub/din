@@ -15,9 +15,10 @@
 // while there's such a call. phone-audio.mts takes it from there.
 //
 // A call can be the Assistant's to make: the user watches, tells it things,
-// and can take it over. It talks through OpenAI's GPT-Live, which hears and
-// speaks at once (phone-live.mts), when the user has connected OpenAI and
-// wants real-time calls, or else on this computer (phone-agent.mts).
+// can listen in on it, and can take it over. It talks through OpenAI's
+// GPT-Live, which hears and speaks at once (phone-live.mts), when the user
+// has connected OpenAI and wants real-time calls, or else on this computer
+// (phone-agent.mts).
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -332,9 +333,9 @@ function current(callId: string): Live {
 
 const ongoing = (): Live[] => calls.filter((c) => c.call.state !== 'ended');
 
-function add(call: Omit<PhoneCall, 'id' | 'startedAt' | 'answeredAt' | 'endedAt' | 'muted' | 'agent' | 'error'>, gateway: string, path: string | null): Live {
+function add(call: Omit<PhoneCall, 'id' | 'startedAt' | 'answeredAt' | 'endedAt' | 'muted' | 'listening' | 'agent' | 'error'>, gateway: string, path: string | null): Live {
   const live: Live = {
-    call: { ...call, id: randomUUID(), startedAt: Date.now(), answeredAt: null, endedAt: null, muted: false, agent: null, error: null },
+    call: { ...call, id: randomUUID(), startedAt: Date.now(), answeredAt: null, endedAt: null, muted: false, listening: false, agent: null, error: null },
     gateway,
     path,
     audio: null,
@@ -401,6 +402,7 @@ function ended(live: Live, error: string | null = null): void {
   if (call.state === 'ended') return;
   call.state = 'ended';
   call.endedAt = Date.now();
+  call.listening = false;
   call.error ??= error;
   if (live.soundTimer) clearTimeout(live.soundTimer);
   if (live.ringTimer) clearTimeout(live.ringTimer);
@@ -446,6 +448,7 @@ function soundChanged(g: Gateway): void {
     live.audio = null;
     live.call.audio = 'phone';
     live.call.here = false;
+    live.call.listening = false;
     if (live.agent && !live.call.agent?.takenOver) live.agent.stop(true);
     void refuseSound(live.gateway, true).catch(() => {});
     emit();
@@ -460,6 +463,11 @@ async function openSound(live: Live): Promise<void> {
   const audio = new CallAudio(g.address, mode);
   live.audio = audio;
   void audio.setMuted(live.call.muted);
+  audio.setListening(live.call.listening);
+  audio.onListenLost = () => {
+    live.call.listening = false;
+    emit();
+  };
   live.call.audio = 'moving';
   emit();
   try {
@@ -533,6 +541,7 @@ export async function dial(phone: CallPhone, given: string, options: PhoneDialOp
       ? new LiveAgent({ goal, callee, voice: options.liveVoice }, hooks, key)
       : new PhoneAgent({ goal, callee, voice: options.voice, model: options.model }, hooks);
     call.agent = live.agent.state;
+    call.listening = options.listen === true;
     live.ringTimer = setTimeout(() => {
       if (call.state !== 'active') void hangUp(call.id).then(() => (call.error = 'Nobody answered.')).catch(() => {});
     }, RING_MS);
@@ -562,6 +571,8 @@ export async function answer(callId: string): Promise<void> {
     for (const c of ongoing()) {
       if (c === live || !c.audio) continue;
       // One link carries every call's sound: this one has it now.
+      c.audio.setListening(false);
+      c.call.listening = false;
       live.audio = c.audio;
       c.audio = null;
       live.call.audio = 'computer';
@@ -600,6 +611,15 @@ export async function setMuted(callId: string, muted: boolean): Promise<void> {
   emit();
 }
 
+/** Hear the Assistant's call on the speakers, both sides of it, or stop. The other side can't hear the user. */
+export function setListening(callId: string, listening: boolean): void {
+  const live = current(callId);
+  if (!live.agent || live.call.agent?.takenOver) throw new Error('The Assistant isn’t on that call.');
+  live.call.listening = listening;
+  live.audio?.setListening(listening);
+  emit();
+}
+
 export async function moveCall(callId: string, to: 'phone' | 'computer'): Promise<void> {
   const live = current(callId);
   const g = gateways.get(live.gateway);
@@ -625,6 +645,7 @@ export async function moveCall(callId: string, to: 'phone' | 'computer'): Promis
   live.audio?.close();
   live.audio = null;
   live.call.here = false;
+  live.call.listening = false;
   live.call.audio = 'phone';
   emit();
   await refuseSound(live.gateway, true);
@@ -637,6 +658,7 @@ export async function takeOver(callId: string): Promise<void> {
   if (!live.agent || live.call.agent?.takenOver) return;
   if (live.ringTimer) clearTimeout(live.ringTimer);
   live.agent.stop(true);
+  live.call.listening = false;
   if (live.audio) {
     live.audio.close();
     live.audio = null;

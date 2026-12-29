@@ -11,7 +11,7 @@ import { cleanPhoneError, formatAddress } from '@/shared/phone';
  * Calls on the user's phones (electron/phone-calls.mts): one coming in shows
  * a notification to answer or decline it here, one missed says so, and a
  * call made or answered here opens the Phone window, with other sound paused
- * while the user talks. The Assistant's question during a call it's making
+ * while the user talks, or listens to the Assistant's. The Assistant's question during a call it's making
  * is a notification to answer in, and how the call went is another, unless
  * the Phone window is open to show them.
  */
@@ -102,9 +102,9 @@ function follow(ctx: SessionContext, phone: PhoneBridge): () => void {
     }
     before = next;
 
-    // The user is talking here: whatever is playing waits.
-    const talking = list.some((c) => c.here && isOngoing(c) && c.state !== 'incoming' && c.audio !== 'phone' && !isAssistants(c));
-    if (talking) release ??= holdMedia();
+    // The user is talking here, or listening in: whatever is playing waits.
+    const hearing = list.some((c) => c.here && isOngoing(c) && c.state !== 'incoming' && c.audio !== 'phone' && (c.listening || !isAssistants(c)));
+    if (hearing) release ??= holdMedia();
     else {
       release?.();
       release = null;

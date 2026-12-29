@@ -111,4 +111,5 @@ export const AppConfigSchema = z.object({
   speechVoice: z.string(),
   phoneAssistantVoice: z.enum(['din', 'mine']),
   phoneAssistantRealtime: z.boolean(),
+  phoneAssistantListen: z.boolean(),
 }) satisfies z.ZodType<AppConfig>;

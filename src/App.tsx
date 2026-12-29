@@ -132,6 +132,7 @@ const defaultConfig: AppConfig = {
   speechVoice: '',
   phoneAssistantVoice: 'din',
   phoneAssistantRealtime: true,
+  phoneAssistantListen: false,
 };
 
 export function App() {

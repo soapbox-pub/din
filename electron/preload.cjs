@@ -2605,7 +2605,7 @@ const phone = {};
 for (const method of [
   'state', 'conversations', 'messages', 'contacts', 'send', 'markRead', 'deleteConversation', 'refresh', 'disconnect', 'add', 'forget',
   'setReceiveFiles', 'setFillCodes', 'cancelReceive',
-  'calls', 'dial', 'answer', 'hangUp', 'hold', 'sendTones', 'setMuted', 'moveCall', 'takeOver', 'guide',
+  'calls', 'dial', 'answer', 'hangUp', 'hold', 'sendTones', 'setMuted', 'setListening', 'moveCall', 'takeOver', 'guide',
 ]) {
   phone[method] = (...args) => ipcRenderer.invoke(`phone:${method}`, ...args);
 }

@@ -39,16 +39,22 @@ export function subscribeCalls(listener: () => void): () => void {
 }
 
 /**
- * OpenAI is connected with an API key, so the Assistant's calls can go
- * through GPT-Live (electron/phone-live.mts finds the key the same way).
+ * Why the Assistant's calls can't go through GPT-Live, or null when they can:
+ * OpenAI is connected with an API key (electron/phone-live.mts finds it the
+ * same way).
  */
-export async function canCallRealtime(): Promise<boolean> {
-  try {
-    return hasOpenAIKey(await assistantApi.integrations());
-  } catch {
-    return false;
-  }
+export async function whyNotRealtime(): Promise<string | null> {
+  return realtimeProblem(await assistantApi.integrations().catch(() => undefined));
 }
+
+/** The same, from OpenCode's providers; undefined when they couldn't be read. */
+export function realtimeProblem(integrations: readonly IntegrationInfo[] | undefined): string | null {
+  if (!integrations) return 'Din couldn’t check whether OpenAI is connected';
+  return hasOpenAIKey(integrations) ? null : 'OpenAI isn’t connected with an API key';
+}
+
+/** Said before a call that was to be in real time and won't be. */
+export const notRealtime = (problem: string): string => `Made on this computer, not in real time: ${problem}.`;
 
 /** Among OpenCode's providers, OpenAI connected with an API key, as real-time calls need. */
 export function hasOpenAIKey(integrations: readonly IntegrationInfo[]): boolean {

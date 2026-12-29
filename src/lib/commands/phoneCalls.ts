@@ -1,5 +1,5 @@
 import { getPhoneDesktopBridge, LIVE_VOICES, type PhoneCall, type PhoneDevice } from '@/lib/phone';
-import { callName, callTranscript, canCallRealtime, describeCall, getCalls, isNumber, isOngoing, matchPeople, subscribeCalls } from '@/lib/phoneCalls';
+import { callName, callTranscript, describeCall, getCalls, isAssistants, isNumber, isOngoing, matchPeople, notRealtime, subscribeCalls, whyNotRealtime } from '@/lib/phoneCalls';
 import { callVoice, getSpeechState, hasMyVoice, refreshSpeech, removeMyVoice, setMyVoice, speak } from '@/lib/speech';
 import { CALL_VOICE_SAMPLE, MY_VOICE } from '@/shared/myVoice';
 import { formatAddress, phoneDigits } from '@/shared/phone';
@@ -74,9 +74,9 @@ function finished(id: string, ctx: CommandContext): Promise<PhoneCall> {
 
 function summary(c: PhoneCall) {
   return {
-    id: c.id, name: callName(c), number: c.number, phone: c.phoneName, state: c.state, outgoing: c.outgoing, audio: c.audio, muted: c.muted,
+    id: c.id, name: callName(c), number: c.number, phone: c.phoneName, state: c.state, outgoing: c.outgoing, audio: c.audio, muted: c.muted, listening: c.listening,
     startedAt: c.startedAt, answeredAt: c.answeredAt, endedAt: c.endedAt, error: c.error,
-    ...(c.agent ? { assistant: { goal: c.agent.goal, outcome: c.agent.outcome, question: c.agent.question, takenOver: c.agent.takenOver, transcript: callTranscript(c) } } : {}),
+    ...(c.agent ? { assistant: { goal: c.agent.goal, realtime: c.agent.realtime, outcome: c.agent.outcome, question: c.agent.question, takenOver: c.agent.takenOver, transcript: callTranscript(c) } } : {}),
   };
 }
 
@@ -96,6 +96,7 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       { name: 'model', type: 'string', optional: true, help: 'With --goal, the model it talks with, as provider/model (default: a fast one)' },
       { name: 'voice', type: 'string', optional: true, help: `With --goal, the voice for this call: one of GPT-Live’s (${LIVE_VOICES.join(', ')}; real time, needs OpenAI connected), or din, mine (the user’s own) or one of Din’s by name, such as santa (din speak voices lists them), made on this computer (default: real time in ${LIVE_VOICES[0]} if din settings phone.assistant-realtime is on and OpenAI is connected, else as din phone voice says)` },
       { name: 'realtime', type: 'boolean', optional: true, help: 'With --goal, talk through OpenAI’s GPT-Live, which answers at once and stops when talked over (needs OpenAI connected with an API key; default: din settings phone.assistant-realtime); --no-realtime to make it on this computer' },
+      { name: 'listen', type: 'boolean', optional: true, help: 'With --goal, play both sides of the call on this computer from the start; the other side can’t hear the user (default: din settings phone.assistant-listen)' },
       { name: 'wait', type: 'boolean', optional: true, help: 'Wait for the call to be over (default: with --goal; --no-wait not to)' },
       PHONE,
     ], async (args, ctx) => {
@@ -107,9 +108,11 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       // A voice of this computer's says where it's made; one of GPT-Live's, or none, leaves it to the setting.
       const wanted = goal ? (args.optBool('realtime') ?? (liveVoice ? true : !chosen && ctx.config.phoneAssistantRealtime)) : false;
       if (wanted && chosen && !liveVoice) throw new CommandError(`A call in real time speaks in one of GPT-Live’s voices: ${LIVE_VOICES.join(', ')}`);
-      const realtime = wanted && (await canCallRealtime());
-      if (goal && wanted && !realtime && (liveVoice || args.optBool('realtime'))) {
-        throw new CommandError('Calls in real time need OpenAI connected with an API key: Settings → Assistant → AI providers');
+      const problem = wanted ? await whyNotRealtime() : null;
+      const realtime = wanted && !problem;
+      const instead = problem && notRealtime(problem);
+      if (problem && (liveVoice || args.optBool('realtime'))) {
+        throw new CommandError(`${problem}, which calls in real time need: Settings → Assistant → AI providers`);
       }
       await refreshSpeech();
       if (goal && !realtime && chosen === 'mine') needMyVoice();
@@ -124,19 +127,20 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       const ok = await ctx.confirm({
         title: goal ? `Have the Assistant call ${shown}?` : `Call ${shown}?`,
         description: goal
-          ? `The Assistant calls${how}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”`
+          ? `The Assistant calls${how}, from ${p.name}. What it’s for: “${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}”${instead ? `. ${instead}` : ''}`
           : `From ${p.name}, with the sound on this computer.`,
         action: 'Call',
       });
       if (!ok) throw new CommandError('You didn’t allow it');
-      const id = await call(phone().dial(p.id, number, goal ? { goal, voice, model: args.optString('model'), realtime, liveVoice } : undefined));
-      if (!(args.optBool('wait') ?? !!goal)) return { data: { id }, text: `Calling ${name}` };
+      const id = await call(phone().dial(p.id, number, goal ? { goal, voice, model: args.optString('model'), realtime, liveVoice, listen: args.optBool('listen') ?? ctx.config.phoneAssistantListen } : undefined));
+      if (!(args.optBool('wait') ?? !!goal)) return { data: { id, ...(goal ? { realtime } : {}) }, text: `Calling ${name}${instead ? `. ${instead}` : goal && realtime ? ' in real time' : ''}` };
       const c = await finished(id, ctx);
       const transcript = callTranscript(c);
       return {
         data: summary(c),
         text: [
           `${describeCall(c)}${c.error ? `. ${c.error}` : ''}`,
+          instead ?? (c.agent && (c.agent.realtime ? 'In real time, through OpenAI.' : 'Made on this computer, not in real time.')),
           c.agent?.takenOver ? 'The user took the call over; what was said after that isn’t here.' : c.agent?.outcome,
           transcript && `\n${transcript}`,
         ].filter(Boolean).join('\n'),
@@ -185,7 +189,7 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       return {
         data: list.map(summary),
         text: list.length
-          ? list.map((c) => `${callName(c)}  ${describeCall(c)}${c.agent ? '  (the Assistant’s)' : ''}${c.agent?.outcome ? `\n  ${c.agent.outcome}` : ''}${c.agent?.question ? `\n  Asking you: ${c.agent.question}` : ''}`).join('\n')
+          ? list.map((c) => `${callName(c)}  ${describeCall(c)}${c.agent ? `  (the Assistant’s, ${c.agent.realtime ? 'in real time' : 'made on this computer'})` : ''}${c.agent?.outcome ? `\n  ${c.agent.outcome}` : ''}${c.agent?.question ? `\n  Asking you: ${c.agent.question}` : ''}`).join('\n')
           : 'No calls since Din started',
       };
     }),
@@ -206,6 +210,13 @@ export function callCommands(device: (query: string | undefined) => Promise<Phon
       { name: 'state', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on (muted, the default) or off' },
     ], async (args) => {
       await call(phone().setMuted((await going()).id, args.optString('state') !== 'off'));
+    }),
+    command('phone', 'listen', 'Listen in on the Assistant’s call: both sides play on this computer, and the other side can’t hear the user', [
+      { name: 'state', type: 'string', positional: true, optional: true, choices: ['on', 'off'], help: 'on (the default) or off' },
+    ], async (args) => {
+      const on = args.optString('state') !== 'off';
+      await call(phone().setListening((await going((x) => isAssistants(x) && isOngoing(x), 'The Assistant isn’t on a call')).id, on));
+      return { text: on ? 'Listening to the Assistant’s call' : 'Stopped listening' };
     }),
     command('phone', 'press', 'Press keys in the call, for a phone menu', [
       { name: 'keys', type: 'string', positional: true, help: 'Digits, * and #' },

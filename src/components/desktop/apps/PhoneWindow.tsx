@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type FormEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ArrowUp, Bot, Copy, Grid3x3, Lock, Mic, MicOff, Monitor, Pause, Phone, Play, Smartphone, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Bot, Copy, Grid3x3, Headphones, Lock, Mic, MicOff, Monitor, Pause, Phone, Play, Smartphone, X } from 'lucide-react';
 import { WindowControls, WindowDragRegion } from '@/components/desktop/WindowHeader';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -13,7 +13,7 @@ import { useSpeech } from '@/hooks/useSpeech';
 import type { AppComponentProps } from '@/lib/apps';
 import { getPhoneDesktopBridge, type PhoneBridge, type PhoneCall, type PhoneCallAgent, type PhoneCallLine } from '@/lib/phone';
 import { useAssistantIntegrations } from '@/hooks/useAssistant';
-import { callName, describeCall, hasOpenAIKey, isAssistants, isNumber, isOngoing, matchPeople, recentPeople, REALTIME_VOICE, speaker, usePhoneCalls, useSeconds, type CallablePerson } from '@/lib/phoneCalls';
+import { callName, describeCall, isAssistants, isNumber, isOngoing, matchPeople, notRealtime, realtimeProblem, recentPeople, REALTIME_VOICE, speaker, usePhoneCalls, useSeconds, type CallablePerson } from '@/lib/phoneCalls';
 import { callVoice, hasMyVoice } from '@/lib/speech';
 import { cn } from '@/lib/utils';
 import { SearchField, ToolButton } from '@/shared/appChrome';
@@ -27,7 +27,8 @@ import { cleanPhoneError, formatAddress, phoneDigits } from '@/shared/phone';
  * Phone: someone to call, or the call going on, laid out as a phone's is. A
  * call of the user's own is who it's with over big round buttons; one the
  * Assistant makes is a conversation, as in Messages, with a field to tell it
- * something the other side can't hear, and a button to take the call over.
+ * something the other side can't hear, and buttons to listen in and to take
+ * the call over.
  * It stays open on how a call went. Closing it doesn't end a call.
  */
 export function PhoneWindow({ windowId, params }: AppComponentProps) {
@@ -240,7 +241,7 @@ function Dialer({ phone, calls, to, phoneId, callNow }: { phone: PhoneBridge; ca
       setError(null);
       try {
         const realtime = voice === REALTIME_VOICE;
-        await phone.dial(from.id, number, goal ? { goal, voice: realtime || !voice ? callVoice(config) : voice, realtime } : undefined);
+        await phone.dial(from.id, number, goal ? { goal, voice: realtime || !voice ? callVoice(config) : voice, realtime, listen: config.phoneAssistantListen } : undefined);
       } catch (e) {
         setError(cleanPhoneError(e));
         setBusy(false);
@@ -405,8 +406,9 @@ function Person({
   const id = useId();
   const { config } = useAppContext();
   const { voices } = useSpeech();
-  const { data: integrations } = useAssistantIntegrations();
-  const realtime = config.phoneAssistantRealtime && hasOpenAIKey(integrations ?? []);
+  const { data: integrations, isLoading } = useAssistantIntegrations();
+  const problem = config.phoneAssistantRealtime && !isLoading ? realtimeProblem(integrations) : null;
+  const realtime = config.phoneAssistantRealtime && !isLoading && !problem;
   // Settings' voice, unless another is chosen for this call.
   const [voice, setVoice] = useState<string | null>(null);
   const usual = realtime ? REALTIME_VOICE : callVoice(config);
@@ -429,7 +431,7 @@ function Person({
             className="flex w-full flex-col gap-3 px-4"
             onSubmit={(e) => {
               e.preventDefault();
-              if (goal.trim() && !busy) onCall(goal.trim(), voice ?? usual);
+              if (goal.trim() && !busy && !isLoading) onCall(goal.trim(), voice ?? usual);
             }}
           >
             <label htmlFor={id} className="px-1 text-sm font-medium">What should the Assistant do?</label>
@@ -442,7 +444,8 @@ function Person({
               placeholder="Book a table for four on Saturday at 7. Anything from 6:30 to 8 is fine."
               className={cn('w-full resize-none rounded-2xl bg-foreground/[0.06] px-4 py-3 text-[15px] leading-snug placeholder:text-muted-foreground', focusRing)}
             />
-            <p className="px-1 text-xs text-muted-foreground">It calls for you. You can follow along, tell it things, and take over.</p>
+            <p className="px-1 text-xs text-muted-foreground">It calls for you. You can follow along, listen in, tell it things, and take over.</p>
+            {problem && <p className="px-1 text-xs text-muted-foreground" role="status">{notRealtime(problem)}</p>}
             {(voices.length > 0 || realtime) && (
               <label className="flex items-center gap-3 px-1 text-sm">
                 <span className="flex-1 text-muted-foreground">Voice</span>
@@ -456,7 +459,7 @@ function Person({
               </label>
             )}
             <div className="flex pt-1">
-              <WideButton type="submit" tone="call" disabled={!goal.trim() || busy}>
+              <WideButton type="submit" tone="call" disabled={!goal.trim() || busy || isLoading}>
                 <Handset className="size-4.5" />
                 {busy ? 'Calling…' : 'Have It Call'}
               </WideButton>
@@ -587,6 +590,11 @@ function AssistantCall({ phone, call, agent, onNew, onClose }: CallProps & { age
             {title && ` · ${title}`}
           </p>
         </div>
+        {assistants && !over && (
+          <ToolButton label="Listen to the call (they can’t hear you)" pressed={call.listening} onClick={() => run(phone.setListening(call.id, !call.listening))}>
+            <Headphones {...toolIcon} aria-hidden />
+          </ToolButton>
+        )}
       </header>
       <Conversation call={call} agent={agent} />
       {error && <div className="shrink-0 px-4 pt-3"><PanelError>{error}</PanelError></div>}
@@ -635,6 +643,7 @@ function Conversation({ call, agent }: { call: PhoneCall; agent: PhoneCallAgent 
     >
       <p className="mx-auto max-w-[85%] pb-2 text-center text-xs text-pretty text-muted-foreground select-text">
         <span className="font-semibold">Asked to</span> {agent.goal}
+        {!agent.realtime && <span className="block pt-1">Made on this computer, not in real time</span>}
       </p>
       {agent.lines.map((line, i) => (
         <Line key={i} line={line} call={call} starts={agent.lines[i - 1]?.who !== line.who} ends={agent.lines[i + 1]?.who !== line.who} />

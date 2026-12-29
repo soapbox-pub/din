@@ -1465,8 +1465,13 @@ files — `git add` new source files before `npm run os:build`.
   up for as long as it takes. The Assistant
   follows the goal it's given, presses keys in phone menus, waits on hold, asks the
   user on screen when it needs to know something or would commit to more than
-  it was asked, and says how it went. The user reads along, can tell it
-  things the other side can't hear, and can take the call over. Nothing is
+  it was asked, and says how it went. The user reads along, can listen in
+  (the Phone window's headphones, `din phone listen`, or every call from its
+  start with "Listen to the Assistant's calls" in Settings), can tell it
+  things the other side can't hear, and can take the call over. Listening
+  plays both sides on the default output and never opens the microphone. A
+  call that was to be in real time and can't be, with no OpenAI key, is made
+  on this computer and says so. Nothing is
   recorded; the transcript lasts until Din closes. It won't call emergency
   numbers.
 - A text with a verification code in it (`electron/verification-codes.mts`

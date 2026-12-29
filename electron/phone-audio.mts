@@ -12,7 +12,8 @@
 //   speakers. The microphone is unmuted for the call if it was muted.
 // - For the Assistant (phone-agent.mts), onto two virtual devices
 //   (pw-loopback): it records the caller from one and speaks into the
-//   other. Nothing plays on the speakers, and the microphone isn't used.
+//   other. Nothing plays on the speakers unless the user listens in
+//   (setListening), and the microphone isn't used.
 //
 // Runs as TypeScript directly via Node's native type stripping - erasable
 // syntax only, like the rest of electron/.
@@ -121,6 +122,12 @@ export class CallAudio {
   private muted = false;
   private micId: number | null = null;
   private remute = false;
+  private listening = false;
+  /** The Assistant's devices are there to be listened to. */
+  private connected = false;
+  private listeners: ChildProcess[] = [];
+  /** Listening stopped by itself. */
+  onListenLost: (() => void) | null = null;
 
   constructor(address: string, mode: CallAudioMode) {
     this.address = address;
@@ -143,6 +150,8 @@ export class CallAudio {
         this.micId = streams.mic.id;
         await Promise.all([target(streams.voice, sink), target(streams.mic, source)]);
         await this.setMuted(this.muted);
+        this.connected = true;
+        this.syncListening();
         return;
       }
       await pause(FIND_EVERY_MS);
@@ -161,15 +170,53 @@ export class CallAudio {
     if (this.micId !== null) await run('wpctl', ['set-mute', String(this.micId), muted ? '1' : '0']).catch(() => {});
   }
 
+  /** Play both sides of the Assistant's call on the speakers, or stop; before open() is done, once it is. */
+  setListening(listening: boolean): void {
+    this.listening = listening;
+    this.syncListening();
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.syncListening();
     for (const child of this.helpers) child.kill('SIGTERM');
     this.helpers = [];
     if (this.remute) {
       this.remute = false;
       void run('wpctl', ['set-mute', DEFAULT_SOURCE, '1']).catch(() => {});
     }
+  }
+
+  private syncListening(): void {
+    const on = this.mode === 'agent' && this.listening && this.connected && !this.closed;
+    if (!on) {
+      const children = this.listeners;
+      this.listeners = [];
+      for (const child of children) child.kill('SIGTERM');
+      return;
+    }
+    if (this.listeners.length) return;
+    // A stream whose device goes away is otherwise moved to the default one:
+    // the microphone, played on the speakers.
+    const only = '{ node.dont-fallback = true node.dont-reconnect = true }';
+    const start = (name: string, source: string) => {
+      const child = spawn('pw-loopback', [
+        '-n', name, '-c', '1', '-m', '[ MONO ]', '-C', source, '-i', only,
+        '-o', '{ node.description = "Listening to the Assistant’s call" }',
+      ], { stdio: 'ignore' });
+      const lost = () => {
+        if (!this.listeners.includes(child)) return;
+        console.error('phone: listening to the Assistant’s call stopped');
+        this.setListening(false);
+        this.onListenLost?.();
+      };
+      child.on('error', lost);
+      child.on('exit', lost);
+      this.listeners.push(child);
+    };
+    start('din-call-listen-far', AGENT_LISTEN);
+    start('din-call-listen-near', NEAR_SOURCE);
   }
 
   private startHelpers(): void {

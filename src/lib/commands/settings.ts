@@ -164,6 +164,7 @@ const SETTINGS: Setting[] = [
     help: 'The Assistant’s calls go through OpenAI’s GPT-Live, which answers at once and stops when talked over, once OpenAI is connected with an API key (the call’s sound goes to OpenAI); off, they’re made on this computer',
     param: bool,
   },
+  { key: 'phone.assistant-listen', field: 'phoneAssistantListen', help: 'Every call the Assistant makes plays on this computer from the start, both sides of it; the other side can’t hear you (din phone listen turns it on or off during one)', param: bool },
   { key: 'notifications.resource-alerts', field: 'resourceAlerts', help: 'The System Monitor warns when a program is slowing the computer down, and offers to stop it', param: bool },
   {
     key: 'notifications.do-not-disturb', help: 'Only urgent notifications pop up', param: bool,

@@ -286,7 +286,7 @@ export class PhoneAgent implements CallAgent {
   constructor(options: AgentOptions, hooks: AgentHooks) {
     this.options = options;
     this.hooks = hooks;
-    this.state = { goal: options.goal, status: 'waiting', question: null, lines: [], outcome: null, takenOver: false };
+    this.state = { goal: options.goal, realtime: false, status: 'waiting', question: null, lines: [], outcome: null, takenOver: false };
     void prepareTranscriber().catch((error: unknown) => console.error('phone: the transcriber didn’t start', error));
     void prepareVoice(options.voice);
   }

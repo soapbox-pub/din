@@ -153,7 +153,7 @@ export class LiveAgent implements CallAgent {
   constructor(options: LiveOptions, hooks: AgentHooks, key: string) {
     this.options = options;
     this.hooks = hooks;
-    this.state = { goal: options.goal, status: 'waiting', question: null, lines: [], outcome: null, takenOver: false };
+    this.state = { goal: options.goal, realtime: true, status: 'waiting', question: null, lines: [], outcome: null, takenOver: false };
     this.connect(key);
   }
 
