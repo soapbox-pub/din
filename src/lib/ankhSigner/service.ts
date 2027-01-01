@@ -399,7 +399,14 @@ class Site {
     const { host, origin } = this;
     const { pubkey } = key;
     const { pubkey: by, ...event } = readTemplate(params.event);
-    if (by !== undefined && by !== pubkey) throw new KeyChanged(pubkey);
+    if (by !== undefined && by !== pubkey) {
+      // Saying which key is right is showing it: only to a site that may see it.
+      await this.allow(
+        (rules) => ruleForNostr(rules, 'nostr-key'),
+        () => ({ ask: 'nostr-key', pubkey, always: [{ method: 'nostr-key' }] }),
+      );
+      throw new KeyChanged(pubkey);
+    }
     const scope = readEventScope(event, { origin, browser: true, now: Math.floor(Date.now() / 1000) });
     if (scope?.type === 'reject') return fail(scope.errorName === 'TypeError' ? 'invalid' : 'not-allowed', scope.message);
     const replacement = (await host.checkReplacement(pubkey, event)) ?? undefined;
