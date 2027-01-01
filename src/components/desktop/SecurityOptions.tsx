@@ -11,6 +11,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useWorkAreas } from '@/contexts/MonitorsContext';
 import { useWindowActions } from '@/contexts/WindowManagerContext';
+import { AnkhAvatar } from '@/components/auth/AnkhPerson';
+import { useAnkhAccounts, useAnkhProfile, useFrontAccount } from '@/hooks/useAnkh';
 import { useLoggedInAccounts, type Account } from '@/hooks/useLoggedInAccounts';
 import { getAvatarShape } from '@/lib/avatarShape';
 import { primaryArea } from '@/lib/monitors';
@@ -48,6 +50,11 @@ export function SecurityOptions() {
 function SecurityOptionsScreen({ onClose }: { onClose: () => void }) {
   const { open: openApp } = useWindowActions();
   const { currentUser, otherUsers, setLogin, signOut, isNostrdAccount } = useLoggedInAccounts();
+  const { accounts: ankhAccounts, switchTo, signOut: signOutOfAnkh } = useAnkhAccounts();
+  const { ankh: frontAnkh } = useFrontAccount();
+  // Of Nostr's and Ankh's accounts alike, all but the one in front.
+  const otherNostrUsers = frontAnkh && currentUser ? [currentUser, ...otherUsers] : otherUsers;
+  const otherAnkhAccounts = ankhAccounts.filter((a) => a.identity !== frontAnkh?.identity);
   const lockBridge = getLockBridge();
   const powerBridge = getPowerBridge();
   const { data: lockAvailable = false, isPending: lockPending } = useQuery({
@@ -95,14 +102,16 @@ function SecurityOptionsScreen({ onClose }: { onClose: () => void }) {
 
   const canLock = !!lockBridge && lockAvailable;
   const options: Option[] = switching
-    ? otherUsers.map((user) => ({
+    ? otherNostrUsers.map((user) => ({
         label: accountName(user),
         run: act(accountName(user), () => setLogin(user.id), plain),
       }))
     : [
         ...(canLock ? [{ label: 'Lock', run: act('Lock', () => lockBridge.lock(), cleanLockError) }] : []),
-        ...(otherUsers.length > 0 ? [{ label: 'Switch account', run: () => setSwitching(true) }] : []),
-        ...(currentUser && isNostrdAccount(currentUser.id)
+        ...(otherNostrUsers.length + otherAnkhAccounts.length > 0 ? [{ label: 'Switch account', run: () => setSwitching(true) }] : []),
+        ...(frontAnkh
+          ? [{ label: 'Sign out', run: act('Sign out', signOutOfAnkh, plain) }]
+          : currentUser && isNostrdAccount(currentUser.id)
           ? [{ label: 'Sign out', run: act('Sign out', () => signOut(currentUser.id), plain) }]
           : []),
         ...(canLock
@@ -184,8 +193,12 @@ function SecurityOptionsScreen({ onClose }: { onClose: () => void }) {
               </Button>
             )}
             {switching &&
-              otherUsers.map((user, i) => (
+              otherNostrUsers.map((user, i) => (
                 <OptionButton key={user.id} option={options[i]} busy={busy} icon={<AccountAvatar account={user} />} />
+              ))}
+            {switching &&
+              otherAnkhAccounts.map(({ identity }) => (
+                <AnkhOption key={identity} identity={identity} busy={busy} run={act(identity, () => switchTo(identity), plain)} />
               ))}
             {!switching && ready && options.map((option) => <OptionButton key={option.label} option={option} busy={busy} />)}
             {error && (
@@ -251,6 +264,19 @@ function OptionButton({ option, busy, icon }: { option: Option; busy: string | n
 
 function accountName(account: Account): string {
   return account.metadata.name ?? 'Anonymous';
+}
+
+/** An Ankh account to switch to. */
+function AnkhOption({ identity, run, busy }: { identity: string; run: () => void; busy: string | null }) {
+  const { name } = useAnkhProfile(identity);
+  return (
+    <OptionButton
+      // Running, it's known by what no two share.
+      option={{ label: busy === identity ? identity : name, run }}
+      busy={busy}
+      icon={<AnkhAvatar identity={identity} className="size-8" />}
+    />
+  );
 }
 
 function AccountAvatar({ account }: { account: Account }) {

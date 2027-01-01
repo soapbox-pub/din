@@ -47,7 +47,8 @@ import { useInstalledApps } from '@/contexts/InstalledAppsContext';
 import { useDockWindows, useFocusedWindowId, useWindowActions } from '@/contexts/WindowManagerContext';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useDragReorder } from '@/hooks/useDragReorder';
-import { useLoggedInAccounts } from '@/hooks/useLoggedInAccounts';
+import { AnkhPersonRow } from '@/components/auth/AnkhPerson';
+import { useFrontAccount } from '@/hooks/useAnkh';
 import { usePinnedApps, useTileBadges, withAppPinned } from '@/hooks/usePinnedApps';
 import { getAvatarShape } from '@/lib/avatarShape';
 import { useLaunching, useLaunchingApps } from '@/lib/appLaunches';
@@ -353,7 +354,7 @@ const StartMenu = memo(function StartMenu({ sizes, hidden }: { sizes: TaskbarSiz
 
 /** The Start menu's right column: the user, their folders, Settings, and power. */
 function StartSidebar({ onPower }: { onPower: (action: PowerAction) => void }) {
-  const { currentUser } = useLoggedInAccounts();
+  const { nostr: currentUser, ankh: frontAnkh } = useFrontAccount();
   const { open } = useWindowActions();
   const fs = getFsBridge();
   const { data: home } = useQuery({
@@ -381,6 +382,11 @@ function StartSidebar({ onPower }: { onPower: (action: PowerAction) => void }) {
 
   return (
     <nav aria-label="Places" className="flex w-48 shrink-0 flex-col border-l border-border/60 bg-muted/40">
+      {frontAnkh && (
+        <div className="flex items-center gap-3 px-3 pt-4 pb-2">
+          <AnkhPersonRow identity={frontAnkh.identity} avatarClassName="size-10" />
+        </div>
+      )}
       {currentUser && (
         <div className="flex items-center gap-3 px-3 pt-4 pb-2">
           <Avatar className="size-10" shape={getAvatarShape(currentUser.metadata)}>

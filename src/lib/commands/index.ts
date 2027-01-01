@@ -24,6 +24,7 @@ import { shortcutsArea } from './shortcuts';
 import { shareArea } from './share';
 import { studioArea } from './studio';
 import { cameraArea } from './camera';
+import { ankhArea } from './ankh';
 import { firmwareArea, lockArea, nameArea, nostrArea, updateArea } from './system';
 import { vmsArea } from './vms';
 import { screenArea } from './screen';
@@ -98,6 +99,7 @@ export const AREAS: readonly Area[] = [
   assistantArea,
   speakArea,
   nostrArea,
+  ankhArea,
   nsiteArea,
   featuresArea,
   nameArea,

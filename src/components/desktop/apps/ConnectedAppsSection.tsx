@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState, useSyncExternalStore } from 'react';
+import { ConnectedAppRow as Row, RuleRows, Tile } from '@/components/desktop/apps/ConnectedAppRow';
+import { ago, summary } from '@/components/desktop/apps/connectedApps';
 import { useQuery } from '@tanstack/react-query';
-import { Ban, ChevronDown, Copy, Globe, Link2, Loader2, Plus, Smartphone, SquareTerminal, Unplug, X } from 'lucide-react';
+import { Ban, Copy, Globe, Link2, Loader2, Plus, Smartphone, SquareTerminal, Unplug, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAppContext } from '@/hooks/useAppContext';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
@@ -19,19 +21,12 @@ import { ruleLabel } from '@/lib/signerLabels';
 import { AppIcon } from '@/shared/AppIcon';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from '@/components/ui/context-menu';
+import { ContextMenuItem } from '@/components/ui/context-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { QRCodeCanvas } from '@/components/ui/qrcode';
-import { settingsCard, settingsGroup, settingsRowButton, settingsTokenClass } from '@/shared/settingsChromeStyles';
+import { settingsCard, settingsGroup } from '@/shared/settingsChromeStyles';
 import { SettingsSection, SettingsSubHeading } from '@/shared/settingsSection';
 import { SegmentedControl } from '@/shared/appChrome';
 import { useOpenChildWindow } from '@/hooks/useOpenChildWindow';
@@ -40,26 +35,11 @@ import { useWindowTitle } from '@/contexts/WindowTitleContext';
 import type { AppComponentProps } from '@/lib/apps';
 import { CONNECT_APP_APP_ID, connectAppParams } from '@/lib/settingsWindows';
 import { useProgramGrants } from '@/hooks/useProgramGrants';
+import { getAnkhSites, onAnkhSitesChanged } from '@/lib/ankhSigner/sites';
 import { ANY_METHOD, getProgramSignerBridge, programRules, signerMethodOf, type ProgramGrant } from '@/lib/programSigner';
 
-const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-
-/** "3 days ago", "just now". */
-function ago(ms: number): string {
-  const seconds = Math.round((ms - Date.now()) / 1000);
-  const steps: [Intl.RelativeTimeFormatUnit, number][] = [
-    ['year', 31_536_000],
-    ['month', 2_592_000],
-    ['week', 604_800],
-    ['day', 86_400],
-    ['hour', 3600],
-    ['minute', 60],
-  ];
-  for (const [unit, size] of steps) {
-    if (Math.abs(seconds) >= size) return relativeTime.format(Math.round(seconds / size), unit);
-  }
-  return 'just now';
-}
+/** Loads Ankh's library, to say what each rule is for. */
+const AnkhSites = lazy(() => import('@/components/desktop/apps/AnkhSites'));
 
 interface Rule {
   method: GuardedMethod;
@@ -71,103 +51,17 @@ interface Rule {
   label?: string;
 }
 
-function summary(rules: Rule[]): string {
-  if (rules.length === 0) return 'Asks before signing anything';
-  const allowed = rules.filter((r) => r.decision === 'allow').length;
-  const denied = rules.length - allowed;
-  return [allowed && `${allowed} allowed without asking`, denied && `${denied} always refused`].filter(Boolean).join(' · ');
-}
-
 function RuleList({ rules, onRevoke }: { rules: Rule[]; onRevoke: (rule: Rule) => void }) {
-  if (rules.length === 0) return null;
   return (
-    <ul className="space-y-1">
-      {rules.map((rule) => (
-        <ContextMenu key={`${rule.method}:${rule.kind ?? ''}:${rule.scope ?? ''}`}>
-          <ContextMenuTrigger asChild>
-            <li className="flex items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-foreground/5">
-              <span
-                className={cn(
-                  'shrink-0 rounded px-1.5 py-0.5 text-xs font-medium',
-                  rule.decision === 'allow'
-                    ? 'bg-success/15 text-success'
-                    : 'bg-destructive/15 text-destructive',
-                )}
-              >
-                {rule.decision === 'allow' ? 'Allow' : 'Deny'}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{rule.label ?? ruleLabel(rule.method, rule.kind, rule.scope)}</span>
-              <button
-                type="button"
-                aria-label={`Forget: ${rule.label ?? ruleLabel(rule.method, rule.kind, rule.scope)}`}
-                onClick={() => onRevoke(rule)}
-                className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-              >
-                <X className="size-3.5" aria-hidden />
-              </button>
-            </li>
-          </ContextMenuTrigger>
-          <ContextMenuContent>
-            <ContextMenuItem onSelect={() => onRevoke(rule)}>
-              <X aria-hidden />
-              Forget
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-      ))}
-    </ul>
+    <RuleRows
+      rows={rules.map((rule) => ({
+        key: `${rule.method}:${rule.kind ?? ''}:${rule.scope ?? ''}`,
+        label: rule.label ?? ruleLabel(rule.method, rule.kind, rule.scope),
+        decision: rule.decision,
+        forget: () => onRevoke(rule),
+      }))}
+    />
   );
-}
-
-function Row({
-  icon,
-  title,
-  subtitle,
-  menu,
-  children,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  subtitle: string;
-  /** The row's right-click menu items. */
-  menu: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className={cn(settingsRowButton, 'py-3')}
-            >
-              <span aria-hidden className="shrink-0">{icon}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium text-foreground">{title}</span>
-                <span className="block truncate text-xs text-muted-foreground">{subtitle}</span>
-              </span>
-              <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />
-            </button>
-          </CollapsibleTrigger>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem onSelect={() => setOpen(!open)}>
-            <ChevronDown className={cn(open && 'rotate-180')} aria-hidden />
-            {open ? 'Hide details' : 'Show details'}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          {menu}
-        </ContextMenuContent>
-      </ContextMenu>
-      <CollapsibleContent className="space-y-3 px-4 pt-1 pb-3 pl-16">{children}</CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function Tile({ children }: { children: React.ReactNode }) {
-  return <span className={cn(settingsTokenClass(), 'size-9')}>{children}</span>;
 }
 
 /** A site or installed app, under the name and icon it has on the desktop. */
@@ -475,6 +369,7 @@ export function ConnectedAppsSection() {
   // Its windows open as child windows of Settings'.
   const open = useOpenChildWindow();
   const programGrants = useProgramGrants();
+  const usesAnkh = Object.keys(useSyncExternalStore(onAnkhSitesChanged, getAnkhSites)).length > 0;
   const programs = Object.entries(programGrants?.programs ?? {}).sort(([, a], [, b]) => b.lastUsed - a.lastUsed);
 
   const sites = Object.entries(grants).sort(([, a], [, b]) => b.lastUsed - a.lastUsed);
@@ -497,7 +392,7 @@ export function ConnectedAppsSection() {
         )
       }
     >
-      {!user ? (
+      {!user ? !usesAnkh && (
         <div className="px-8 py-12 text-center">
           <p className="mx-auto max-w-sm text-sm text-muted-foreground">Log in to connect sites and apps to your Nostr account.</p>
         </div>
@@ -611,6 +506,11 @@ export function ConnectedAppsSection() {
         </>
       )}
 
+      {usesAnkh && (
+        <Suspense fallback={<Skeleton className="h-14 rounded-xl" />}>
+          <AnkhSites />
+        </Suspense>
+      )}
     </SettingsSection>
   );
 }

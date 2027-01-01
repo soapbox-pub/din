@@ -50,7 +50,8 @@ const METHOD = /^[a-z0-9_]+$/;
 const APPROVER_METHODS = new Set(['register_approver', 'approve', 'approver_get_state', 'approver_set_state']);
 const REGISTER_ID = 'register-approver';
 
-type Reply = { result: unknown } | { error: { code: number; message: string } };
+/** An error of Ankh's own has its code in `ankh`, beside the number. */
+type Reply = { result: unknown } | { error: { code: number; message: string; ankh?: string } };
 
 interface Pending {
   resolve: (reply: Reply) => void;
@@ -63,6 +64,13 @@ let supported: string[] = [];
 let nextId = 1;
 const pending = new Map<string, Pending>();
 let emit: (event: unknown) => void = () => {};
+const listeners = new Set<(event: string) => void>();
+
+/** Tells the shell of an event, and whatever in this process listens. */
+function tell(event: string): void {
+  emit({ event });
+  for (const listener of listeners) listener(event);
+}
 let reconnectTimer: NodeJS.Timeout | null = null;
 
 function fail(code: number, message: string): Reply {
@@ -104,7 +112,7 @@ function connect(): Promise<net.Socket> {
           socket = conn;
           connecting = null;
           resolve(conn);
-          emit({ event: 'connected' });
+          tell('connected');
           continue;
         }
         if (message.event === 'approval_request') {
@@ -116,7 +124,7 @@ function connect(): Promise<net.Socket> {
           continue;
         }
         if (typeof message.event === 'string') {
-          emit({ event: message.event });
+          tell(message.event);
           continue;
         }
         if (message.id === REGISTER_ID) {
@@ -131,10 +139,16 @@ function connect(): Promise<net.Socket> {
         if (!id || !waiter) continue;
         pending.delete(id);
         clearTimeout(waiter.timer);
-        const error = message.error as { code?: unknown; message?: unknown } | null | undefined;
+        const error = message.error as { code?: unknown; message?: unknown; ankh?: unknown } | null | undefined;
         waiter.resolve(
           error
-            ? fail(typeof error.code === 'number' ? error.code : 10, String(error.message ?? 'error'))
+            ? {
+                error: {
+                  code: typeof error.code === 'number' ? error.code : 10,
+                  message: String(error.message ?? 'error'),
+                  ...(typeof error.ankh === 'string' ? { ankh: error.ankh } : {}),
+                },
+              }
             : { result: message.result },
         );
       }
@@ -155,7 +169,7 @@ function connect(): Promise<net.Socket> {
         pending.delete(id);
       }
       if (wasOpen) {
-        emit({ event: 'disconnected' });
+        tell('disconnected');
         scheduleReconnect();
       }
     });
@@ -170,6 +184,26 @@ function scheduleReconnect(): void {
     reconnectTimer = null;
     connect().catch(() => scheduleReconnect());
   }, RECONNECT_MS);
+}
+
+/** Call one of nostrd's methods, from this process. */
+export const callNostrd = (method: string, params: unknown[]): Promise<Reply> => call(method, params);
+
+export function onNostrdEvent(listener: (event: string) => void): void {
+  listeners.add(listener);
+}
+
+/**
+ * Whether nostrd keeps Ankh accounts (electron/ankh.mts). `down` is where it
+ * should and isn't running; one from before it could doesn't.
+ */
+export async function nostrdKeepsAnkh(): Promise<'yes' | 'no' | 'down'> {
+  try {
+    await connect();
+  } catch {
+    return CONFIGURED ? 'down' : 'no';
+  }
+  return supported.includes('ankh_sign') ? 'yes' : 'no';
 }
 
 async function call(method: string, params: unknown[]): Promise<Reply> {
@@ -222,6 +256,8 @@ export function registerNostrdHandlers(options: {
     if (typeof method !== 'string' || !METHOD.test(method) || method === 'subscribe' || APPROVER_METHODS.has(method)) {
       return fail(2, 'method not supported');
     }
+    // electron/ankh.mts is the shell's way to those, wherever they're kept.
+    if (method.startsWith('ankh_')) return fail(2, 'method not supported');
     if (params !== undefined && !Array.isArray(params)) return fail(3, 'params must be an array');
     return call(method, params ?? []);
   });

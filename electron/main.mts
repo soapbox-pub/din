@@ -182,6 +182,8 @@ import { registerSystemMonitorHandlers } from './system-monitor.mts';
 import { registerNetworkMonitorHandlers } from './network-monitor.mts';
 import { registerResourceAlertHandlers } from './resource-alerts.mts';
 import { registerNostrdHandlers } from './nostrd.mts';
+import { registerAnkhHandlers } from './ankh.mts';
+import { attachAnkhWorker, cancelAnkhRequestsFor, registerAnkhProvider } from './ankh-provider.mts';
 import { registerBunkerHandlers } from './bunker.mts';
 import { registerBootScreenHandlers } from './boot-screen.mts';
 import { registerLidHandlers, lidKeepsRunning } from './lid.mts';
@@ -4487,6 +4489,7 @@ const WEBBROWSER_TOR_PARTITION = 'din-webbrowser-tor';
  * and installed web apps, never private tabs.
  */
 const NOSTR_PRELOAD = path.join(import.meta.dirname, 'nostr-preload.cjs');
+const ANKH_PRELOAD = path.join(import.meta.dirname, 'ankh-preload.cjs');
 /** The Chrome Web Store's chrome.webstorePrivate, on its own pages only (chrome-web-store.mts). */
 const WEB_STORE_PRELOAD = path.join(import.meta.dirname, 'chrome-web-store-preload.cjs');
 
@@ -5129,6 +5132,7 @@ const nostrWorkers = new WeakSet<Electron.ServiceWorkerMain>();
 function attachNostrWorker(worker: Electron.ServiceWorkerMain): void {
   if (nostrWorkers.has(worker) || !workerNostrOrigin(worker.scope)) return;
   nostrWorkers.add(worker);
+  attachAnkhWorker(worker, (event) => (event.session === browserSession() ? workerNostrOrigin(event.serviceWorker.scope) : null));
   try {
     worker.ipc.handle('nostr-bridge:call', (event, payload): Promise<NostrReply> | NostrReply => {
       // Read from the worker main saw start, never from what it sent.
@@ -5152,6 +5156,7 @@ function cancelNostrRequestsFor(wcId: number, error: string): void {
     pending.resolve({ ok: false, error });
   }
   sendToShell('nostr-bridge:page-changed', wcId);
+  cancelAnkhRequestsFor(wcId);
 }
 
 /** Pages that may use window.nostr: secure ones, and the machine's own. */
@@ -5225,6 +5230,7 @@ function registerNostrBridge(): void {
     );
   });
 
+  registerAnkhProvider({ callerOf: nostrCaller, justPressed, isShellSender, sendToShell });
   registerBunkerHandlers({ assertShellSender, sendToShell, relay: relayNostrRequest });
 }
 
@@ -7877,6 +7883,9 @@ app.whenReady().then(async () => {
   browserSession().registerPreloadScript({ id: 'din-nostr', type: 'frame', filePath: NOSTR_PRELOAD });
   // Their service workers get self.nostr, the same signer.
   browserSession().registerPreloadScript({ id: 'din-nostr-worker', type: 'service-worker', filePath: NOSTR_PRELOAD });
+  // And window.ankh, the signer of their Ankh accounts, the same way.
+  browserSession().registerPreloadScript({ id: 'din-ankh', type: 'frame', filePath: ANKH_PRELOAD });
+  browserSession().registerPreloadScript({ id: 'din-ankh-worker', type: 'service-worker', filePath: ANKH_PRELOAD });
   // Installed nsites are napps: their pages and their service workers.
   browserSession().registerPreloadScript({ id: 'din-napp', type: 'frame', filePath: NAPP_PRELOAD });
   browserSession().registerPreloadScript({ id: 'din-napp-worker', type: 'service-worker', filePath: NAPP_PRELOAD });
@@ -8166,6 +8175,7 @@ app.whenReady().then(async () => {
     s.registerPreloadScript({ id: 'din-connections', type: 'frame', filePath: CONNECTION_PRELOAD });
   }
   registerNostrdHandlers({ assertShellSender, sendToShell });
+  registerAnkhHandlers({ assertShellSender, sendToShell });
   registerAssistantHandlers({ assertShellSender, sendToShell });
   registerDictationHandlers({ assertShellSender, guestFromId: shellGuestFromId });
   registerEmojiPickerHandlers({

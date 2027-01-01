@@ -1376,6 +1376,8 @@ files — `git add` new source files before `npm run os:build`.
   you told it to remember (per site, and per kind for signing). Apps on other
   devices can use your account the same way over NIP-46, with a bunker:// link
   Din makes or a nostrconnect:// link they make (`electron/bunker.mts`).
+  Sites also get a `window.ankh`, for [Ankh](https://github.com/ankh-protocol/ankh)
+  accounts ([docs/window-ankh.md](docs/window-ankh.md)).
   Settings → Connected apps lists all of them; the key button in the browser's
   toolbar shows the current site's.
 - The Settings app manages WiFi through NetworkManager (`nmcli` behind an

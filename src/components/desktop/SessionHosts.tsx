@@ -17,6 +17,7 @@ import { ExtensionPopupHost } from './ExtensionPopupHost';
 import { PasskeyPrompt } from './PasskeyPrompt';
 import { PasswordAutofillHost } from './PasswordAutofillHost';
 import { NostrBridgeHost } from './NostrBridgeHost';
+import { AnkhBridgeHost } from './AnkhBridgeHost';
 import { HighlightBridgeHost } from './HighlightBridgeHost';
 import { PromptHost } from './PromptHost';
 import { AdminPromptHost, PolkitPromptHost } from './AdminPrompt';
@@ -48,6 +49,7 @@ export default memo(function SessionHosts() {
       <PasswordAutofillHost />
       <PasskeyPrompt />
       <NostrBridgeHost />
+      <AnkhBridgeHost />
       <HighlightBridgeHost />
       <PromptHost />
       <AdminPromptHost />

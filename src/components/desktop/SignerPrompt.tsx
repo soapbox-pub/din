@@ -105,7 +105,7 @@ function shortNpub(pubkey: string): string {
  * The asker's tile. A web page or installed app is drawn as the launcher draws
  * it, an nsite with the icon its own files ship, and any other site as a globe.
  */
-function Artwork({ request, identity }: { request: NostrBridgeRequest; identity: SiteIdentity }) {
+export function Artwork({ request, identity }: { request: Pick<NostrBridgeRequest, 'source' | 'client'>; identity: SiteIdentity }) {
   const tile = (icon: ReactNode) => (
     <span className="grid size-14 place-items-center rounded-2xl bg-secondary text-muted-foreground">{icon}</span>
   );
@@ -141,7 +141,7 @@ function plural(count: number, unit: string): string {
  * What an event that would wipe out most of what it replaces does to it, in
  * numbers, and a lighter note for one that drops a good part of it.
  */
-function ReplacementWarning({ judgement }: { judgement: ReplacementJudgement }) {
+export function ReplacementWarning({ judgement }: { judgement: ReplacementJudgement }) {
   const { kind, before, after, approximate, severity } = judgement;
   const about = approximate ? '≈' : '';
   return (

@@ -10,6 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useAppContext } from '@/hooks/useAppContext';
 import { NOSTRD_STATUS_KEY } from '@/hooks/useNostrd';
 import { APP_RELAYS } from '@/lib/appRelays';
+import { bringToFront } from '@/lib/frontProtocol';
 import { importToNostrd, NOSTRD_LOGIN, nostrdCall, nostrdManagesAccounts } from '@/lib/nostrd';
 
 // NOTE: This file should not be edited except for adding new login methods.
@@ -31,6 +32,7 @@ export function useLoginActions() {
   const addAndActivate = (login: NLoginType) => {
     addLogin(login);
     setLogin(login.id);
+    bringToFront('nostr');
   };
 
   return {
@@ -41,6 +43,7 @@ export function useLoginActions() {
       if (await nostrdManagesAccounts()) {
         const pubkey = await importToNostrd(nsec);
         await nostrdCall('set_active', [pubkey]);
+        bringToFront('nostr');
         await queryClient.invalidateQueries({ queryKey: NOSTRD_STATUS_KEY });
         return;
       }

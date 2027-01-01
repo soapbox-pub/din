@@ -31,8 +31,11 @@ import {
 } from '@/components/ui/dialog';
 import AuthDialog from '@/components/auth/AuthDialog';
 import { QuickLoginDialog } from '@/components/auth/QuickLoginDialog';
+import { AnkhAvatar } from '@/components/auth/AnkhPerson';
+import { RemoveAnkhAccountDialog } from '@/components/auth/RemoveAnkhAccountDialog';
 import { RemoveAccountDialog } from '@/components/auth/RemoveAccountDialog';
 import { EditProfileForm } from '@/components/EditProfileForm';
+import { AnkhAccountActions, AnkhAccountHeader, AnkhAccountRow } from '@/components/desktop/AnkhAccountPanel';
 import { AppIcon } from '@/shared/AppIcon';
 import { BarPopoverContent } from '@/components/desktop/BarPopoverContent';
 import { useBarSide, useTaskbarEdge } from '@/contexts/BarSideContext';
@@ -67,6 +70,8 @@ import { useClock } from '@/hooks/useClock';
 import { useAppContext } from '@/hooks/useAppContext';
 import { timeFormatOptions } from '@/lib/datetime';
 import { useLoggedInAccounts, type Account } from '@/hooks/useLoggedInAccounts';
+import { useAnkhAccounts, useFrontAccount } from '@/hooks/useAnkh';
+import type { AnkhAccount } from '@/lib/ankh';
 import { useNostrd } from '@/hooks/useNostrd';
 import { useQuery } from '@tanstack/react-query';
 import { getLockBridge } from '@/lib/lock';
@@ -1080,11 +1085,12 @@ export const WifiMenuItem = memo(function WifiMenuItem() {
 
 /** Account status item: avatar opens the account panel. */
 export const AccountMenuItem = memo(function AccountMenuItem() {
-  const { currentUser } = useLoggedInAccounts();
+  const { nostr: currentUser, ankh: frontAnkh } = useFrontAccount();
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [quickLoginPubkey, setQuickLoginPubkey] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ pubkey: string; name: string } | null>(null);
+  const [removingAnkh, setRemovingAnkh] = useState<AnkhAccount | null>(null);
   const [powerAction, setPowerAction] = useState<PowerAction | null>(null);
 
   return (
@@ -1096,7 +1102,9 @@ export const AccountMenuItem = memo(function AccountMenuItem() {
             aria-label="Account"
             className="grid size-7 place-items-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {currentUser ? (
+            {frontAnkh ? (
+              <AnkhAvatar identity={frontAnkh.identity} className="size-4.5" fallbackClassName="text-[9px]" />
+            ) : currentUser ? (
               <Avatar className="size-4.5" shape={getAvatarShape(currentUser.metadata)}>
                 <AvatarImage src={currentUser.metadata.picture} alt="" />
                 <AvatarFallback className="text-[9px]">
@@ -1115,12 +1123,14 @@ export const AccountMenuItem = memo(function AccountMenuItem() {
             onQuickLogin={setQuickLoginPubkey}
             onEditProfile={() => setEditProfileOpen(true)}
             onRemoveAccount={setRemoving}
+            onRemoveAnkhAccount={setRemovingAnkh}
             onPower={setPowerAction}
           />
         </BarPopoverContent>
       </Popover>
 
       <RemoveAccountDialog account={removing} onClose={() => setRemoving(null)} />
+      <RemoveAnkhAccountDialog account={removingAnkh} onClose={() => setRemovingAnkh(null)} />
       <PowerDialog action={powerAction} onClose={() => setPowerAction(null)} />
 
       <Dialog open={editProfileOpen} onOpenChange={setEditProfileOpen}>
@@ -1412,6 +1422,7 @@ function AccountPanel({
   onQuickLogin,
   onEditProfile,
   onRemoveAccount,
+  onRemoveAnkhAccount,
   onPower,
 }: {
   onAddAccount: () => void;
@@ -1419,6 +1430,7 @@ function AccountPanel({
   onQuickLogin: (pubkey: string) => void;
   onEditProfile: () => void;
   onRemoveAccount: (account: { pubkey: string; name: string }) => void;
+  onRemoveAnkhAccount: (account: AnkhAccount) => void;
   onPower: (action: PowerAction) => void;
 }) {
   const {
@@ -1432,6 +1444,8 @@ function AccountPanel({
     isNostrdAccount,
   } = useLoggedInAccounts();
   const { status: nostrd } = useNostrd();
+  const { accounts: ankhAccounts } = useAnkhAccounts();
+  const { ankh: frontAnkh } = useFrontAccount();
   const openUrl = useOpenUrl();
 
   const displayName = (account: Account): string =>
@@ -1455,16 +1469,17 @@ function AccountPanel({
     onJoin();
   };
 
-  if (!currentUser) {
-    // Accounts nostrd already holds sign in with a click; their keys never
-    // left the computer.
-    const onComputer = nostrd?.accounts ?? [];
+  // Accounts nostrd already holds sign in with a click; their keys never
+  // left the computer.
+  const onComputer = currentUser ? [] : nostrd?.accounts ?? [];
+  if (!currentUser && !frontAnkh) {
+    const known = onComputer.length + ankhAccounts.length > 0;
     return (
       <div className="flex flex-col">
         <header className={trayHeader}>
           <h2 className={trayTitle}>Account</h2>
         </header>
-        {onComputer.length > 0 && (
+        {known && (
           <>
             <p className="px-4 pt-2 pb-1 text-xs font-semibold text-muted-foreground">
               Sign in as
@@ -1477,19 +1492,22 @@ function AccountPanel({
                   onSelect={() => void nostrdSignIn(pubkey)}
                 />
               ))}
+              {ankhAccounts.map((account) => (
+                <AnkhAccountRow key={account.identity} account={account} onRemove={onRemoveAnkhAccount} />
+              ))}
             </div>
             <div role="separator" className={traySeparator} />
           </>
         )}
         <div className="flex flex-col items-center gap-3 px-4 py-6 text-center">
           <p className="text-sm text-muted-foreground">
-            {onComputer.length > 0
-              ? 'Or use another Nostr account.'
+            {known
+              ? 'Or use another account.'
               : 'Sign in with your Nostr account to sync your desktop.'}
           </p>
           <PopoverClose asChild>
             <Button onClick={handleJoin} className="rounded-full px-6">
-              {onComputer.length > 0 ? 'Add account' : 'Join'}
+              {known ? 'Add account' : 'Join'}
             </Button>
           </PopoverClose>
         </div>
@@ -1498,6 +1516,150 @@ function AccountPanel({
     );
   }
 
+  const otherNostrUsers = frontAnkh && currentUser ? [currentUser, ...otherUsers] : otherUsers;
+  const otherAnkhAccounts = ankhAccounts.filter((a) => a.identity !== frontAnkh?.identity);
+
+  return (
+    <div className="flex flex-col">
+      {frontAnkh ? (
+        <AnkhAccountHeader account={frontAnkh} />
+      ) : (
+        currentUser && <NostrAccountHeader currentUser={currentUser} isLoading={isLoading} onEditProfile={onEditProfile} />
+      )}
+
+      <div role="separator" className={traySeparator} />
+
+      <div className="flex flex-col gap-1 p-2">
+        {otherNostrUsers.map((user) => {
+          const userPending = isLoading && !user.metadata.name;
+          const userNpub = nip19.npubEncode(user.pubkey);
+          return (
+            <ContextMenu key={user.id}>
+              <ContextMenuTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => void setLogin(user.id)}
+                  className={trayRowClass()}
+                >
+                  <Avatar className="size-7" shape={getAvatarShape(user.metadata)}>
+                    <AvatarImage src={user.metadata.picture} alt="" />
+                    <AvatarFallback className="text-xs">
+                      {userPending ? (
+                        <Skeleton className="size-full rounded-full" />
+                      ) : (
+                        displayName(user).charAt(0)
+                      )}
+                    </AvatarFallback>
+                  </Avatar>
+                  <span className="truncate text-sm text-foreground">
+                    {userPending ? <Skeleton className="h-3.5 w-20" /> : displayName(user)}
+                  </span>
+                </button>
+              </ContextMenuTrigger>
+              {/* Items that leave the panel close it, as its own buttons do. */}
+              <ContextMenuContent className="w-56">
+                <ContextMenuItem onSelect={() => void setLogin(user.id)}>Switch to this account</ContextMenuItem>
+                <PopoverClose asChild>
+                  <ContextMenuItem onSelect={() => openUrl(`https://ditto.pub/${userNpub}`)}>
+                    View profile
+                  </ContextMenuItem>
+                </PopoverClose>
+                <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(userNpub).catch(() => {})}>
+                  Copy npub
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                {isNostrdAccount(user.id) ? (
+                  <PopoverClose asChild>
+                    <ContextMenuItem
+                      variant="destructive"
+                      onSelect={() => onRemoveAccount({ pubkey: user.pubkey, name: displayName(user) })}
+                    >
+                      <UserMinus />
+                      Remove from this computer…
+                    </ContextMenuItem>
+                  </PopoverClose>
+                ) : (
+                  <ContextMenuItem variant="destructive" onSelect={() => removeLogin(user.id)}>
+                    <UserMinus />
+                    Remove account
+                  </ContextMenuItem>
+                )}
+              </ContextMenuContent>
+            </ContextMenu>
+          );
+        })}
+        {onComputer.map((pubkey) => (
+          <ComputerAccountButton key={pubkey} pubkey={pubkey} onSelect={() => void nostrdSignIn(pubkey)} />
+        ))}
+        {otherAnkhAccounts.map((account) => (
+          <AnkhAccountRow key={account.identity} account={account} onRemove={onRemoveAnkhAccount} />
+        ))}
+
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onAddAccount}
+          className={trayFooterButton}
+        >
+          <UserPlus aria-hidden />
+          Add another account
+        </Button>
+        {frontAnkh ? (
+          <AnkhAccountActions account={frontAnkh} onRemove={onRemoveAnkhAccount} />
+        ) : !currentUser ? null : isNostrdAccount(currentUser.id) ? (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void signOut(currentUser.id)}
+              className={trayFooterButton}
+            >
+              <LogOut aria-hidden />
+              Sign out
+            </Button>
+            <PopoverClose asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  onRemoveAccount({ pubkey: currentUser.pubkey, name: displayName(currentUser) })
+                }
+                className={cn(trayFooterButton, 'hover:text-destructive')}
+              >
+                <UserMinus aria-hidden />
+                Remove from this computer…
+              </Button>
+            </PopoverClose>
+          </>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => removeLogin(currentUser.id)}
+            className={cn(trayFooterButton, 'hover:text-destructive')}
+          >
+            <UserMinus aria-hidden />
+            Remove account
+          </Button>
+        )}
+      </div>
+      <SystemButtons onPower={onPower} />
+    </div>
+  );
+}
+
+/** The Nostr account in front, at the top of the account panel. */
+function NostrAccountHeader({
+  currentUser,
+  isLoading,
+  onEditProfile,
+}: {
+  currentUser: Account;
+  isLoading: boolean;
+  onEditProfile: () => void;
+}) {
+  const openUrl = useOpenUrl();
+  const displayName = (account: Account): string => account.metadata.name ?? 'Anonymous';
   const pending = isLoading && !currentUser.metadata.name;
   const npub = nip19.npubEncode(currentUser.pubkey);
   const shortNpub = `${npub.slice(0, 12)}…${npub.slice(-6)}`;
@@ -1507,7 +1669,7 @@ function AccountPanel({
   const about = currentUser.metadata.about?.trim();
 
   return (
-    <div className="flex flex-col">
+    <>
       {/* Real kind-0 profile header: banner, avatar, name, handle, bio. */}
       <div
         className={cn(
@@ -1580,116 +1742,6 @@ function AccountPanel({
           </PopoverClose>
         </div>
       </div>
-
-      <div role="separator" className={traySeparator} />
-
-      <div className="flex flex-col gap-1 p-2">
-        {otherUsers.map((user) => {
-          const userPending = isLoading && !user.metadata.name;
-          const userNpub = nip19.npubEncode(user.pubkey);
-          return (
-            <ContextMenu key={user.id}>
-              <ContextMenuTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => void setLogin(user.id)}
-                  className={trayRowClass()}
-                >
-                  <Avatar className="size-7" shape={getAvatarShape(user.metadata)}>
-                    <AvatarImage src={user.metadata.picture} alt="" />
-                    <AvatarFallback className="text-xs">
-                      {userPending ? (
-                        <Skeleton className="size-full rounded-full" />
-                      ) : (
-                        displayName(user).charAt(0)
-                      )}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="truncate text-sm text-foreground">
-                    {userPending ? <Skeleton className="h-3.5 w-20" /> : displayName(user)}
-                  </span>
-                </button>
-              </ContextMenuTrigger>
-              {/* Items that leave the panel close it, as its own buttons do. */}
-              <ContextMenuContent className="w-56">
-                <ContextMenuItem onSelect={() => void setLogin(user.id)}>Switch to this account</ContextMenuItem>
-                <PopoverClose asChild>
-                  <ContextMenuItem onSelect={() => openUrl(`https://ditto.pub/${userNpub}`)}>
-                    View profile
-                  </ContextMenuItem>
-                </PopoverClose>
-                <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(userNpub).catch(() => {})}>
-                  Copy npub
-                </ContextMenuItem>
-                <ContextMenuSeparator />
-                {isNostrdAccount(user.id) ? (
-                  <PopoverClose asChild>
-                    <ContextMenuItem
-                      variant="destructive"
-                      onSelect={() => onRemoveAccount({ pubkey: user.pubkey, name: displayName(user) })}
-                    >
-                      <UserMinus />
-                      Remove from this computer…
-                    </ContextMenuItem>
-                  </PopoverClose>
-                ) : (
-                  <ContextMenuItem variant="destructive" onSelect={() => removeLogin(user.id)}>
-                    <UserMinus />
-                    Remove account
-                  </ContextMenuItem>
-                )}
-              </ContextMenuContent>
-            </ContextMenu>
-          );
-        })}
-
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onAddAccount}
-          className={trayFooterButton}
-        >
-          <UserPlus aria-hidden />
-          Add another account
-        </Button>
-        {isNostrdAccount(currentUser.id) ? (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void signOut(currentUser.id)}
-              className={trayFooterButton}
-            >
-              <LogOut aria-hidden />
-              Sign out
-            </Button>
-            <PopoverClose asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  onRemoveAccount({ pubkey: currentUser.pubkey, name: displayName(currentUser) })
-                }
-                className="justify-start text-muted-foreground hover:text-destructive"
-              >
-                <UserMinus aria-hidden />
-                Remove from this computer…
-              </Button>
-            </PopoverClose>
-          </>
-        ) : (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => removeLogin(currentUser.id)}
-            className="justify-start text-muted-foreground hover:text-destructive"
-          >
-            <UserMinus aria-hidden />
-            Remove account
-          </Button>
-        )}
-      </div>
-      <SystemButtons onPower={onPower} />
-    </div>
+    </>
   );
 }

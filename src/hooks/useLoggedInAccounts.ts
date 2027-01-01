@@ -4,6 +4,7 @@ import { useNostrLogin } from '@nostrify/react/login';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { NostrEvent, NostrMetadata } from '@nostrify/nostrify';
 import { NOSTRD_STATUS_KEY, useNostrd } from '@/hooks/useNostrd';
+import { bringToFront } from '@/lib/frontProtocol';
 import { NOSTRD_LOGIN, nostrdCall } from '@/lib/nostrd';
 import { profileMetadataSchema, readProfileCache, writeProfileCache } from '@/lib/profileCache';
 
@@ -84,6 +85,7 @@ export function useLoggedInAccounts() {
   const setLogin = useCallback(async (id: string) => {
     const login = logins.find((l) => l.id === id);
     if (!login) return;
+    bringToFront('nostr');
     if (login.type === NOSTRD_LOGIN) {
       await nostrdCall('set_active', [login.pubkey]);
     } else {
@@ -96,6 +98,7 @@ export function useLoggedInAccounts() {
   /** Sign in as an account nostrd holds. */
   const signInWithNostrd = useCallback(async (pubkey: string) => {
     await nostrdCall('set_active', [pubkey]);
+    bringToFront('nostr');
     await refreshNostrd();
   }, [refreshNostrd]);
 

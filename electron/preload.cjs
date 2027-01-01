@@ -74,6 +74,7 @@
 //     for the System Monitor's Network view
 //   - window.dinos.bluetoothLogin: receive the account key from a phone over
 //     Bluetooth LE, for the login screen
+//   - window.dinos.ankh: accounts of the Ankh protocol, beside Nostr's.
 //   - window.dinos.nostrd: the signer daemon that holds the account keys, for the
 //     shell's signer and account menu
 //   - window.dinos.bootScreen: the wallpaper and clock format DinOS's boot and
@@ -2958,6 +2959,58 @@ expose('nostrd', {
     ipcRenderer.on('nostrd:event', handler);
     return () => ipcRenderer.removeListener('nostrd:event', handler);
   },
+});
+
+// Ankh accounts bridge (window.dinos.ankh), backed by electron/ankh.mts: the
+// accounts of the Ankh protocol, in nostrd or sealed by Din. Their keys never
+// come here.
+expose('ankh', {
+  /**
+   * Resolves to { result } or { error: { code, message } } (src/lib/ankh.ts has the operations).
+   * @param {string} op
+   * @param {unknown[]} args
+   */
+  call: (op, args) => ipcRenderer.invoke('ankh:call', op, args),
+
+  /**
+   * The accounts changed. Returns an unsubscribe fn.
+   * @param {() => void} callback
+   */
+  onChanged: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('ankh:changed', handler);
+    return () => ipcRenderer.removeListener('ankh:changed', handler);
+  },
+
+  // What sites ask of window.ankh (electron/ankh-provider.mts), which the
+  // desktop decides on (AnkhBridgeHost). Each returns an unsubscribe fn.
+
+  /** @param {(request: unknown) => void} callback */
+  onRequest: (callback) => {
+    /** @param {Electron.IpcRendererEvent} _event @param {unknown} request */
+    const handler = (_event, request) => callback(request);
+    ipcRenderer.on('ankh-bridge:request', handler);
+    return () => ipcRenderer.removeListener('ankh-bridge:request', handler);
+  },
+
+  /** A request that nobody waits for any more. @param {(requestId: number) => void} callback */
+  onCancel: (callback) => {
+    /** @param {Electron.IpcRendererEvent} _event @param {number} requestId */
+    const handler = (_event, requestId) => callback(requestId);
+    ipcRenderer.on('ankh-bridge:cancel', handler);
+    return () => ipcRenderer.removeListener('ankh-bridge:cancel', handler);
+  },
+
+  /** A guest's page went away. @param {(wcId: number) => void} callback */
+  onPageChanged: (callback) => {
+    /** @param {Electron.IpcRendererEvent} _event @param {number} wcId */
+    const handler = (_event, wcId) => callback(wcId);
+    ipcRenderer.on('ankh-bridge:page-changed', handler);
+    return () => ipcRenderer.removeListener('ankh-bridge:page-changed', handler);
+  },
+
+  /** @param {number} requestId @param {unknown} answer { result } or { error: { code, message?, key? } } */
+  respond: (requestId, answer) => ipcRenderer.send('ankh-bridge:response', requestId, answer),
 });
 
 // Program signer bridge (window.dinos.programSigner), backed by

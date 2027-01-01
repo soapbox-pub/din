@@ -29,6 +29,7 @@
     "os:clean": "rm -f result dinos.qcow2"
   },
   "dependencies": {
+    "@ankh-protocol/ankh": "0.1.0",
     "@ghostery/adblocker": "^2.20.3",
     "@ghostery/adblocker-electron-preload": "^2.20.3",
     "@noble/curves": "^2.5.1",

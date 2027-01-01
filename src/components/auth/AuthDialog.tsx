@@ -33,6 +33,8 @@ import { useUploadFile } from '@/hooks/useUploadFile';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getBluetoothLoginBridge } from '@/lib/bluetoothLogin';
+import { getAnkhBridge, isAnkhCredential } from '@/lib/ankh';
+import { AnkhAuth } from './AnkhAuth';
 import { PhoneLogin } from './PhoneLogin';
 
 interface AuthDialogProps {
@@ -40,7 +42,7 @@ interface AuthDialogProps {
   onClose: () => void;
 }
 
-type Step = 'welcome' | 'generate' | 'secure' | 'profile' | 'login';
+type Step = 'welcome' | 'generate' | 'secure' | 'profile' | 'login' | 'ankh';
 
 const validateNsec = (nsec: string) => /^nsec1[a-zA-Z0-9]{58}$/.test(nsec);
 const validateBunkerUri = (uri: string) => uri.startsWith('bunker://');
@@ -95,6 +97,9 @@ const AuthDialog: React.FC<AuthDialogProps> = ({ isOpen, onClose }) => {
   const [loginInput, setLoginInput] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState('');
+  /** Ankh's accounts, beside Nostr's, are the smaller choice: a key of theirs entered here goes on to them. */
+  const ankhAvailable = !!getAnkhBridge();
+  const [ankhCredential, setAnkhCredential] = useState('');
 
   // Nostrconnect ("Open signer app") state. No QR code is shown — the URI is
   // launched directly on the device and the app listens for the handshake.
@@ -146,6 +151,7 @@ const AuthDialog: React.FC<AuthDialogProps> = ({ isOpen, onClose }) => {
       setStep('welcome');
       setNsec('');
       setLoginInput('');
+      setAnkhCredential('');
       setShowKey(false);
       setIsGenerating(false);
       setIsLoggingIn(false);
@@ -305,6 +311,13 @@ const AuthDialog: React.FC<AuthDialogProps> = ({ isOpen, onClose }) => {
       return;
     }
 
+    if (ankhAvailable && isAnkhCredential(value)) {
+      setAnkhCredential(value);
+      setLoginInput('');
+      setStep('ankh');
+      return;
+    }
+
     if (validateBunkerUri(value)) {
       setIsLoggingIn(true);
       setLoginError('');
@@ -342,7 +355,7 @@ const AuthDialog: React.FC<AuthDialogProps> = ({ isOpen, onClose }) => {
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
-      if (content && validateNsec(content.trim())) {
+      if (content && (validateNsec(content.trim()) || (ankhAvailable && isAnkhCredential(content)))) {
         setLoginInput(content.trim());
         setLoginError('');
       } else {
@@ -434,6 +447,8 @@ const AuthDialog: React.FC<AuthDialogProps> = ({ isOpen, onClose }) => {
         return 'Your profile';
       case 'login':
         return 'Log in';
+      case 'ankh':
+        return 'Ankh account';
     }
   };
 
@@ -469,8 +484,30 @@ const AuthDialog: React.FC<AuthDialogProps> = ({ isOpen, onClose }) => {
                 >
                   Log in to an existing account
                 </Button>
+                {ankhAvailable && (
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => setStep('ankh')}
+                    className="w-full text-xs text-muted-foreground"
+                  >
+                    Use Ankh instead
+                  </Button>
+                )}
               </div>
             </div>
+          )}
+
+          {step === 'ankh' && (
+            <AnkhAuth
+              signup={!ankhCredential}
+              credential={ankhCredential}
+              onDone={onClose}
+              onBack={() => {
+                setAnkhCredential('');
+                setStep('welcome');
+              }}
+            />
           )}
 
           {/* Generate step. */}

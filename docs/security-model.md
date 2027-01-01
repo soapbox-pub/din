@@ -145,6 +145,12 @@ console, SSH), every such request is declined. It doesn't stop a program of
 the user's that starts one that's allowed and traces it, which is why the
 prompt shows the whole command.
 
+**Ankh accounts are kept the same way** ([window-ankh.md](window-ankh.md)):
+by nostrd where it runs, and elsewhere by main, sealed with the login
+keyring, or not at all where there's none. The desktop's page asks for
+signatures and never has a key, so a script injected into it could sign while
+it runs, but not take the account.
+
 ### How a port is made
 
 1. The webview starts loading `din://paint/`. Its preload asks main for a
