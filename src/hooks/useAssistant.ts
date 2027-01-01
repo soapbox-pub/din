@@ -281,6 +281,11 @@ const KEPT_PER_PROJECT = 6;
 /** How many more projects each page of `useRecentProjects` finds. */
 const PROJECTS_PER_PAGE = 12;
 
+/** Whether a folder is a worktree OpenCode made, which come and go while their project stays. */
+export function isOwnWorktree(directory: string): boolean {
+  return directory.includes('/opencode/worktree/');
+}
+
 interface ProjectsCursor {
   sessions: string | null;
   /** The projects found so far. */
@@ -297,6 +302,7 @@ async function fetchRecentProjects(from: ProjectsCursor): Promise<{ sessions: Se
   const projects = new Set(from.projects);
   const kept = new Map(Object.entries(from.kept));
   const sessions: SessionInfo[] = [];
+  const isThere = folderCheck();
   let cursor = from.sessions;
   do {
     const page = await assistantApi.sessions({ limit: ASSISTANT_PAGE_MAX, cursor: cursor ?? undefined });
@@ -307,9 +313,11 @@ async function fetchRecentProjects(from: ProjectsCursor): Promise<{ sessions: Se
       const project = session.projectID && session.projectID !== 'global' ? session.projectID : directory;
       // Repositories made from one template share a project ID, so folders
       // count apart, except OpenCode's own worktrees, which are many.
-      const place = directory.includes('/opencode/worktree/') ? project : directory;
+      const place = isOwnWorktree(directory) ? project : directory;
       const count = kept.get(place) ?? 0;
-      projects.add(project);
+      // A deleted project isn't listed, so it isn't one of those found. A
+      // removed worktree's repository may well be there still.
+      if (isOwnWorktree(directory) || (await isThere(directory))) projects.add(project);
       if (count >= KEPT_PER_PROJECT) continue;
       kept.set(place, count + 1);
       sessions.push(session);
@@ -932,16 +940,112 @@ export function useGitCheckouts(directories: string[]): Set<string> {
   });
 }
 
+const parentFolder = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+
+/**
+ * A check of whether folders are still there, listing each parent once. It
+ * goes from the root down, so it never lists a folder that's gone: a failed
+ * call logs an error in the main process, and the many gone ones (removed
+ * worktrees, another computer's home) would each log theirs. What can't be
+ * told (no file access, a parent that can't be listed whole) counts as there.
+ */
+function folderCheck(): (path: string) => Promise<boolean> {
+  const fs = getFsBridge();
+  const listings = new Map<string, Promise<Set<string> | null>>();
+  const list = (folder: string) => {
+    let listing = listings.get(folder);
+    if (!listing) {
+      listing = isThere(folder).then((there) =>
+        there
+          ? fs!.readdir(folder).then(
+              (l) => (l.truncated ? null : new Set(l.entries.flatMap((e) => (e.kind === 'directory' ? [e.name] : [])))),
+              () => null,
+            )
+          : new Set<string>(),
+      );
+      listings.set(folder, listing);
+    }
+    return listing;
+  };
+  const isThere = async (path: string): Promise<boolean> => {
+    const folder = path.replace(/(.)\/+$/, '$1');
+    if (!fs || folder === '/' || !folder.startsWith('/')) return true;
+    const names = await list(parentFolder(folder));
+    return names === null || names.has(folder.slice(folder.lastIndexOf('/') + 1));
+  };
+  return isThere;
+}
+
+/** How long checks of folders share their listings: those of one render, or one return to the window. */
+const SHARED_CHECK_MS = 1000;
+
+let sharedCheck: { at: number; isThere: (path: string) => Promise<boolean> } | null = null;
+
+function isFolderThere(path: string): Promise<boolean> {
+  const now = Date.now();
+  if (!sharedCheck || now - sharedCheck.at > SHARED_CHECK_MS) sharedCheck = { at: now, isThere: folderCheck() };
+  return sharedCheck.isThere(path);
+}
+
+/** Of `folders`, those known to be there: not the deleted ones, nor any still being looked for. */
+export function useExistingFolders(folders: string[]): Set<string> {
+  return useQueries({
+    queries: folders.map((folder) => ({
+      queryKey: ['fs', 'folder-there', folder],
+      queryFn: () => isFolderThere(folder),
+      staleTime: 30_000,
+      refetchOnWindowFocus: true,
+    })),
+    combine: (results) => new Set(folders.filter((_, i) => results[i].data)),
+  });
+}
+
+/** How many parent folders are watched: the main process watches only so many for everyone. */
+const WATCHED_PARENTS = 8;
+
+/** Looks again for `folders` (see `useExistingFolders`) as one is deleted, renamed or put back. */
+export function useWatchFolders(folders: string[]): void {
+  const queryClient = useQueryClient();
+  const parents = [...new Set(folders.map(parentFolder))].slice(0, WATCHED_PARENTS).sort().join('\n');
+  useEffect(() => {
+    const fs = getFsBridge();
+    if (!fs || !parents) return;
+    const watched = new Set(parents.split('\n'));
+    const ids: number[] = [];
+    let stopped = false;
+    for (const parent of watched) {
+      void fs.watch(parent).then(
+        (id) => {
+          if (id === null) return;
+          if (stopped) void fs.unwatch(id);
+          else ids.push(id);
+        },
+        () => {},
+      );
+    }
+    const off = fs.onChange((changed) => {
+      if (!watched.has(changed)) return;
+      sharedCheck = null;
+      void queryClient.invalidateQueries({
+        queryKey: ['fs', 'folder-there'],
+        predicate: ({ queryKey }) => typeof queryKey[2] === 'string' && parentFolder(queryKey[2]) === changed,
+      });
+    });
+    return () => {
+      stopped = true;
+      off();
+      for (const id of ids) void fs.unwatch(id);
+    };
+  }, [parents, queryClient]);
+}
+
 /**
  * Every folder a conversation has worked in that's still there, most
  * recently used first, once `enabled`: it reads through all the sessions'
- * pages. A folder counts as there when its parent's listing has it, so the
- * many gone ones (removed worktrees, another computer's home) don't each
- * log a failed stat.
+ * pages.
  */
 export function useSessionFolders(enabled: boolean) {
   const ready = useAssistantReady();
-  const fs = getFsBridge();
   return useQuery({
     queryKey: ['assistant', 'session-folders'],
     queryFn: async () => {
@@ -953,27 +1057,8 @@ export function useSessionFolders(enabled: boolean) {
         cursor = page.next ?? undefined;
       } while (cursor);
       const folders = [...seen];
-      if (!fs) return folders;
-
-      const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
-      // Each parent's folders, or null when its listing was cut short and can't say.
-      const listings = new Map<string, Promise<Set<string> | null>>();
-      for (const parent of new Set(folders.map(parentOf))) {
-        listings.set(
-          parent,
-          fs.readdir(parent).then(
-            (l) => (l.truncated ? null : new Set(l.entries.flatMap((e) => (e.kind === 'directory' ? [e.name] : [])))),
-            () => new Set<string>(),
-          ),
-        );
-      }
-      const there = await Promise.all(
-        folders.map(async (folder) => {
-          if (folder === '/') return true;
-          const names = await listings.get(parentOf(folder))!;
-          return names === null || names.has(folder.slice(folder.lastIndexOf('/') + 1));
-        }),
-      );
+      const isThere = folderCheck();
+      const there = await Promise.all(folders.map(isThere));
       return folders.filter((_, i) => there[i]);
     },
     enabled: ready && enabled,

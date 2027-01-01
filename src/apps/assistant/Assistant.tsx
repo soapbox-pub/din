@@ -75,6 +75,7 @@ import {
   useForkSession,
   useHomeDirectory,
   useInterruptSession,
+  useExistingFolders,
   useMainCheckouts,
   followDinSession,
   useMarkSeenSession,
@@ -2026,8 +2027,9 @@ const RECENT_PROJECT_LIMIT = 6;
 const RECENT_FOLDER_LIMIT = 8;
 
 /**
- * The folders recent conversations worked in, most recent first. A
- * worktree counts as its main checkout, since worktrees come and go.
+ * The folders recent conversations worked in that are still there, most
+ * recent first. A worktree counts as its main checkout, since worktrees
+ * come and go.
  */
 function useRecentFolders(): string[] {
   const { data: sessions } = useRecentProjects();
@@ -2037,10 +2039,9 @@ function useRecentFolders(): string[] {
   );
   const directories = useMemo(() => [...new Set(listed.map((s) => s.location.directory))], [listed]);
   const mains = useMainCheckouts(directories);
-  return useMemo(
-    () => [...new Set(directories.map((d) => mains.get(d) ?? d))].slice(0, RECENT_FOLDER_LIMIT),
-    [directories, mains],
-  );
+  const folders = useMemo(() => [...new Set(directories.map((d) => mains.get(d) ?? d))], [directories, mains]);
+  const existing = useExistingFolders(folders);
+  return useMemo(() => folders.filter((f) => existing.has(f)).slice(0, RECENT_FOLDER_LIMIT), [folders, existing]);
 }
 
 /**

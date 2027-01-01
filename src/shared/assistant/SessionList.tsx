@@ -32,6 +32,7 @@ import { ProjectIcon } from '@/shared/assistant/ProjectIcon';
 import { useAssistantHost } from '@/shared/assistant/host';
 import {
   useAssistantWork,
+  useExistingFolders,
   useGitCheckouts,
   useHomeDirectory,
   useMainCheckouts,
@@ -41,6 +42,8 @@ import {
   useProjectSessions,
   useRecentProjects,
   useSessionSearch,
+  useWatchFolders,
+  isOwnWorktree,
   workKind,
   commandsUnder,
   PROJECT_LIMIT,
@@ -74,6 +77,11 @@ interface Project {
   key: string;
   /** The main checkout, or the folder itself outside git. */
   root: string;
+  /**
+   * The folders it's in, for telling whether it was deleted; none when all
+   * that's known of it is a worktree, which goes while its project stays.
+   */
+  folders: string[];
   label: string;
   sessions: SessionInfo[];
 }
@@ -140,6 +148,7 @@ function groupByProject(sessions: SessionInfo[], folders: Checkouts, home: strin
     return {
       key,
       root,
+      folders: (key.startsWith('/') ? [key] : [...roots]).filter((folder) => !isOwnWorktree(folder)),
       label: directoryName(root, home),
       sessions: sessions.sort((a, b) => b.time.updated - a.time.updated),
     };
@@ -172,7 +181,9 @@ function inOrder<T>(items: T[], order: string[], id: (item: T) => string): T[] {
  * belongs to, with the ones waiting on the user pulled out on top so a
  * collapsed project can't hide them. Searching keeps the projects, each
  * with the conversations that match, and those whose names match with none
- * at all, so a conversation can be started in one found. Middle-clicking
+ * at all, so a conversation can be started in one found. A project whose
+ * folder was deleted isn't listed, though searching still finds its
+ * conversations. Middle-clicking
  * a conversation opens it in a new tab; right-clicking one does that too, or
  * forks, moves, renames or deletes it; right-clicking a project starts a
  * conversation there, or opens its folder in Files or the Terminal.
@@ -263,7 +274,15 @@ export function SessionList({
   // pointer that moves rows between press and release, and the click is
   // lost or lands on another project, so the order holds while it's there.
   const [held, setHeld] = useState<HeldOrder | null>(null);
-  const grouped = groupByProject(listed, folders, home);
+  const everyProject = groupByProject(listed, folders, home);
+  // Searching, the projects are those of everything known.
+  const searchGrouped = needle ? groupByProject(known, folders, home) : [];
+  const projectFolders = [...new Set([...everyProject, ...searchGrouped].flatMap((p) => p.folders))];
+  const existing = useExistingFolders(projectFolders);
+  useWatchFolders(projectFolders.filter((folder) => existing.has(folder)));
+  const isThere = (p: Project) => p.folders.length === 0 || p.folders.some((folder) => existing.has(folder));
+  // A deleted project is listed only while an agent still works in it.
+  const grouped = everyProject.filter((p) => isThere(p) || p.sessions.some((s) => work.agents.has(s.id)));
   const waiting = held ? new Set(held.needsYou) : waitingNow;
   const projects = held
     ? inOrder(grouped, held.projects, (p) => p.key).map((p) => ({
@@ -271,13 +290,12 @@ export function SessionList({
         sessions: inOrder(p.sessions, held.sessions, (s) => s.id),
       }))
     : grouped;
-  // Searching, the projects are those of everything known, in the same order,
-  // each with the conversations that match; a project whose name matches is
-  // listed even when none of its conversations do.
-  const searchGrouped = needle ? groupByProject(known, folders, home) : [];
+  // They're in the same order, each with the conversations that match; one
+  // whose name matches is listed even when none of its conversations do,
+  // unless it was deleted.
   const searchProjects = (held ? inOrder(searchGrouped, held.projects, (p) => p.key) : searchGrouped)
     .map((p) => {
-      const named = p.label.toLowerCase().includes(needle) || tildify(p.root, home).toLowerCase().includes(needle);
+      const named = isThere(p) && (p.label.toLowerCase().includes(needle) || tildify(p.root, home).toLowerCase().includes(needle));
       const sessions = p.sessions.filter((s) => {
         if (sessionTitle(s).toLowerCase().includes(needle)) return true;
         // A worktree's own name, not the project's folder every conversation shares.
@@ -289,7 +307,7 @@ export function SessionList({
     .filter((m) => m.named || m.sessions.length > 0);
   const icons = useProjectIcons([...new Set([...projects, ...searchGrouped].map((p) => p.root))]);
   const projectOf = new Map(
-    [...searchGrouped, ...projects].flatMap((p) => p.sessions.map((s) => [s.id, p] as const)),
+    [...searchGrouped, ...everyProject].flatMap((p) => p.sessions.map((s) => [s.id, p] as const)),
   );
   const needsYou = held
     ? inOrder(
