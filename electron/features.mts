@@ -395,6 +395,18 @@ const strip = (text: string) => text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
 const readable = (text: string) => text.replace(/\/nix\/store\/[0-9a-z]{32}-([^\s'"]+?)(\.drv)?(?=['"\s]|$)/g, '$1');
 
 /**
+ * Nix's error for a path no cache has, which is also all it says with no
+ * connection, as something a person can act on; any other as it is.
+ */
+function explain(message: string): string {
+  const name = /^path '([^']+)' is required, but there is no substituter/.exec(message)?.[1];
+  if (!name) return message;
+  return net.isOnline()
+    ? `One of its parts () can’t be downloaded for this version of DinOS. Din will keep trying, and a DinOS update may be needed.`
+    : 'This computer is offline. Din will try again once it’s connected.';
+}
+
+/**
  * Run `nix` with its internal-json log, its download progress (bytes done,
  * of those expected) as the feature's busy progress, and its first error as
  * the one it fails with.
@@ -463,7 +475,7 @@ function nixWithProgress(id: string, args: string[], fallback: string): Promise<
     child.on('error', (error) => reject(error));
     child.on('close', (code) => {
       if (code === 0) resolve(stdout);
-      else reject(new Error(firstError || fallback));
+      else reject(new Error(explain(firstError) || fallback));
     });
   });
 }

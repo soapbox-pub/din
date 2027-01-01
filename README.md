@@ -1286,7 +1286,8 @@ the signature. `scripts/din-artifacts.sh [<commit>]` builds them
 (`~/.config/din/nix-cache.sec` on the machine that makes them), writes the
 NARs into `~/.local/share/din/artifacts` and rewrites the list; the NARs go
 up to Blossom by hand before the list is pushed, and again whenever a part's
-path changes (its build, or the nixpkgs it's built with). The release checks
+path changes (its build, or the nixpkgs it's built with), which `npm test`
+checks where there's Nix (`--check`). The release checks
 every part is in the binary cache or in the list, its NAR on Blossom
 (`scripts/dinos-release.sh`). A part that's a plain download, the Whisper
 model, gives its URL and hash and lands where `fetchurl` would put it.

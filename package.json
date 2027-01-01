@@ -17,7 +17,7 @@
     "build:profile": "VITE_PROFILE=1 npm run build",
     "perf:profile": "node scripts/perf-profile.mjs",
     "perf:memory": "node scripts/perf-memory.mjs",
-    "test": "npm i --silent && node scripts/runtime-deps.mjs --check && node scripts/icon-sizes.mjs --check && tsc --noEmit && tsc -p tsconfig.electron.json && eslint --cache && vitest run --reporter=dot --silent && vite build -l error && node scripts/build-electron.mjs && node scripts/build-cursor-converter.mjs && node scripts/build-din-runtime.mjs && node scripts/build-widgets.mjs && cp dist/index.html dist/404.html && echo 'All tests passed!'",
+    "test": "npm i --silent && node scripts/runtime-deps.mjs --check && node scripts/icon-sizes.mjs --check && scripts/din-artifacts.sh --check && tsc --noEmit && tsc -p tsconfig.electron.json && eslint --cache && vitest run --reporter=dot --silent && vite build -l error && node scripts/build-electron.mjs && node scripts/build-cursor-converter.mjs && node scripts/build-din-runtime.mjs && node scripts/build-widgets.mjs && cp dist/index.html dist/404.html && echo 'All tests passed!'",
     "session": "node scripts/session.mjs",
     "session:install": "node scripts/session.mjs install",
     "session:update": "node scripts/session.mjs update",
