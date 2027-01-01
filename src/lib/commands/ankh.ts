@@ -16,7 +16,9 @@ import {
 import { getAnkhSites, removeSite } from '@/lib/ankhSigner/sites';
 import { getFsBridge } from '@/lib/fs';
 import { bringToFront } from '@/lib/frontProtocol';
+import type { PasswordsBridge } from '@/lib/passwords';
 
+import { openVault } from './passwords';
 import { CommandError, type Area, type Args, type Param } from './types';
 import { call, command, need, pick } from './util';
 
@@ -24,7 +26,7 @@ import { call, command, need, pick } from './util';
  * `din ankh`: the account menu's Ankh accounts, and Settings → Connected
  * apps' sites with them. An account's secret is never an argument, as other
  * programs can read those, nor in an answer, which the Assistant would read:
- * it's only ever in a file.
+ * it goes straight into Passwords.
  */
 
 const ACCOUNT: Param = { name: 'account', type: 'string', positional: true, help: 'Its DID, or its name as din ankh accounts has it' };
@@ -76,20 +78,23 @@ function profileFrom(args: Args): { name?: string; about?: string } | null {
   return { ...(name === undefined ? {} : { name }), ...(about === undefined ? {} : { about }) };
 }
 
-/** Saves a new account's secret in a file only the user can read, and never over another. */
-async function saveSecret(path: string, secret: string): Promise<void> {
-  const fs = need(getFsBridge(), 'Files');
-  const taken = await fs.stat(path).then(() => true, () => false);
-  if (taken) throw new CommandError(`${path} is there already: choose another name`);
-  await call(fs.writeFile(path, ''));
-  try {
-    // Its permissions first: nobody else can have it open by the time the secret is in it.
-    await call(fs.chmod(path, 0o600));
-    await call(fs.writeFile(path, secret));
-  } catch (error) {
-    await fs.rm(path).catch(() => {});
-    throw error;
-  }
+/** Saves a new account's secret in Passwords. Gives what to call once it's known whose it is. */
+async function saveSecret(bridge: PasswordsBridge, secret: string, name: string | undefined): Promise<(identity: string) => Promise<void>> {
+  const item = {
+    title: name ? `Ankh: ${name}` : 'Ankh account',
+    username: '',
+    password: secret,
+    // None, so that it's never offered to a page.
+    url: '',
+    notes: 'The secret key of an Ankh account, and the only way back into it. Whoever has it has the account.',
+    otpUri: '',
+    fields: [],
+    favorite: false,
+    card: null,
+  };
+  const id = await call(bridge.save(item));
+  if ((await call(bridge.get(id))).password !== secret) throw new CommandError('Passwords didn’t keep the secret, so no account was made');
+  return async (identity) => void (await call(bridge.save({ ...item, id, title: name ? item.title : `Ankh: ${shortIdentity(identity)}`, username: identity })));
 }
 
 /** An origin, from that or any address of the site. */
@@ -115,29 +120,23 @@ export const ankhArea: Area = {
     command(
       'ankh',
       'create',
-      'Make a new Ankh account, save its secret in a file, tell relays of it, and sign in to it',
-      [
-        {
-          name: 'file',
-          type: 'path',
-          positional: true,
-          help: 'Where to save its secret, such as ~/ankh.secret.txt: a new file, which only you can read. It’s the only way back into the account, so keep a copy somewhere safe',
-        },
-        ...PROFILE,
-      ],
-      async (args) => {
-        const file = args.string('file');
+      'Make a new Ankh account, save its secret in Passwords, tell relays of it, and sign in to it',
+      PROFILE,
+      async (args, ctx) => {
         const profile = profileFrom(args);
         const { problem, locked } = await run(ankh.state);
         if (problem || locked) throw new CommandError(describeAnkhError(new AnkhCallError(problem ?? 'locked', '')));
+        const passwords = await openVault(ctx);
         const secret = await run(ankh.newSecret);
         // Before the account is anywhere: with no way back into it, it had better not be.
-        await saveSecret(file, secret);
-        // If this fails the file stays, in case the account was kept after all.
+        const named = await saveSecret(passwords, secret, profile?.name?.trim());
+        // If this fails the item stays, in case the account was kept after all.
         const account = await run(() => ankh.add(secret, true));
         const { identity } = account;
         bringToFront('ankh');
-        const saved = `Its secret is in ${file}: keep a copy somewhere safe, as it’s the only way back into the account`;
+        const saved = 'Its secret is in Passwords, and is the only way back into the account';
+        // The secret is there either way: this is only for telling which it is.
+        await named(identity).catch(() => {});
         try {
           await ankh.publish(identity);
         } catch (error) {
@@ -150,7 +149,7 @@ export const ankhArea: Area = {
             throw new CommandError(`${identity} is made, but its profile isn’t set: ${describeAnkhError(error)} Then run din ankh profile. ${saved}`);
           }
         }
-        return { data: { ...summaryOf(account), file, url: ankhProfileUrl(identity) }, text: `Made ${nameOf(account) || 'an Ankh account'}, and signed in to it: ${identity}\n${saved}` };
+        return { data: { ...summaryOf(account), url: ankhProfileUrl(identity) }, text: `Made ${nameOf(account) || 'an Ankh account'}, and signed in to it: ${identity}\n${saved}` };
       },
     ),
     command('ankh', 'publish', 'Tell relays of an Ankh account that was made while they couldn’t be reached', [OPTIONAL_ACCOUNT], async (args) => {

@@ -47,6 +47,11 @@ export function assistantSession(ctx: CommandContext): string {
 /** The bridge, with the vault open; else why not (and Passwords opened to unlock it). */
 export async function vault(ctx: CommandContext): Promise<PasswordsBridge> {
   assistantSession(ctx);
+  return openVault(ctx);
+}
+
+/** The same whoever runs the command: only for what puts a secret in, and tells nothing of what's there. */
+export async function openVault(ctx: CommandContext): Promise<PasswordsBridge> {
   const bridge = need(getPasswordsBridge(), 'Passwords');
   const state = await call(bridge.state());
   if (!state.exists) throw new CommandError('There’s no vault yet: the user has to set Passwords up first');
