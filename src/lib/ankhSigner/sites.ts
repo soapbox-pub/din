@@ -189,6 +189,16 @@ export function forgetIdentity(identity: string): void {
   for (const origin of Object.keys(getAnkhSites())) removeSite(origin, identity);
 }
 
+/** Forgets what every site was allowed with an identity's Nostr key, as that's another now. What the user refused stays. */
+export function forgetNostrRules(identity: string): void {
+  change((sites) => {
+    for (const { identities } of Object.values(sites)) {
+      if (!Object.hasOwn(identities, identity)) continue;
+      identities[identity].rules = identities[identity].rules.filter((r) => r.refuse || !r.method.startsWith('nostr-'));
+    }
+  });
+}
+
 /** Takes one rule back, so that the site is asked about again. */
 export function removeRule(origin: string, identity: string, rule: Rule): void {
   if (!heldBy(origin, identity)) return;

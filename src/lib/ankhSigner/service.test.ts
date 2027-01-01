@@ -20,11 +20,13 @@ import { createKeyRecord, type AnkhRecord } from '@ankh-protocol/ankh/record';
 import { formatSecret } from '@ankh-protocol/ankh/seed';
 import { validateRecord } from '@ankh-protocol/ankh/validate';
 import { getPublicKey, nip04, nip44, verifyEvent, type Event } from 'nostr-tools';
+import { NSecSigner } from '@nostrify/nostrify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { LocalBackend, type AnkhAccount } from '../../../electron/ankh-local.mts';
 import type { AnkhDecision, AnkhQuestion, AskedPermission, ConnectQuestion } from './protocol';
 import { answerSite, type Accounts, type SignerHost } from './service';
+import { setNostrAccount } from './nostrKey';
 import { blockSite, getAnkhSites, removeSite, type Rule } from './sites';
 
 const seed = new Uint8Array(24).fill(7);
@@ -94,6 +96,7 @@ function someone(decision: AnkhDecision = 'once', allow: (p: AskedPermission[]) 
         return user.decision;
       },
     },
+    nostrSigner: () => undefined,
     checkReplacement: async () => null,
     remember: () => {},
   };
@@ -364,6 +367,38 @@ describe('the Nostr methods', () => {
     await call(user, 'nostr-nip44-decrypt', { identity, publicKey: peer, ciphertext: nip44.encrypt(secret, key) });
     expect(user.asked).toMatchObject([{ ask: 'nostr-decrypt', guard: 'secret' }]);
     expect(user.asked[0].always).toBeUndefined();
+  });
+
+  it('answer as the Nostr account that the user chose, which sites have to ask for anew', async () => {
+    const user = someone('once', all);
+    const other = getPublicKey(sk);
+    const signers = new Map([[other, new NSecSigner(sk)]]);
+    user.host.nostrSigner = (pubkey) => signers.get(pubkey);
+    await call(user, 'connect', { permissions: [{ method: 'nostr-sign', kind: 1 }, { method: 'derive' }] });
+    const own = await resultOf<string>(call(user, 'nostr-key', { identity }));
+    expect(user.asked).toHaveLength(0);
+
+    setNostrAccount(whole.account, other);
+    expect(getAnkhSites()[ORIGIN].identities[identity].rules).toEqual([{ method: 'derive' }]);
+    expect(await resultOf(call(user, 'nostr-key', { identity }))).toBe(other);
+    expect(await call(user, 'nostr-sign', { identity, event: { ...event(1), pubkey: own } })).toMatchObject({ error: { code: 'key-changed', key: other } });
+    const signed = await resultOf<Event>(call(user, 'nostr-sign', { identity, event: event(1, [], 'hi') }));
+    expect(signed.pubkey).toBe(other);
+    expect(verifyEvent(signed)).toBe(true);
+    const sent = await resultOf<string>(call(user, 'nostr-nip44-encrypt', { identity, publicKey: own, plaintext: 'hi' }));
+    expect(await resultOf(call(user, 'nostr-nip44-decrypt', { identity, publicKey: own, ciphertext: sent }))).toBe('hi');
+    expect(user.asked.map((q) => 'pubkey' in q && q.pubkey)).toEqual([other, other, other, other]);
+
+    // An answer about one key is none about another.
+    user.decision = 'always';
+    user.whileAsked = () => setNostrAccount(whole.account, null);
+    expect(await call(user, 'nostr-sign', { identity, event: event(1) })).toMatchObject({ error: { code: 'key-changed', key: own } });
+    expect(getAnkhSites()[ORIGIN].identities[identity].rules).toEqual([{ method: 'derive' }]);
+
+    // Its own key is never used in place of one that isn't here.
+    setNostrAccount(whole.account, other);
+    signers.clear();
+    expect(await codeOf(call(user, 'nostr-sign', { identity, event: event(1) }))).toBe('unavailable');
   });
 
   it('don’t say whether a ciphertext opens until that’s allowed', async () => {

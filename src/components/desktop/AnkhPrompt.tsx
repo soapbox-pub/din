@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch';
 import { useAnkhAccounts } from '@/hooks/useAnkh';
 import { useSiteIdentity } from '@/hooks/useSiteIdentity';
 import { describeRule, headingOf, isBroad, warningOf, warningsOf } from '@/lib/ankhSigner/labels';
+import { getNostrAccount, nostrPubkeyOf } from '@/lib/ankhSigner/nostrKey';
 import type { AnkhDecision, AnkhQuestion, ConnectAnswer } from '@/lib/ankhSigner/protocol';
 import { parseDraftEvent } from '@/lib/draftEvent';
 import { cn } from '@/lib/utils';
@@ -127,7 +128,8 @@ function ConnectAs({ item, onAnswer }: ConnectProps) {
 
   const offered = permissions
     .map((permission, i) => ({ ...permission, i }))
-    .filter(({ rule }) => account.whole || !(rule.method === 'derive' || rule.method.startsWith('nostr-')));
+    .filter(({ rule }) => (rule.method === 'derive' ? account.whole : !rule.method.startsWith('nostr-') || nostrPubkeyOf(account) !== null));
+  const nostrAccount = offered.some(({ rule }) => rule.method.startsWith('nostr-')) ? getNostrAccount(account.identity) : null;
   const isOn = (i: number) => switches[i] ?? !isBroad(permissions[i].rule);
   const allow = () => onAnswer({ identity: account.identity, allowed: offered.filter(({ i }) => isOn(i)).map(({ rule }) => rule) });
   const another = held.length > 0;
@@ -158,6 +160,7 @@ function ConnectAs({ item, onAnswer }: ConnectProps) {
               );
             })}
           </ul>
+          {nostrAccount && <Person label="On Nostr, as" pubkey={nostrAccount} />}
         </Body>
         <Footer>
           <Button onClick={allow}>{connectLabel}</Button>
@@ -235,6 +238,7 @@ function Ask({ item, onAnswer }: { item: AnkhPromptItem & { type: 'ask' }; onAns
             <p className="min-w-0 break-words">{warning}</p>
           </div>
         ))}
+        {'pubkey' in question && getNostrAccount(identity) && <Person label="As" pubkey={question.pubkey} />}
         <Details question={question} />
         {accounts.length > 1 && (
           <div className="flex items-center gap-3 rounded-xl bg-muted/50 px-3 py-2">

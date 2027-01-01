@@ -9,7 +9,7 @@
  *
  * It loads Ankh's library, so it's imported when a site first asks.
  */
-import type { NostrEvent } from '@nostrify/nostrify';
+import type { NostrEvent, NostrSigner } from '@nostrify/nostrify';
 import { verifyEvent } from 'nostr-tools';
 import { AnkhError, byteLength, fail, isObject } from '@ankh-protocol/ankh/codec';
 import { deriveSecret } from '@ankh-protocol/ankh/derive';
@@ -20,10 +20,12 @@ import { AnkhSigner, type Held, type Question } from '@ankh-protocol/ankh/signer
 
 import { AnkhCallError, type AnkhAccount, type ankh } from '@/lib/ankh';
 import { APP_DATA_KIND, MAX_CLOCK_SKEW_SECONDS, isAppDataDTag } from '@/lib/appData';
+import { NostrdCode, NostrdError } from '@/lib/nostrd';
 import type { ReplacementJudgement } from '@/lib/replaceableGuard';
 import { readEventScope } from '@/lib/signerScopes';
 
 import { decryptGuard, signGuard, VANISH_KIND } from './guards';
+import { getNostrAccount, nostrPubkeyOf } from './nostrKey';
 import {
   NOSTR_METHODS,
   type AnkhAnswer,
@@ -71,6 +73,8 @@ export interface Asker {
 export interface SignerHost {
   accounts: Accounts;
   asker: Asker;
+  /** What signs as one of the user's Nostr accounts, if it's here. It asks nobody. */
+  nostrSigner(pubkey: string): NostrSigner | undefined;
   /** What an event of the account's would wipe out of the one it replaces. */
   checkReplacement(pubkey: string, event: NostrTemplate): Promise<ReplacementJudgement | null>;
   remember(event: NostrEvent): void;
@@ -191,7 +195,7 @@ async function connect(origin: string, params: Record<string, unknown>, host: Si
       if (typeof answer === 'string') return undefined;
       const account = await ready(host, answer.identity);
       picked = account;
-      allowed = answer.allowed.filter((rule) => account.whole || !needsSecret(rule));
+      allowed = answer.allowed.filter((rule) => canAllow(account, rule));
       identities.push(heldAs(account));
       return { identity: account.identity, permissions: [] };
     },
@@ -199,11 +203,51 @@ async function connect(origin: string, params: Record<string, unknown>, host: Si
   const answer = await signer.answer({ name: origin, namespace: origin }, { method: 'connect', params });
   if ('error' in answer || !picked) return answer;
   connectSite(origin, picked.identity, allowed);
-  return { result: { ...(answer.result as object), methods: picked.whole ? [...NOSTR_METHODS] : [] } };
+  return { result: { ...(answer.result as object), methods: nostrPubkeyOf(picked) !== null ? [...NOSTR_METHODS] : [] } };
 }
 
-/** Only an account whose secret is here has a Nostr key, and secrets to derive. */
-export const needsSecret = ({ method }: Rule): boolean => method === 'derive' || method.startsWith('nostr-');
+/** Whether a rule is for something that the account can do here: derive secrets, and have a Nostr key. */
+const canAllow = (account: AnkhAccount, { method }: Rule): boolean =>
+  method === 'derive' ? account.whole : !method.startsWith('nostr-') || nostrPubkeyOf(account) !== null;
+
+/** The Nostr key that an account has for sites, and what does its work. */
+interface NostrKey {
+  pubkey: string;
+  sign(event: NostrTemplate): Promise<NostrEvent>;
+  encrypt(nip: 44 | 4, peer: string, text: string): Promise<string>;
+  decrypt(nip: 44 | 4, peer: string, text: string): Promise<string>;
+}
+
+function nostrKeyOf(account: AnkhAccount, { accounts, nostrSigner }: SignerHost): NostrKey {
+  const { identity } = account;
+  const pubkey = nostrPubkeyOf(account);
+  if (pubkey === null) return fail('unsupported', 'this identity has no Nostr key here');
+  if (getNostrAccount(identity) === null) {
+    return {
+      pubkey,
+      sign: (event) => accounts.signEvent(identity, event),
+      encrypt: (nip, peer, text) => accounts.encrypt(identity, nip, peer, text),
+      decrypt: (nip, peer, text) => accounts.decryptText(identity, nip, peer, text),
+    };
+  }
+  // Never the account's own key instead: the user chose whom it is.
+  const signer = nostrSigner(pubkey);
+  if (!signer) return fail('unavailable', 'the Nostr account of this identity isn’t signed in');
+  const cipher = (nip: 44 | 4) => (nip === 44 ? signer.nip44 : signer.nip04) ?? fail('unsupported', `its signer has no NIP-${nip}`);
+  return {
+    pubkey,
+    sign: (event) => signer.signEvent(event),
+    encrypt: async (nip, peer, text) => cipher(nip).encrypt(peer, text),
+    decrypt: async (nip, peer, text) => {
+      try {
+        return await cipher(nip).decrypt(peer, text);
+      } catch (e) {
+        if (e instanceof NostrdError && e.code === NostrdCode.InvalidParams) return fail('invalid', 'the ciphertext doesn’t open');
+        throw e;
+      }
+    },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // One request, by a site that holds the account
@@ -237,6 +281,12 @@ class Site {
       const asked = question();
       const decision = await host.asker.ask(identity, asked, settled);
       if (!heldBy(origin, identity)) return notFound();
+      if ('pubkey' in asked) {
+        // The answer was for the key that they were asked about.
+        const now = nostrPubkeyOf(account);
+        if (now === null) return fail('unsupported', 'this identity has no Nostr key here');
+        if (now !== asked.pubkey) throw new KeyChanged(now);
+      }
       if (asked.always && (decision === 'always' || decision === 'refuse-always')) {
         touchSite(origin, identity, asked.always.map((rule) => (decision === 'always' ? rule : { ...rule, refuse: true })));
       }
@@ -309,16 +359,15 @@ class Site {
 
   /** Nostr (spec 14 §3.8 to §3.10). */
   async nostr(method: string, params: Record<string, unknown>): Promise<unknown> {
-    const { identity, nostr: pubkey } = this.account;
-    if (pubkey === null) return fail('unsupported', 'this identity has no Nostr key here');
-    const { accounts } = this.host;
+    const key = nostrKeyOf(this.account, this.host);
+    const { pubkey } = key;
     const ruled = (rules: readonly Rule[]) => ruleForNostr(rules, method);
 
     if (method === 'nostr-key') {
       await this.allow(ruled, () => ({ ask: 'nostr-key', pubkey, always: [{ method }] }));
       return pubkey;
     }
-    if (method === 'nostr-sign') return this.signEvent(params, pubkey);
+    if (method === 'nostr-sign') return this.signEvent(params, key);
 
     const nip = method.includes('nip44') ? 44 : 4;
     const peer = params.publicKey;
@@ -329,11 +378,11 @@ class Site {
 
     if (encrypts) {
       await this.allow(ruled, () => ({ ask: 'nostr-encrypt', nip, pubkey, peer, text, always: [{ method }] }));
-      return accounts.encrypt(identity, nip, peer, text);
+      return key.encrypt(nip, peer, text);
     }
     // It's opened first, as what holds a wallet's secret is asked about every
     // time. Whether it opens is for the site to know only once it's allowed.
-    const opened = await accounts.decryptText(identity, nip, peer, text).then(
+    const opened = await key.decrypt(nip, peer, text).then(
       (plaintext) => ({ plaintext }),
       (error: unknown) => ({ error, plaintext: '' }),
     );
@@ -346,8 +395,9 @@ class Site {
     return opened.plaintext;
   }
 
-  private async signEvent(params: Record<string, unknown>, pubkey: string): Promise<NostrEvent> {
+  private async signEvent(params: Record<string, unknown>, key: NostrKey): Promise<NostrEvent> {
     const { host, origin } = this;
+    const { pubkey } = key;
     const { pubkey: by, ...event } = readTemplate(params.event);
     if (by !== undefined && by !== pubkey) throw new KeyChanged(pubkey);
     const scope = readEventScope(event, { origin, browser: true, now: Math.floor(Date.now() / 1000) });
@@ -368,7 +418,7 @@ class Site {
       },
       () => ({ ask: 'nostr-sign', pubkey, event, guard, scope: scope ?? undefined, replacement, always }),
     );
-    const signed = await host.accounts.signEvent(this.account.identity, event);
+    const signed = await key.sign(event);
     // Checked, rather than trusted.
     const { kind, content, created_at, tags } = signed;
     if (signed.pubkey !== pubkey || JSON.stringify([kind, created_at, content, tags]) !== JSON.stringify([event.kind, event.created_at, event.content, event.tags]) || !verifyEvent(signed)) {

@@ -2,10 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import { useNostr } from '@nostrify/react';
 import { KeyRound } from 'lucide-react';
 
+import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { useNostrd } from '@/hooks/useNostrd';
 import { getAnkhBridge, ankh, type AnkhSiteRequest } from '@/lib/ankh';
+import { identitiesWithNostrAccount, setNostrAccount } from '@/lib/ankhSigner/nostrKey';
 import type { AnkhDecision, AnkhQuestion, ConnectAnswer, ConnectQuestion } from '@/lib/ankhSigner/protocol';
 import { blockSite, forgetIdentity, getAnkhSites, onAnkhSitesChanged } from '@/lib/ankhSigner/sites';
 import { closeNotification, notify } from '@/lib/notificationCenter';
+import { NostrdSigner } from '@/lib/nostrd';
 import { checkReplacement, rememberReplaceable } from '@/lib/replaceableHistory';
 import { originLabel } from '@/lib/signerLabels';
 
@@ -74,10 +78,12 @@ const askerOf = ({ origin, source, wcId }: AnkhSiteRequest): string => `${source
  */
 export function AnkhBridgeHost() {
   const { nostr } = useNostr();
-  const nostrRef = useRef(nostr);
+  const { users } = useCurrentUser();
+  const { status } = useNostrd();
+  const latest = useRef({ nostr, users, status });
   useEffect(() => {
-    nostrRef.current = nostr;
-  }, [nostr]);
+    latest.current = { nostr, users, status };
+  }, [nostr, users, status]);
 
   const [queue, setQueue] = useState<AnkhPromptItem[]>([]);
   const queueRef = useRef<AnkhPromptItem[]>([]);
@@ -183,7 +189,11 @@ export function AnkhBridgeHost() {
             connect: (question) => connect(request, question),
             ask: (identity, question, settled) => ask(request, identity, question, settled),
           },
-          checkReplacement: (pubkey, event) => checkReplacement(nostrRef.current, pubkey, event),
+          // One that nostrd keeps works signed out of Nostr too: the user chose it for this.
+          nostrSigner: (pubkey) =>
+            latest.current.users.find((u) => u.pubkey === pubkey)?.signer ??
+            (latest.current.status?.accounts.includes(pubkey) ? new NostrdSigner(pubkey) : undefined),
+          checkReplacement: (pubkey, event) => checkReplacement(latest.current.nostr, pubkey, event),
           remember: (event) => void rememberReplaceable(event),
         });
         bridge.respond(request.requestId, answer);
@@ -199,14 +209,19 @@ export function AnkhBridgeHost() {
     });
 
     // An account that was removed, here or by nostrd's own hand, is no site's
-    // any more: adding it again doesn't bring back what they were allowed.
+    // any more: adding it again doesn't bring back what they were allowed, nor
+    // the Nostr account it had.
     const offChanged = bridge.onChanged(() => {
-      const held = new Set(Object.values(getAnkhSites()).flatMap((site) => Object.keys(site.identities)));
+      const held = new Set([...Object.values(getAnkhSites()).flatMap((site) => Object.keys(site.identities)), ...identitiesWithNostrAccount()]);
       if (held.size === 0) return;
       void ankh.state().then(
         ({ accounts, locked, problem }) => {
           if (locked || problem) return;
-          for (const identity of held) if (!accounts.some((a) => a.identity === identity)) forgetIdentity(identity);
+          for (const identity of held) {
+            if (accounts.some((a) => a.identity === identity)) continue;
+            forgetIdentity(identity);
+            setNostrAccount({ identity, nostr: null }, null);
+          }
         },
         () => {},
       );

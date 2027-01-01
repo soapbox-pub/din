@@ -13,13 +13,16 @@ import {
   type AnkhAccount,
   type AnkhState,
 } from '@/lib/ankh';
+import { getNostrAccount, nostrPubkeyOf, setNostrAccount } from '@/lib/ankhSigner/nostrKey';
 import { getAnkhSites, removeSite } from '@/lib/ankhSigner/sites';
 import { getFsBridge } from '@/lib/fs';
 import { bringToFront } from '@/lib/frontProtocol';
+import { nostrdCall, nostrdManagesAccounts, NostrdSigner, type NostrdStatus } from '@/lib/nostrd';
 import type { PasswordsBridge } from '@/lib/passwords';
 
+import { accountSummary, chooseAccount, signedInAccounts } from './accounts';
 import { openVault } from './passwords';
-import { CommandError, type Area, type Args, type Param } from './types';
+import { CommandError, type Area, type Args, type CommandContext, type Param } from './types';
 import { call, command, need, pick } from './util';
 
 /**
@@ -44,8 +47,8 @@ async function run<T>(operation: () => Promise<T>): Promise<T> {
 const nameOf = ({ identity }: AnkhAccount): string => rememberedAnkhProfile(identity)?.name?.trim() ?? '';
 
 function summaryOf(account: AnkhAccount) {
-  const { identity, active, whole, ended, nostr } = account;
-  return { identity, name: nameOf(account) || null, current: active, whole, ended, nostr };
+  const { identity, active, whole, ended } = account;
+  return { identity, name: nameOf(account) || null, current: active, whole, ended, nostr: nostrPubkeyOf(account) };
 }
 
 async function find(query: string): Promise<{ state: AnkhState; account: AnkhAccount }> {
@@ -95,6 +98,15 @@ async function saveSecret(bridge: PasswordsBridge, secret: string, name: string 
   const id = await call(bridge.save(item));
   if ((await call(bridge.get(id))).password !== secret) throw new CommandError('Passwords didn’t keep the secret, so no account was made');
   return async (identity) => void (await call(bridge.save({ ...item, id, title: name ? item.title : `Ankh: ${shortIdentity(identity)}`, username: identity })));
+}
+
+/** With the Nostr accounts that nostrd keeps while Nostr is signed out, which work for Ankh's sites too. */
+async function withKeptAccounts(ctx: CommandContext): Promise<CommandContext> {
+  if (!(await nostrdManagesAccounts())) return ctx;
+  const { accounts } = await call(nostrdCall<NostrdStatus>('status'));
+  const signedIn = signedInAccounts(ctx);
+  const kept = accounts.filter((pubkey) => !signedIn.some((a) => a.pubkey === pubkey));
+  return { ...ctx, accounts: [...signedIn, ...kept.map((pubkey) => ({ pubkey, signer: new NostrdSigner(pubkey) }))] };
 }
 
 /** An origin, from that or any address of the site. */
@@ -212,6 +224,25 @@ export const ankhArea: Area = {
       await run(() => ankh.remove(account.identity));
       return { text: `Removed ${name}` };
     }),
+    command(
+      'ankh',
+      'nostr',
+      'Which Nostr account sites get when they ask an Ankh account for Nostr, or choose one (sites then have to ask again)',
+      [
+        ACCOUNT,
+        { name: 'nostr-account', type: 'string', positional: true, optional: true, help: 'One of your Nostr accounts: its npub, name or NIP-05. Or own, for the key that comes with the Ankh account' },
+      ],
+      async (args, ctx) => {
+        const { account } = await find(args.string('account'));
+        const wanted = args.optString('nostr-account');
+        if (wanted !== undefined) setNostrAccount(account, wanted === 'own' ? null : chooseAccount(await withKeptAccounts(ctx), wanted || ' ').pubkey);
+        const pubkey = nostrPubkeyOf(account);
+        const own = getNostrAccount(account.identity) === null;
+        if (pubkey === null) return { data: { own, nostr: null }, text: 'It has no Nostr key' };
+        const nostr = accountSummary(ctx, pubkey);
+        return { data: { own, nostr }, text: `${own ? 'Its own Nostr key' : (nostr.name ?? 'One of your Nostr accounts')}: ${nostr.npub}` };
+      },
+    ),
     command('ankh', 'use-nostr', 'Make the Nostr key that comes with an Ankh account one of your Nostr accounts too', [ACCOUNT], async (args) => {
       const { account } = await find(args.string('account'));
       const pubkey = await run(() => ankh.importNostrKey(account.identity));

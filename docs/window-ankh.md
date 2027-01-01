@@ -44,7 +44,7 @@ const record = await signer({ method: 'sign', params: { identity, record, defini
 ```
 
 Din has `connect`, `disconnect`, `sign`, `decrypt` and `derive`, and for an
-account whose secret is here the optional `nostr-key`, `nostr-sign` and
+account with a [Nostr key](#the-nostr-key) the optional `nostr-key`, `nostr-sign` and
 `nostr-nip44-`/`nostr-nip04-` `encrypt` and `decrypt`; not `issue` or
 `revoke`. Failures reject with an `Error` that has a `code`, and with
 `key-changed` a `key`.
@@ -74,3 +74,20 @@ no signer.
   (`src/lib/ankhSigner/guards.ts`): deleting everything by the Nostr key
   (NIP-62), changing or deleting a wallet, a deletion that may be of one, and
   decrypting a message that holds the secret of a wallet or an account.
+
+### The Nostr key
+
+What the `nostr-` methods answer as is the key that comes with the account's
+secret, or one of the user's own Nostr accounts if they chose it: in the
+account menu (Nostr on sites) or with `din ankh nostr <account> <npub|own>`.
+The choice (`src/lib/ankhSigner/nostrKey.ts`) is on this computer only, and
+nothing of it is published. An account with only a signing key here has a
+Nostr key once one is chosen.
+
+- The Nostr account's own signer does the work: nostrd, a bunker, or whatever
+  it's signed in with. If it isn't here, the site gets `unavailable`, and
+  never the account's own key instead.
+- Changing it forgets what every site was allowed with the `nostr-` methods
+  for that account. What was refused for good stays refused. A question that
+  was open fails with `key-changed`.
+- Questions name the Nostr account where it was chosen.
