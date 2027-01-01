@@ -9,8 +9,11 @@
 //
 // A sealed value says what sealed it: `din:` (AES-256-GCM with dindaemon's
 // key; base64 of IV, tag and ciphertext), `enc:` (safeStorage) or `plain:`
-// (base64). needsReseal tells a stored value from what sealing now would do
-// better, so each kind of secret moves up when it's next loaded.
+// (base64). On Linux, safeStorage says that it's available without a keyring
+// too, and seals with a password that's written into Chromium, which keeps
+// nothing secret: that counts as no keyring here. needsReseal tells a stored
+// value from what sealing now would do better, so each kind of secret moves up
+// when it's next loaded.
 //
 // The key is asked for once, at startup (startSealing, which main.mts awaits
 // before anything reads a secret), and kept in this process's memory, which
@@ -36,6 +39,10 @@ const ASK_TIMEOUT_MS = 2_000;
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
+
+/** How what Chromium seals with its fixed password starts on Linux ("v10"; a keyring's is "v11" or later), in base64. */
+const FIXED_PASSWORD = 'enc:djEw';
+const isFixedPassword = (sealed: string): boolean => process.platform === 'linux' && sealed.startsWith(FIXED_PASSWORD);
 
 let key: Buffer | null = null;
 let keyring = false;
@@ -75,10 +82,11 @@ function askKey(socketPath: string): Promise<Buffer> {
 /** Get dindaemon's key, where there is one. Resolves either way. */
 export function startSealing(): Promise<void> {
   ready ??= (async () => {
-    keyring = await safeStorage.isAsyncEncryptionAvailable().catch((error: unknown) => {
+    try {
+      keyring = (await safeStorage.isAsyncEncryptionAvailable()) && !isFixedPassword(await sealWithKeyring('probe'));
+    } catch (error) {
       console.warn('[sealing] no login keyring:', error);
-      return false;
-    });
+    }
     if (!SOCKET) return;
     const deadline = Date.now() + WAIT_MS;
     for (;;) {
@@ -108,12 +116,15 @@ export function sealingMethod(): 'dindaemon' | 'keyring' | 'plain' {
 const RANK = { 'din:': 2, 'enc:': 1, 'plain:': 0 } as const;
 
 function rankOf(sealed: string): number | null {
+  if (isFixedPassword(sealed)) return RANK['plain:'];
   for (const [prefix, rank] of Object.entries(RANK)) if (sealed.startsWith(prefix)) return rank;
   return null;
 }
 
+const sealWithKeyring = async (secret: string): Promise<string> => `enc:${(await safeStorage.encryptStringAsync(secret)).toString('base64')}`;
+
 export async function seal(secret: string): Promise<string> {
-  if (!key && keyring) return `enc:${(await safeStorage.encryptStringAsync(secret)).toString('base64')}`;
+  if (!key && keyring) return sealWithKeyring(secret);
   return sealNow(secret) as string;
 }
 
