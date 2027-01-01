@@ -106,15 +106,30 @@ pkgs.testers.runNixOSTest {
     with subtest("din reaches nostrd at the usual NIP-5F path"):
         machine.succeed("test -L /home/din/.local/share/nostr/signer.sock")
         as_din("test -S ~/.local/share/nostr/signer.sock")
-        pubkey = as_din("nostrd call generate_account").strip().strip('"')
+
+    # root is trusted: nobody is asked.
+    nostrd = "nostrd call --socket /run/nostrd/signer.sock "
+
+    with subtest("nostrd signs, and not for din with no Din to ask"):
+        pubkey = machine.succeed(nostrd + "generate_account").strip().strip('"')
         assert len(pubkey) == 64, pubkey
-        as_din("nostrd call sign_event '{\"kind\":1,\"content\":\"hi\",\"tags\":[]}' | grep -q sig")
+        sign = "sign_event '{\"kind\":1,\"content\":\"hi\",\"tags\":[],\"created_at\":1700000000}' " + pubkey
+        machine.succeed(nostrd + sign + " | grep -q sig")
+        machine.fail("su - din -c " + shlex.quote("nostrd call " + sign))
 
     with subtest("other users are turned away"):
         machine.fail("su - stranger -c 'nostrd call --socket /run/nostrd/signer.sock status'")
 
     with subtest("din can't read the store"):
         machine.fail("su - din -c 'cat /var/lib/nostrd/store.json'")
+
+    with subtest("nostrd keeps Ankh accounts, which din can't read"):
+        machine.succeed(nostrd + "ankh_generate_account | grep -q did:key:")
+        machine.succeed(nostrd + "ankh_status | grep -q did:key:")
+        machine.fail("su - din -c 'nostrd call ankh_status'")
+        machine.succeed("test -s /var/lib/nostrd/ankh.json")
+        machine.fail("grep -q ankh-secret: /var/lib/nostrd/ankh.json")
+        machine.fail("su - din -c 'cat /var/lib/nostrd/ankh.json'")
 
     with subtest("without a password, sudo doesn't ask"):
         machine.succeed("test -f /run/din/sudoers.d/no-password")
@@ -129,7 +144,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"su - din -c 'sudo -n {helper} 2>&1 | grep -q usage'")
 
     with subtest("the disk passphrase in root's keyring unlocks nostrd"):
-        as_din("printf 'hunter22\\n' | nostrd call --stdin set_password")
+        machine.succeed("printf 'hunter22\\n' | " + nostrd + "--stdin set_password")
         as_din("nostrd call lock")
         as_din("nostrd call status | grep -q '\"locked\": true'")
         machine.succeed("keyctl add user cryptsetup hunter22 @u")
@@ -336,6 +351,6 @@ pkgs.testers.runNixOSTest {
     with subtest("the store survives a restart, locked"):
         machine.succeed("systemctl restart nostrd")
         machine.wait_until_succeeds("su - din -c 'nostrd call status' | grep -q '\"locked\": true'")
-        as_din(f"nostrd call get_public_key | grep -q {pubkey}")
+        machine.succeed(nostrd + f"get_public_key | grep -q {pubkey}")
   '';
 }

@@ -125,11 +125,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796254312,
-        "narHash": "sha256-cc46gTHytM+kMkAnvXno7LeKj6Qm+97bewnkzgY3gJc=",
+        "lastModified": 1798771499,
+        "narHash": "sha256-VVM1Ibn531uiCkvSiU0Ol2fbjcWjpcZgRz59Yh514eg=",
         "ref": "refs/heads/main",
-        "rev": "37056882497d7c8f4321238520c9d4a7bffd8d50",
-        "revCount": 8,
+        "rev": "dca97fce4de0a66e385f103c49c34f4092322459",
+        "revCount": 10,
         "type": "git",
         "url": "https://git.shakespeare.diy/npub1q3sle0kvfsehgsuexttt3ugjd8xdklxfwwkh559wxckmzddywnws6cd26p/nostrd.git"
       },
