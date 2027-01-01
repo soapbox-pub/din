@@ -49,6 +49,10 @@ export interface AnkhProfile {
   picture?: { url: string; type: string; cid: string; size: number };
 }
 
+/** What a profile's name and bio may be at most (Ankh's kinds/profile.md). */
+export const MAX_ANKH_NAME = 64;
+export const MAX_ANKH_BIO = 10_000;
+
 type Reply = { result: unknown } | { error: { code: string; message: string } };
 
 /** What a site asks of `window.ankh`, as main established it. */
@@ -124,7 +128,8 @@ export const ankh = {
   /** Makes an account's Nostr key a Nostr account of nostrd's too. Gives its pubkey. */
   importNostrKey: (identity: string) => call<string>('use-nostr', identity),
   profile: (identity: string) => call<AnkhProfile | null>('profile', identity),
-  setProfile: (identity: string, profile: { name?: string; about?: string }) => call<void>('set-profile', identity, profile),
+  /** Changes what's given of an account's profile, and leaves the rest. Gives what it is then. */
+  setProfile: (identity: string, profile: { name?: string; about?: string }) => call<AnkhProfile>('set-profile', identity, profile),
   /** The account, its key renewed if it had ended for want of use. */
   ready: (identity: string) => call<AnkhAccount>('ready', identity),
 

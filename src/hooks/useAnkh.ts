@@ -23,7 +23,14 @@ export function useAnkhAccounts() {
   });
 
   const refresh = useCallback(() => queryClient.invalidateQueries({ queryKey: STATE_KEY }), [queryClient]);
-  useEffect(() => bridge?.onChanged(() => void refresh()), [bridge, refresh]);
+  useEffect(
+    () =>
+      bridge?.onChanged(() => {
+        void refresh();
+        void queryClient.invalidateQueries({ queryKey: ['ankh', 'profile'] });
+      }),
+    [bridge, queryClient, refresh],
+  );
 
   const current = state?.accounts.find((a) => a.active);
 

@@ -334,7 +334,11 @@ async function run(op: string, args: unknown[]): Promise<unknown> {
       return call(where, 'ankh_import_nostr_key', [args[0]]);
     case 'sign':
     case 'ready':
-    case 'set-profile':
+    case 'set-profile': {
+      const profile = await work(where, op, ...args);
+      emit();
+      return profile;
+    }
     case 'profile':
       return work(where, op, ...args);
     default:

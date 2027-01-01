@@ -7,11 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useAnkhAccounts } from '@/hooks/useAnkh';
-import { ankh, AnkhCallError, describeAnkhError, isAnkhCredential } from '@/lib/ankh';
-
-/** What a profile's name may be at most (Ankh's kinds/profile.md). */
-const MAX_NAME = 64;
-const MAX_BIO = 10_000;
+import { ankh, AnkhCallError, describeAnkhError, isAnkhCredential, MAX_ANKH_BIO, MAX_ANKH_NAME } from '@/lib/ankh';
 
 /** Saves the secret as a file, named so that those of several accounts are told apart. */
 function downloadSecret(secret: string, identity: string): void {
@@ -263,14 +259,14 @@ function ProfileStep({ identity, onDone }: { identity: string; onDone: () => voi
       <fieldset disabled={busy} className="space-y-4 disabled:opacity-50">
         <div className="space-y-1.5">
           <label htmlFor="ankh-name" className="text-sm font-medium">Display name</label>
-          <Input id="ankh-name" value={name} maxLength={MAX_NAME} placeholder="Your name" onChange={(e) => setName(e.target.value)} />
+          <Input id="ankh-name" value={name} maxLength={MAX_ANKH_NAME} placeholder="Your name" onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="space-y-1.5">
           <label htmlFor="ankh-about" className="text-sm font-medium">Bio</label>
           <Textarea
             id="ankh-about"
             value={about}
-            maxLength={MAX_BIO}
+            maxLength={MAX_ANKH_BIO}
             rows={3}
             className="resize-none"
             placeholder="A little about you…"

@@ -10,7 +10,7 @@ import { AnkhError, b64u, timestamp } from '@ankh-protocol/ankh/codec';
 import { derivationKey, deriveSecret, keySeeds } from '@ankh-protocol/ankh/derive';
 import { encryptRecord } from '@ankh-protocol/ankh/encrypted';
 import { errorFrom, parseQueryString, publishResponse } from '@ankh-protocol/ankh/http';
-import { definitionBytes, HOMES_KIND, kindOf, POST_DEFINITION, POST_KIND, SIGNING_KEY_KIND, type Definition } from '@ankh-protocol/ankh/kinds';
+import { definitionBytes, HOMES_KIND, kindOf, POST_DEFINITION, POST_KIND, PROFILE_KIND, SIGNING_KEY_KIND, type Definition } from '@ankh-protocol/ankh/kinds';
 import { createKeyRecord, type AnkhRecord } from '@ankh-protocol/ankh/record';
 import { parseSecret } from '@ankh-protocol/ankh/seed';
 import { Store } from '@ankh-protocol/ankh/store';
@@ -228,6 +228,14 @@ describe('looking after Ankh accounts', () => {
     expect(has(HOMES_KIND)).toMatchObject([{ body: { relays: [URL_] } }]);
     await engine.setProfile(identity, { name: ' Heidi ', about: '' });
     expect(await engine.profile(identity)).toEqual({ name: 'Heidi' });
+    const links = [{ url: 'https://heidi.example/' }];
+    const first = await engine.publish(identity, { kind: PROFILE_KIND, slot: '', body: { name: 'Heidi', content: 'Hills', links } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await engine.setProfile(identity, { about: 'Mountains' })).toEqual({ name: 'Heidi', about: 'Mountains' });
+    expect(has(PROFILE_KIND)).toMatchObject([{ published: first.published, body: { name: 'Heidi', content: 'Mountains', links } }]);
+    expect(await engine.setProfile(identity, { name: '' })).toEqual({ about: 'Mountains' });
+    home.down = true;
+    await expect(engine.setProfile(identity, { name: 'Peter' })).rejects.toThrow();
   });
 
   it('signs in by a key from elsewhere, until it’s revoked', async () => {

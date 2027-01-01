@@ -54,6 +54,8 @@ export interface AnkhProfile {
 export interface AnkhDraft {
   kind: string;
   slot?: string;
+  /** When its first version was, if this is a later one. */
+  published?: string;
   body: Body;
 }
 
@@ -61,6 +63,15 @@ const now = (): string => timestamp(Date.now());
 const unique = (urls: readonly string[]): string[] => [...new Set(urls)];
 /** One on this machine or at a `.onion` address may be `http`, which isn't for everyone. */
 const isRelayForAll = (x: unknown): x is string => isRelayUrl(x) && x.startsWith('https:');
+
+function profileOf(record: AnkhRecord): AnkhProfile {
+  const { name, content, avatar } = record.body as { name?: string; content?: string; avatar?: AnkhProfile['picture'] };
+  return {
+    ...(name ? { name } : {}),
+    ...(content ? { about: content } : {}),
+    ...(avatar ? { picture: { url: avatar.url, type: avatar.type, cid: avatar.cid, size: avatar.size } } : {}),
+  };
+}
 
 export class AnkhEngine {
   private readonly backend: AnkhBackend;
@@ -219,7 +230,7 @@ export class AnkhEngine {
     const at = now();
     const signed = (await this.backend.call('ankh_sign', [
       identity,
-      { kind: draft.kind, published: at, ...(draft.slot === undefined ? {} : { slot: draft.slot, updated: at }), body: draft.body },
+      { kind: draft.kind, published: draft.published ?? at, ...(draft.slot === undefined ? {} : { slot: draft.slot, updated: at }), body: draft.body },
       standardKinds(draft.kind) ?? fail('unsupported', 'a kind that Din doesn’t know'),
     ])) as AnkhRecord;
     const record = await this.worked(signed, to);
@@ -227,30 +238,43 @@ export class AnkhEngine {
     return record;
   }
 
-  /** Publishes who an account is, for one that says nothing yet. */
-  async setProfile(identity: string, { name, about }: { name?: string; about?: string }): Promise<void> {
-    await this.publish(identity, {
-      kind: PROFILE_KIND,
-      slot: '',
-      body: { ...(name?.trim() ? { name: name.trim() } : {}), ...(about?.trim() ? { content: about.trim() } : {}) },
-    });
+  /**
+   * Publishes who an account is. What's left out stays as it was, as does all
+   * else that its profile has; empty, it's removed. Throws if no relay answers
+   * what there is now, as it would be lost.
+   */
+  async setProfile(identity: string, { name, about }: { name?: string; about?: string }): Promise<AnkhProfile> {
+    const before = await this.profileRecord(identity);
+    const body: Body = { ...before?.body };
+    const set = (field: string, value: string) => {
+      if (value) body[field] = value;
+      else delete body[field];
+    };
+    if (name !== undefined) set('name', name.trim());
+    if (about !== undefined && about.trim() !== (body.content ?? '')) {
+      set('content', about.trim());
+      // These are of the text that was there, by where in it they are.
+      for (const field of ['facets', 'mentions', 'topics', 'emojis']) delete body[field];
+    }
+    const record = await this.publish(identity, { kind: PROFILE_KIND, slot: '', ...(before ? { published: before.published } : {}), body });
+    return profileOf(record);
   }
 
   /** What someone says of themselves, or null if they say nothing. Throws if no relay answers. */
   async profile(identity: string): Promise<AnkhProfile | null> {
+    const record = await this.profileRecord(identity);
+    return record && profileOf(record);
+  }
+
+  private async profileRecord(identity: string): Promise<AnkhRecord | null> {
     const found = (await this.everywhere(this.relays, { kind: PROFILE_KIND, author: identity, slot: '' })).filter((e) => e?.author === identity);
     const keys = await this.everywhere(this.relays, { kind: SIGNING_KEY_KIND, author: identity });
-    const record = currentOf(
-      found.filter((e) => e.kind === PROFILE_KIND && validateRecord(e, keys).valid),
-      standardKinds(PROFILE_KIND),
+    return (
+      currentOf(
+        found.filter((e) => e.kind === PROFILE_KIND && validateRecord(e, keys).valid),
+        standardKinds(PROFILE_KIND),
+      ) ?? null
     );
-    if (!record) return null;
-    const { name, content, avatar } = record.body as { name?: string; content?: string; avatar?: AnkhProfile['picture'] };
-    return {
-      ...(name ? { name } : {}),
-      ...(content ? { about: content } : {}),
-      ...(avatar ? { picture: { url: avatar.url, type: avatar.type, cid: avatar.cid, size: avatar.size } } : {}),
-    };
   }
 
   // -------------------------------------------------------------------------

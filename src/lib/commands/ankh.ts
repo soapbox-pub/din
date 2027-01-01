@@ -1,16 +1,30 @@
-import { ankh, describeAnkhError, getAnkhBridge, isAnkhCredential, rememberedAnkhProfile, shortIdentity, type AnkhAccount, type AnkhState } from '@/lib/ankh';
+import {
+  ankh,
+  AnkhCallError,
+  ankhProfileUrl,
+  describeAnkhError,
+  getAnkhBridge,
+  isAnkhCredential,
+  MAX_ANKH_BIO,
+  MAX_ANKH_NAME,
+  rememberAnkhProfile,
+  rememberedAnkhProfile,
+  shortIdentity,
+  type AnkhAccount,
+  type AnkhState,
+} from '@/lib/ankh';
 import { getAnkhSites, removeSite } from '@/lib/ankhSigner/sites';
 import { getFsBridge } from '@/lib/fs';
 import { bringToFront } from '@/lib/frontProtocol';
 
-import { CommandError, type Area, type Param } from './types';
+import { CommandError, type Area, type Args, type Param } from './types';
 import { call, command, need, pick } from './util';
 
 /**
  * `din ankh`: the account menu's Ankh accounts, and Settings → Connected
  * apps' sites with them. An account's secret is never an argument, as other
- * programs can read those, and making an account is done on screen, where the
- * user saves its secret.
+ * programs can read those, nor in an answer, which the Assistant would read:
+ * it's only ever in a file.
  */
 
 const ACCOUNT: Param = { name: 'account', type: 'string', positional: true, help: 'Its DID, or its name as din ankh accounts has it' };
@@ -37,6 +51,47 @@ async function find(query: string): Promise<{ state: AnkhState; account: AnkhAcc
   return { state, account: pick(state.accounts, query, (a) => [a.identity, nameOf(a)], 'Ankh account') };
 }
 
+const OPTIONAL_ACCOUNT: Param = { ...ACCOUNT, optional: true, help: 'Its DID, or its name as din ankh accounts has it (the one signed in if left out)' };
+const PROFILE: Param[] = [
+  { name: 'name', type: 'string', optional: true, help: 'What people see it called' },
+  { name: 'about', type: 'string', optional: true, help: 'Its bio' },
+];
+
+/** The account asked for, or the one signed in. */
+async function findOrCurrent(args: Args): Promise<AnkhAccount> {
+  const query = args.optString('account');
+  if (query !== undefined) return (await find(query)).account;
+  const account = (await run(ankh.state)).accounts.find((a) => a.active);
+  if (!account) throw new CommandError('You’re not signed in to an Ankh account');
+  return account;
+}
+
+/** The name and bio given, if any is. */
+function profileFrom(args: Args): { name?: string; about?: string } | null {
+  const name = args.optString('name');
+  const about = args.optString('about');
+  if (name && [...name.trim()].length > MAX_ANKH_NAME) throw new CommandError(`A name is at most ${MAX_ANKH_NAME} characters`, 'usage');
+  if (about && [...about.trim()].length > MAX_ANKH_BIO) throw new CommandError(`A bio is at most ${MAX_ANKH_BIO} characters`, 'usage');
+  if (name === undefined && about === undefined) return null;
+  return { ...(name === undefined ? {} : { name }), ...(about === undefined ? {} : { about }) };
+}
+
+/** Saves a new account's secret in a file only the user can read, and never over another. */
+async function saveSecret(path: string, secret: string): Promise<void> {
+  const fs = need(getFsBridge(), 'Files');
+  const taken = await fs.stat(path).then(() => true, () => false);
+  if (taken) throw new CommandError(`${path} is there already: choose another name`);
+  await call(fs.writeFile(path, ''));
+  try {
+    // Its permissions first: nobody else can have it open by the time the secret is in it.
+    await call(fs.chmod(path, 0o600));
+    await call(fs.writeFile(path, secret));
+  } catch (error) {
+    await fs.rm(path).catch(() => {});
+    throw error;
+  }
+}
+
 /** An origin, from that or any address of the site. */
 function originOf(site: string): string {
   const url = /^[a-z]+:\/\//i.test(site) ? site : `https://${site}`;
@@ -57,6 +112,68 @@ export const ankhArea: Area = {
         [r.current ? '*' : ' ', r.identity, r.name, !r.whole && '(a signing key only)', r.ended && '(its key was revoked)'].filter(Boolean).join(' ');
       return { data: { where, accounts: rows }, text: rows.length > 0 ? rows.map(line).join('\n') : 'No Ankh account is on this computer' };
     }),
+    command(
+      'ankh',
+      'create',
+      'Make a new Ankh account, save its secret in a file, tell relays of it, and sign in to it',
+      [
+        {
+          name: 'file',
+          type: 'path',
+          positional: true,
+          help: 'Where to save its secret, such as ~/ankh.secret.txt: a new file, which only you can read. It’s the only way back into the account, so keep a copy somewhere safe',
+        },
+        ...PROFILE,
+      ],
+      async (args) => {
+        const file = args.string('file');
+        const profile = profileFrom(args);
+        const { problem, locked } = await run(ankh.state);
+        if (problem || locked) throw new CommandError(describeAnkhError(new AnkhCallError(problem ?? 'locked', '')));
+        const secret = await run(ankh.newSecret);
+        // Before the account is anywhere: with no way back into it, it had better not be.
+        await saveSecret(file, secret);
+        // If this fails the file stays, in case the account was kept after all.
+        const account = await run(() => ankh.add(secret, true));
+        const { identity } = account;
+        bringToFront('ankh');
+        const saved = `Its secret is in ${file}: keep a copy somewhere safe, as it’s the only way back into the account`;
+        try {
+          await ankh.publish(identity);
+        } catch (error) {
+          throw new CommandError(`${identity} is made, but relays don’t know of it yet: ${describeAnkhError(error)} Then run din ankh publish${profile ? ', and set its profile with din ankh profile' : ''}. ${saved}`);
+        }
+        if (profile) {
+          try {
+            rememberAnkhProfile(identity, await ankh.setProfile(identity, profile));
+          } catch (error) {
+            throw new CommandError(`${identity} is made, but its profile isn’t set: ${describeAnkhError(error)} Then run din ankh profile. ${saved}`);
+          }
+        }
+        return { data: { ...summaryOf(account), file, url: ankhProfileUrl(identity) }, text: `Made ${nameOf(account) || 'an Ankh account'}, and signed in to it: ${identity}\n${saved}` };
+      },
+    ),
+    command('ankh', 'publish', 'Tell relays of an Ankh account that was made while they couldn’t be reached', [OPTIONAL_ACCOUNT], async (args) => {
+      const account = await findOrCurrent(args);
+      await run(() => ankh.publish(account.identity));
+      return { text: `Relays know of ${nameOf(account) || account.identity}` };
+    }),
+    command(
+      'ankh',
+      'profile',
+      'An Ankh account’s name and bio, or change them (the rest of its profile stays as it is)',
+      [OPTIONAL_ACCOUNT, ...PROFILE.map((p) => ({ ...p, help: `${p.help}, to change it ("" to remove it)` }))],
+      async (args) => {
+        const change = profileFrom(args);
+        const { identity } = await findOrCurrent(args);
+        const profile = await run(async () => (change ? ankh.setProfile(identity, change) : ((await ankh.profile(identity)) ?? {})));
+        rememberAnkhProfile(identity, profile);
+        return {
+          data: { identity, name: profile.name ?? null, about: profile.about ?? null, picture: profile.picture?.url ?? null, url: ankhProfileUrl(identity) },
+          text: [profile.name ?? '(no name)', profile.about, ankhProfileUrl(identity)].filter(Boolean).join('\n'),
+        };
+      },
+    ),
     command('ankh', 'switch', 'Sign in to an Ankh account that’s on this computer', [ACCOUNT], async (args) => {
       const { account } = await find(args.string('account'));
       await run(() => ankh.setActive(account.identity));
