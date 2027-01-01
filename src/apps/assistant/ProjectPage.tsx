@@ -13,7 +13,7 @@ import { focusRing, roomyMenu, toolIcon } from '@/shared/appChromeStyles';
 import { ProjectIcon } from '@/shared/assistant/ProjectIcon';
 import { useAssistantHost } from '@/shared/assistant/host';
 import {
-  useAssistantSessions,
+  useRecentProjects,
   useMainCheckouts,
   usePreferredModel,
   useProjectIcons,
@@ -243,8 +243,11 @@ function RecentConversations({
   home: string | undefined;
   onOpenSession: (sessionID: string) => void;
 }) {
-  const { data: sessions, isLoading } = useAssistantSessions();
-  const listed = useMemo(() => (sessions ?? []).filter((s) => !s.time.archived), [sessions]);
+  const { data: sessions, isLoading } = useRecentProjects();
+  const listed = useMemo(
+    () => (sessions ?? []).filter((s) => !s.time.archived).sort((a, b) => b.time.updated - a.time.updated),
+    [sessions],
+  );
   const directories = useMemo(() => [...new Set(listed.map((s) => s.location.directory))], [listed]);
   const mains = useMainCheckouts(directories);
   // Its worktrees' too: they're the project as much as its main checkout.

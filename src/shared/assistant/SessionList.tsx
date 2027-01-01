@@ -31,7 +31,6 @@ import { OpenCodeUpdate } from '@/shared/assistant/OpenCodeUpdate';
 import { ProjectIcon } from '@/shared/assistant/ProjectIcon';
 import { useAssistantHost } from '@/shared/assistant/host';
 import {
-  useAssistantSessions,
   useAssistantWork,
   useGitCheckouts,
   useHomeDirectory,
@@ -40,9 +39,11 @@ import {
   usePendingRequests,
   useProjectIcons,
   useProjectSessions,
+  useRecentProjects,
   useSessionSearch,
   workKind,
   commandsUnder,
+  PROJECT_LIMIT,
   type WorkKind,
 } from '@/hooks/useAssistant';
 import { WorkIndicator } from '@/shared/assistant/WorkIndicator';
@@ -54,8 +55,17 @@ import { SearchField, SidebarTitle, SidebarTitleIcon, ToolButton } from '@/share
 import { focusRing, roomyMenu, searchRow, sidebarHeadingClass, sidebarRowClass, sidebarWidthClass, toolIcon } from '@/shared/appChromeStyles';
 import { bundledIconProps } from '@/shared/iconSizes';
 
-/** How many conversations a project shows before "Show more". */
-const PROJECT_LIMIT = 5;
+
+/** `older` put in among `sessions` by age, each keeping its own order (the list's may be held). */
+function byAge(sessions: SessionInfo[], older: SessionInfo[]): SessionInfo[] {
+  const merged: SessionInfo[] = [];
+  let next = 0;
+  for (const session of sessions) {
+    while (next < older.length && older[next].time.updated > session.time.updated) merged.push(older[next++]);
+    merged.push(session);
+  }
+  return [...merged, ...older.slice(next)];
+}
 
 /** What a conversation dragged out of the list carries: its ID. */
 const SESSION_DRAG_TYPE = 'application/x-din-assistant-session';
@@ -208,8 +218,8 @@ export function SessionList({
   className?: string;
   style?: CSSProperties;
 }) {
-  const sessionPages = useAssistantSessions();
-  const { data: sessions, isLoading } = sessionPages;
+  const recent = useRecentProjects();
+  const { data: sessions, isLoading } = recent;
   const scrollRef = useRef<HTMLDivElement>(null);
   // Working, or still running a command or subagent it started.
   const work = useAssistantWork();
@@ -670,7 +680,7 @@ export function SessionList({
                       shown={shown}
                       expanded={all}
                       // The project may have older ones than the list has loaded.
-                      mayHaveOlder={hidden > 0 || (sessions.length >= PROJECT_LIMIT && !!sessionPages.hasNextPage)}
+                      mayHaveOlder={hidden > 0 || (sessions.length >= PROJECT_LIMIT && recent.hasOlder)}
                       waiting={waiting}
                       onToggle={() => toggleExpanded(project.key)}
                       row={row}
@@ -678,18 +688,17 @@ export function SessionList({
                   ),
               );
             })}
-            {sessionPages.hasNextPage && (
+            {recent.hasNextPage && (
               <LoadMore
                 scrollRef={scrollRef}
                 edge="bottom"
                 loaded={listed.length}
-                loading={sessionPages.isFetching}
-                failed={sessionPages.isFetchNextPageError}
-                // Most of a page goes under projects' "Show more", so a page may not fill the view.
+                loading={recent.isFetching}
+                failed={recent.isFetchNextPageError}
                 auto={false}
-                onLoad={() => void sessionPages.fetchNextPage()}
-                label="Show older conversations"
-                loadingLabel="Loading older conversations…"
+                onLoad={() => void recent.fetchNextPage()}
+                label="Show older projects"
+                loadingLabel="Loading older projects…"
               />
             )}
           </div>
@@ -752,8 +761,7 @@ function ProjectSessions({
     const older = (own.data ?? []).filter(
       (s) => !known.has(s.id) && !s.time.archived && !waiting.has(s.id) && projectKey(s, everything, byProject) === key,
     );
-    // Older than any the list has loaded, so they go after them.
-    return [...sessions, ...older];
+    return byAge(sessions, older);
   }, [expanded, shown, sessions, own.data, waiting, folders, ownMains, ownCheckouts, key]);
   const hidden = sessions.length - shown.length;
   const more = 'w-full rounded-md px-2.5 py-1 text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';

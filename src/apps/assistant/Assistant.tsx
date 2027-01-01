@@ -60,6 +60,7 @@ import {
   useAssistantReady,
   useAssistantSession,
   useAssistantSessions,
+  useRecentProjects,
   useAssistantStatus,
   useAssistantWork,
   useBackgroundSession,
@@ -2029,7 +2030,7 @@ const RECENT_FOLDER_LIMIT = 8;
  * worktree counts as its main checkout, since worktrees come and go.
  */
 function useRecentFolders(): string[] {
-  const { data: sessions } = useAssistantSessions();
+  const { data: sessions } = useRecentProjects();
   const listed = useMemo(
     () => (sessions ?? []).filter((s) => !s.time.archived).sort((a, b) => b.time.updated - a.time.updated),
     [sessions],

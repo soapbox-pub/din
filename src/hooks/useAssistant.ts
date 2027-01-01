@@ -56,6 +56,8 @@ export const assistantKeys = {
   sessions: ['assistant', 'sessions'] as const,
   sessionSearch: (search: string) => ['assistant', 'sessions', 'search', search] as const,
   projectSessions: (projectID: string) => ['assistant', 'sessions', 'project', projectID] as const,
+  /** Apart from `sessions`, which every turn of an agent refetches. */
+  recentProjects: ['assistant', 'recent-projects'] as const,
   active: ['assistant', 'active'] as const,
   session: (id: string) => ['assistant', 'session', id] as const,
   messages: (id: string) => ['assistant', 'messages', id] as const,
@@ -153,6 +155,9 @@ const REFRESH_DELAY_MS = 150;
 
 const SESSION_LIST_EVENTS = /^session\.(created|deleted|updated|renamed|moved|archived|unarchived|execution\.|revert\.)/;
 
+/** What changes a session without bringing it to the top of the list, where it'd be fetched again. */
+const SESSION_PLACE_EVENTS = /^session\.(deleted|renamed|moved|archived|unarchived)/;
+
 const SHELL_EVENTS = /^session\.(execution\.|tool\.(called|success|failed)|synthetic|background|shell\.|deleted)/;
 
 /**
@@ -213,6 +218,7 @@ export function useAssistantEventSync() {
       // Commands start and stop with the tool calls that run them, and one
       // finishing in the background tells its session.
       if (SHELL_EVENTS.test(event.type)) refresh(assistantKeys.shells);
+      if (SESSION_PLACE_EVENTS.test(event.type)) refresh(assistantKeys.recentProjects);
       if (SESSION_LIST_EVENTS.test(event.type)) {
         refresh(assistantKeys.sessions);
         refresh(assistantKeys.active);
@@ -264,6 +270,88 @@ function useSessionPages(queryKey: readonly unknown[], filter: { search?: string
 /** Top-level sessions, recently updated first; `fetchNextPage` loads older ones. */
 export function useAssistantSessions() {
   return useSessionPages(assistantKeys.sessions, {});
+}
+
+/** How many of its latest conversations each project shows in a list of projects. */
+export const PROJECT_LIMIT = 5;
+
+/** How many of each are kept: a project's page shows one more than the list. */
+const KEPT_PER_PROJECT = 6;
+
+/** How many more projects each page of `useRecentProjects` finds. */
+const PROJECTS_PER_PAGE = 12;
+
+interface ProjectsCursor {
+  sessions: string | null;
+  /** The projects found so far. */
+  projects: string[];
+  /** How many sessions were kept of each folder, or of a project's worktrees together. */
+  kept: Record<string, number>;
+}
+
+/**
+ * Reads back through the sessions until it has found `PROJECTS_PER_PAGE`
+ * more projects, keeping only the latest few of each.
+ */
+async function fetchRecentProjects(from: ProjectsCursor): Promise<{ sessions: SessionInfo[]; next: ProjectsCursor | null }> {
+  const projects = new Set(from.projects);
+  const kept = new Map(Object.entries(from.kept));
+  const sessions: SessionInfo[] = [];
+  let cursor = from.sessions;
+  do {
+    const page = await assistantApi.sessions({ limit: ASSISTANT_PAGE_MAX, cursor: cursor ?? undefined });
+    for (const session of page.sessions) {
+      if (session.time.archived) continue;
+      const { directory } = session.location;
+      // Outside git OpenCode calls everything "global".
+      const project = session.projectID && session.projectID !== 'global' ? session.projectID : directory;
+      // Repositories made from one template share a project ID, so folders
+      // count apart, except OpenCode's own worktrees, which are many.
+      const place = directory.includes('/opencode/worktree/') ? project : directory;
+      const count = kept.get(place) ?? 0;
+      projects.add(project);
+      if (count >= KEPT_PER_PROJECT) continue;
+      kept.set(place, count + 1);
+      sessions.push(session);
+    }
+    cursor = page.next;
+  } while (cursor && projects.size < from.projects.length + PROJECTS_PER_PAGE);
+  return { sessions, next: cursor ? { sessions: cursor, projects: [...projects], kept: Object.fromEntries(kept) } : null };
+}
+
+/**
+ * The latest top-level sessions, and each recent project's latest few
+ * however many newer ones other projects have, so one busy project can't
+ * crowd the rest out of a list. `fetchNextPage` finds older projects;
+ * `hasOlder` says whether there are sessions beyond these.
+ */
+export function useRecentProjects() {
+  const ready = useAssistantReady();
+  const latest = useAssistantSessions();
+  const projects = useInfiniteQuery({
+    queryKey: assistantKeys.recentProjects,
+    queryFn: ({ pageParam }) => fetchRecentProjects(pageParam),
+    initialPageParam: { sessions: null, projects: [], kept: {} } as ProjectsCursor,
+    getNextPageParam: (page) => page.next,
+    enabled: ready,
+    staleTime: 5 * 60_000,
+  });
+  const data = useMemo(() => {
+    if (!latest.data) return undefined;
+    const sessions = new Map(latest.data.map((s) => [s.id, s]));
+    // The latest are refetched as they change, so theirs are the ones to keep.
+    for (const s of projects.data?.pages.flatMap((page) => page.sessions) ?? []) if (!sessions.has(s.id)) sessions.set(s.id, s);
+    return [...sessions.values()];
+  }, [latest.data, projects.data]);
+  return {
+    data,
+    isLoading: latest.isLoading,
+    hasOlder: latest.hasNextPage,
+    hasNextPage: projects.hasNextPage,
+    isFetching: projects.isFetching,
+    isFetchNextPageError: projects.isFetchNextPageError,
+    fetchNextPage: projects.fetchNextPage,
+  };
 }
 
 /** All of the top-level sessions whose titles have `search`, a page at a time. */
