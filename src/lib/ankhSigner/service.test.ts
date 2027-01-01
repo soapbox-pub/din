@@ -392,7 +392,10 @@ describe('the Nostr methods', () => {
     // An answer about one key is none about another.
     user.decision = 'always';
     user.whileAsked = () => setNostrAccount(whole.account, null);
-    expect(await call(user, 'nostr-sign', { identity, event: event(1) })).toMatchObject({ error: { code: 'key-changed', key: own } });
+    const changed = await call(user, 'nostr-sign', { identity, event: event(1) });
+    expect(changed).toMatchObject({ error: { code: 'key-changed' } });
+    // Nor does it show the site the key that it wasn't allowed to see.
+    expect(changed).not.toHaveProperty('error.key');
     expect(getAnkhSites()[ORIGIN].identities[identity].rules).toEqual([{ method: 'derive' }]);
 
     // Its own key is never used in place of one that isn't here.

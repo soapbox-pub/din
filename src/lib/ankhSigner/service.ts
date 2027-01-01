@@ -285,7 +285,12 @@ class Site {
         // The answer was for the key that they were asked about.
         const now = nostrPubkeyOf(account);
         if (now === null) return fail('unsupported', 'this identity has no Nostr key here');
-        if (now !== asked.pubkey) throw new KeyChanged(now);
+        if (now !== asked.pubkey) {
+          // Which one it is now, only to a site that may see that key.
+          const shown = ruleForNostr(heldBy(origin, identity)!.rules, 'nostr-key');
+          if (shown && !shown.refuse) throw new KeyChanged(now);
+          return fail('key-changed', 'another key signs now');
+        }
       }
       if (asked.always && (decision === 'always' || decision === 'refuse-always')) {
         touchSite(origin, identity, asked.always.map((rule) => (decision === 'always' ? rule : { ...rule, refuse: true })));
