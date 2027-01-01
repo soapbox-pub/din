@@ -387,18 +387,33 @@ describe('the Nostr methods', () => {
     expect(verifyEvent(signed)).toBe(true);
     const sent = await resultOf<string>(call(user, 'nostr-nip44-encrypt', { identity, publicKey: own, plaintext: 'hi' }));
     expect(await resultOf(call(user, 'nostr-nip44-decrypt', { identity, publicKey: own, ciphertext: sent }))).toBe('hi');
-    expect(user.asked.map((q) => 'pubkey' in q && q.pubkey)).toEqual([other, other, other, other]);
+    expect(user.asked.map((q) => 'pubkey' in q && q.pubkey)).toEqual([other, other, other, other, other]);
 
     // An answer about one key is none about another.
     user.decision = 'always';
     user.whileAsked = () => setNostrAccount(whole.account, null);
-    expect(await call(user, 'nostr-sign', { identity, event: event(1) })).toMatchObject({ error: { code: 'key-changed', key: own } });
+    const changed = await call(user, 'nostr-sign', { identity, event: event(1) });
+    expect(changed).toMatchObject({ error: { code: 'key-changed' } });
+    // Nor does it show the site the key that it wasn't allowed to see.
+    expect(changed).not.toHaveProperty('error.key');
     expect(getAnkhSites()[ORIGIN].identities[identity].rules).toEqual([{ method: 'derive' }]);
 
     // Its own key is never used in place of one that isn't here.
     setNostrAccount(whole.account, other);
     signers.clear();
     expect(await codeOf(call(user, 'nostr-sign', { identity, event: event(1) }))).toBe('unavailable');
+  });
+
+  it('name the right key only to a site that may see it', async () => {
+    const user = someone('refuse-always');
+    const other = getPublicKey(sk);
+    user.host.nostrSigner = (pubkey) => (pubkey === other ? new NSecSigner(sk) : undefined);
+    await call(user, 'connect', {});
+    setNostrAccount(whole.account, other);
+    expect(await codeOf(call(user, 'nostr-key', { identity }))).toBe('not-allowed');
+    const wrong = await call(user, 'nostr-sign', { identity, event: { ...event(1), pubkey: '00'.repeat(32) } });
+    expect(wrong).toMatchObject({ error: { code: 'not-allowed' } });
+    expect(JSON.stringify(wrong)).not.toContain(other);
   });
 
   it('don’t say whether a ciphertext opens until that’s allowed', async () => {

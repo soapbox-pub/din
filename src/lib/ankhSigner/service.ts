@@ -285,7 +285,12 @@ class Site {
         // The answer was for the key that they were asked about.
         const now = nostrPubkeyOf(account);
         if (now === null) return fail('unsupported', 'this identity has no Nostr key here');
-        if (now !== asked.pubkey) throw new KeyChanged(now);
+        if (now !== asked.pubkey) {
+          // Which one it is now, only to a site that may see that key.
+          const shown = ruleForNostr(heldBy(origin, identity)!.rules, 'nostr-key');
+          if (shown && !shown.refuse) throw new KeyChanged(now);
+          return fail('key-changed', 'another key signs now');
+        }
       }
       if (asked.always && (decision === 'always' || decision === 'refuse-always')) {
         touchSite(origin, identity, asked.always.map((rule) => (decision === 'always' ? rule : { ...rule, refuse: true })));
@@ -399,7 +404,14 @@ class Site {
     const { host, origin } = this;
     const { pubkey } = key;
     const { pubkey: by, ...event } = readTemplate(params.event);
-    if (by !== undefined && by !== pubkey) throw new KeyChanged(pubkey);
+    if (by !== undefined && by !== pubkey) {
+      // Saying which key is right is showing it: only to a site that may see it.
+      await this.allow(
+        (rules) => ruleForNostr(rules, 'nostr-key'),
+        () => ({ ask: 'nostr-key', pubkey, always: [{ method: 'nostr-key' }] }),
+      );
+      throw new KeyChanged(pubkey);
+    }
     const scope = readEventScope(event, { origin, browser: true, now: Math.floor(Date.now() / 1000) });
     if (scope?.type === 'reject') return fail(scope.errorName === 'TypeError' ? 'invalid' : 'not-allowed', scope.message);
     const replacement = (await host.checkReplacement(pubkey, event)) ?? undefined;
